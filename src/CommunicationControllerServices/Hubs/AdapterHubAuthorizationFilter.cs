@@ -162,15 +162,16 @@ internal class AdapterHubAuthorizationFilter : IHubFilter
 
         var isServiceToken = HubConnectionPrincipal.IsServiceToken(user);
         var clientId = user.FindFirst(HubConnectionPrincipal.ClientIdClaimType)?.Value;
-        if (isServiceToken && tenantOptions.IsCrossTenantServiceClient(clientId))
+        var tokenTenantId = user.FindFirst(HubConnectionPrincipal.TenantIdClaimType)?.Value;
+        if (isServiceToken && tenantOptions.IsCrossTenantServiceClient(clientId, tokenTenantId))
         {
-            // The operator's explicit escape hatch, shared with the HTTP gate. Never expected to
-            // contain a pipeline service account — those are provisioned one per adapter inside one
-            // tenant and must stay bound to it.
+            // The operator's explicit escape hatch, shared with the HTTP gate. An entry is an (issuer
+            // tenant, client id) pair (AB#9189): it counts only for a token issued for that tenant.
+            // Never expected to contain a pipeline service account — those are provisioned one per
+            // adapter inside one tenant and must stay bound to it.
             return new Verdict(HubAuthorizationReason.CrossTenantClient, null);
         }
 
-        var tokenTenantId = user.FindFirst(HubConnectionPrincipal.TenantIdClaimType)?.Value;
         if (string.IsNullOrEmpty(tokenTenantId))
         {
             return new Verdict(HubAuthorizationReason.NoTenantClaim, isServiceToken

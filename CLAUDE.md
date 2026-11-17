@@ -390,7 +390,9 @@ client on the WebSocket / SSE transports sends its token as `?access_token=` ins
 check happens in the filter and nowhere else. Its **rules are the middleware's**, not new ones — exact
 `tenant_id` match against the route tenant (case-insensitive), fail closed when the claim is absent,
 and a cross-tenant exemption read from the *same* `TenantAuthorizationOptions.CrossTenantServiceClientIds`
-list the HTTP gate uses, so one allow-list governs the whole service. The **parent-tenant
+list the HTTP gate uses, so one allow-list governs the whole service. An entry is an (issuer tenant, client id)
+pair matched against the token's `client_id` **and** `tenant_id` (AB#9189; a bare id means the system tenant,
+a prefix pattern needs an explicit issuer: `issuer-tenant/client-prefix*`). The **parent-tenant
 administration rule (AB#5060) deliberately does not apply**: it is scoped to *user* tokens on endpoints
 marked `IAllowParentTenantAdministration`, a hub is not such an endpoint, and a service token's
 `tenant_id` proves much less (mirrored clients share the parent's secret; a token minted without

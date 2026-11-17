@@ -244,11 +244,27 @@ internal class AdapterHubAuthorizationFilterTests
     public async Task AllowListedCrossTenantServiceClient_IsConnected_WhenEnforcing()
     {
         await using var serviceProvider = BuildServiceProvider(AdapterHubAuthorizationMode.Enforce,
-            "octo-platform-*");
+            "othertenant/octo-platform-*");
         var context = CreateContext(serviceProvider,
             AdapterServiceToken("othertenant", "octo-platform-worker"));
 
         await Assert.That(await ConnectAsync(context)).IsTrue();
+    }
+
+    /// <summary>
+    ///     An allow-list entry is an (issuer tenant, client id) pair (AB#9189): the same client id issued for
+    ///     another tenant than the entry names, or a bare pattern without an issuer, opens nothing.
+    /// </summary>
+    [Test]
+    [Arguments("thirdtenant/octo-platform-*")]
+    [Arguments("octo-platform-*")]
+    public async Task AllowListedClientId_IssuedForAnotherTenant_IsRefused_WhenEnforcing(string entry)
+    {
+        await using var serviceProvider = BuildServiceProvider(AdapterHubAuthorizationMode.Enforce, entry);
+        var context = CreateContext(serviceProvider,
+            AdapterServiceToken("othertenant", "octo-platform-worker"));
+
+        await Assert.That(async () => await ConnectAsync(context)).Throws<HubException>();
     }
 
     /// <summary>

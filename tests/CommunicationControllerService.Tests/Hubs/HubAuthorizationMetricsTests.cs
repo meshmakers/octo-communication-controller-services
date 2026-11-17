@@ -327,7 +327,7 @@ internal class HubAuthorizationMetricsTests
     public async Task Adapter_AllowListedCrossTenantClient_IsCountedAsAllowedWithItsOwnReason()
     {
         await using var provider = BuildServiceProvider(AdapterHubAuthorizationMode.Enforce,
-            OperatorHubAuthorizationMode.LogOnly, AdapterPoolHubAuthorizationMode.LogOnly, "octo-platform-*");
+            OperatorHubAuthorizationMode.LogOnly, AdapterPoolHubAuthorizationMode.LogOnly, "othertenant/octo-platform-*");
         using var recorder = new Recorder(provider);
 
         await ConnectAdapterAsync(CreateContext(provider, ServiceToken("othertenant", "octo-platform-worker")));
