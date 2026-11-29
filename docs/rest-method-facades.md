@@ -33,10 +33,13 @@ method envelope to its REST answer, and its previous direct code.
    then **exactly one Method audit event** with transport `fallback` (also for a refusal or a fault) and one WARN line:
 
    ```
-   {Operation} in tenant {TenantId} ran on the fallback of {MethodId} (Reason={Reason}), invocation {InvocationId}: {Outcome}
+   {Operation} in tenant {TenantId} ran on the fallback of {MethodId} (Reason={Reason}, TokenKind={TokenKind}), invocation {InvocationId}: {Outcome}
    ```
 
-   The line never names the target id, parameters, user or token. `Reason` is one of:
+   The line never names the target id, parameters, user or token. `TokenKind` is `service` for a client-credentials token
+   (no `sub` claim, the rule of the TenantAuthorizationMiddleware and the `token_kind` label of `octo.tenant_auth.decisions`),
+   otherwise `user` (AB#10054); it makes the role-less service-client usage measurable on its own, as the step before the
+   service-client fallback is closed. The Method audit event does not carry the token kind yet. `Reason` is one of:
 
    | Reason | When |
    |---|---|
@@ -51,7 +54,7 @@ method envelope to its REST answer, and its previous direct code.
 
 **Rights (decision B, 2026-11-18).** The REST policy (`octo_api` scope) is not changed and no right is widened or
 narrowed: a caller with the scope but without `CommunicationManagement` keeps the REST behaviour on the guarded direct
-path, measured by `Reason=role-missing`. A follow-up story makes the endpoints require the role once that count is zero.
+path, measured by `Reason=role-missing` (per token kind: `TokenKind=service` / `user`). A follow-up story makes the endpoints require the role once that count is zero.
 The communication types have no data permissions of their own, so neither path checks one.
 
 ## The caller inside the handler

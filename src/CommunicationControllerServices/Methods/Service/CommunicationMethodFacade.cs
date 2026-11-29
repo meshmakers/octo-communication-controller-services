@@ -223,8 +223,8 @@ internal sealed class CommunicationMethodFacade(
         async Task<bool> FinishAsync(string outcome)
         {
             logger.LogWarning(
-                "{Operation} in tenant {TenantId} ran on the fallback of {MethodId} (Reason={Reason}), invocation {InvocationId}: {Outcome}",
-                call.Operation, tenantId, call.MethodId, ReasonText(reason), invocationId, outcome);
+                "{Operation} in tenant {TenantId} ran on the fallback of {MethodId} (Reason={Reason}, TokenKind={TokenKind}), invocation {InvocationId}: {Outcome}",
+                call.Operation, tenantId, call.MethodId, ReasonText(reason), TokenKindOf(user), invocationId, outcome);
             return await RecordAsync(new CkMethodAuditRecord
             {
                 TenantId = tenantId,
@@ -275,6 +275,21 @@ internal sealed class CommunicationMethodFacade(
             return true;
         }
     }
+
+    /// <summary>Value of <c>TokenKind</c> for a token with a subject (a user).</summary>
+    public const string UserTokenKind = "user";
+
+    /// <summary>Value of <c>TokenKind</c> for a client-credentials token (no <c>sub</c> claim).</summary>
+    public const string ServiceTokenKind = "service";
+
+    /// <summary>
+    ///     The kind of the caller's token for the fallback's WARN line (AB#10054): <c>service</c> for a client-credentials token,
+    ///     identified as everywhere in the platform by a missing <c>sub</c> claim (TenantAuthorizationMiddleware, label
+    ///     <c>token_kind</c> of <c>octo.tenant_auth.decisions</c>), otherwise <c>user</c>. Only the kind is logged, never the
+    ///     subject or the client id.
+    /// </summary>
+    public static string TokenKindOf(ClaimsPrincipal user) =>
+        string.IsNullOrEmpty(user.FindFirst("sub")?.Value) ? ServiceTokenKind : UserTokenKind;
 
     /// <summary>The fixed token of a reason in the log line and the docs.</summary>
     public static string ReasonText(CommunicationFallbackReason reason) => reason switch

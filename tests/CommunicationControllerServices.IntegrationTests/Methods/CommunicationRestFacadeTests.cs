@@ -54,6 +54,7 @@ public sealed class CommunicationRestFacadeTests(CommunicationControllerFixture 
 {
     private const string CommunicationManagement = "CommunicationManagement";
     private const string Subject = "facade-user";
+    private const string ServiceClientId = "facade-service-client";
 
     private readonly CapturingAudit _audit = new();
     private readonly CapturingLogs _logs = new();
@@ -209,7 +210,26 @@ public sealed class CommunicationRestFacadeTests(CommunicationControllerFixture 
         record.MethodId.Should().Be(methodId);
         record.Transport.Should().Be(CommunicationMethodFacade.FallbackTransport);
         record.Outcome.Should().Be(CkMethodAuditOutcomes.Success);
-        _logs.All.Should().Contain("Reason=role-missing");
+        _logs.All.Should().Contain("Reason=role-missing, TokenKind=user");
+    }
+
+    [Theory]
+    [MemberData(nameof(Endpoints))]
+    public async Task AServiceTokenWithTheScopeButWithoutTheRole_NamesTheTokenKindService_InTheFallbackWarnLine(
+        string endpoint, string methodId)
+    {
+        // AB#10054: a client-credentials token has no sub claim; the WARN line names its kind (never the client id)
+        var result = await CallAsync(endpoint, Caller(["Development"], service: true));
+
+        StatusOf(result).Should().BeLessThan(300, "the service-client fallback still serves until AB#10054 closes it");
+        ServiceCalls(endpoint).Should().Be(1);
+        var record = _audit.Records.Should().ContainSingle().Subject;
+        record.MethodId.Should().Be(methodId);
+        record.Transport.Should().Be(CommunicationMethodFacade.FallbackTransport);
+        var warn = _logs.All.Split('\n').Should().ContainSingle(l => l.Contains("ran on the fallback")).Subject;
+        warn.Should().StartWith("[Warning]");
+        warn.Should().Contain("Reason=role-missing, TokenKind=service");
+        warn.Should().NotContain(ServiceClientId, "the WARN line names the token kind, never the client id");
     }
 
     [Theory]
@@ -764,9 +784,12 @@ public sealed class CommunicationRestFacadeTests(CommunicationControllerFixture 
         return pipeline.RtId;
     }
 
-    private ClaimsPrincipal Caller(string[] roles, string? tenant = "")
+    private ClaimsPrincipal Caller(string[] roles, string? tenant = "", bool service = false)
     {
-        var claims = new List<Claim> { new("sub", Subject), new("scope", "octo_api"), new("name", "Facade User") };
+        // a service (client-credentials) token carries client_id and no sub claim
+        var claims = service
+            ? new List<Claim> { new("client_id", ServiceClientId), new("scope", "octo_api") }
+            : new List<Claim> { new("sub", Subject), new("scope", "octo_api"), new("name", "Facade User") };
         claims.AddRange(roles.Select(r => new Claim("role", r)));
         if (tenant != null)
         {

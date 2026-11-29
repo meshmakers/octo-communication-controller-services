@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- AB#10054 New: the WARN line of the REST facades' guarded direct path names the caller's token kind,
+  `TokenKind=user|service` (`service` = client-credentials token without `sub` claim), so the role-less usage by service
+  clients can be measured before their fallback is closed. Only the kind is logged, never the subject or client id. The Method
+  audit event is unchanged (`docs/rest-method-facades.md`).
 - AB#8452 New: a tenant created with a blueprint that needs System.Ai (e.g. `System.Ai.Starter`) gets its default
   Cloud deployment site and its Mesh Adapter deployed by the platform, so pipeline validation and deploys work without
   a manual `DeployDeploymentSite` / `DeployWorkload`. `BlueprintAppliedConsumer` calls the new
