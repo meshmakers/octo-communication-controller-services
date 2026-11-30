@@ -39,7 +39,8 @@ method envelope to its REST answer, and its previous direct code.
    The line never names the target id, parameters, user or token. `TokenKind` is `service` for a client-credentials token
    (no `sub` claim, the rule of the TenantAuthorizationMiddleware and the `token_kind` label of `octo.tenant_auth.decisions`),
    otherwise `user` (AB#10054); it makes the role-less service-client usage measurable on its own, as the step before the
-   service-client fallback is closed. The Method audit event does not carry the token kind yet. `Reason` is one of:
+   service-client fallback is closed. The Method audit event of the fallback carries the same kind in its optional member
+   `CkMethodAuditRecord.TokenKind` (metadata key `tokenKind`, octo-common-services); the method path's events carry none. `Reason` is one of:
 
    | Reason | When |
    |---|---|

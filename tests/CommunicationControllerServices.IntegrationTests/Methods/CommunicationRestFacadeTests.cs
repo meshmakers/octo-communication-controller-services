@@ -194,6 +194,7 @@ public sealed class CommunicationRestFacadeTests(CommunicationControllerFixture 
         record.Transport.Should().Be("in-process");
         record.Outcome.Should().Be(CkMethodAuditOutcomes.Success);
         record.CallerSubject.Should().Be(Subject);
+        record.TokenKind.Should().BeNull("the method path's audit filter sets no token kind (AB#10054: fallback only)");
         _logs.All.Should().NotContain("ran on the fallback");
     }
 
@@ -210,6 +211,7 @@ public sealed class CommunicationRestFacadeTests(CommunicationControllerFixture 
         record.MethodId.Should().Be(methodId);
         record.Transport.Should().Be(CommunicationMethodFacade.FallbackTransport);
         record.Outcome.Should().Be(CkMethodAuditOutcomes.Success);
+        record.TokenKind.Should().Be(CkMethodAuditTokenKinds.User, "the fallback's audit event names the token kind");
         _logs.All.Should().Contain("Reason=role-missing, TokenKind=user");
     }
 
@@ -226,6 +228,8 @@ public sealed class CommunicationRestFacadeTests(CommunicationControllerFixture 
         var record = _audit.Records.Should().ContainSingle().Subject;
         record.MethodId.Should().Be(methodId);
         record.Transport.Should().Be(CommunicationMethodFacade.FallbackTransport);
+        record.TokenKind.Should().Be(CkMethodAuditTokenKinds.Service, "the fallback's audit event names the token kind");
+        record.CallerSubject.Should().Be(ServiceClientId, "the audit keeps the client id as caller, the WARN line does not");
         var warn = _logs.All.Split('\n').Should().ContainSingle(l => l.Contains("ran on the fallback")).Subject;
         warn.Should().StartWith("[Warning]");
         warn.Should().Contain("Reason=role-missing, TokenKind=service");
@@ -259,6 +263,7 @@ public sealed class CommunicationRestFacadeTests(CommunicationControllerFixture 
         record.Transport.Should().Be(CommunicationMethodFacade.FallbackTransport);
         record.Outcome.Should().Be(CkMethodErrorCodes.MethodForbidden);
         record.MethodId.Should().Be(methodId);
+        record.TokenKind.Should().Be(CkMethodAuditTokenKinds.User, "a refusal on the fallback names the token kind too");
     }
 
     [Theory]

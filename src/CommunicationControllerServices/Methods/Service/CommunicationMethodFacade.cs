@@ -236,7 +236,9 @@ internal sealed class CommunicationMethodFacade(
                 Outcome = outcome,
                 CallerSubject = principal?.SubjectId ?? user.FindFirst("client_id")?.Value,
                 CallerName = user.FindFirst("name")?.Value,
-                Duration = Stopwatch.GetElapsedTime(started)
+                Duration = Stopwatch.GetElapsedTime(started),
+                // AB#10054: the same kind as in the WARN line, so the audit can count role-missing calls of service tokens
+                TokenKind = TokenKindOf(user)
             }).ConfigureAwait(false);
         }
     }
@@ -276,14 +278,14 @@ internal sealed class CommunicationMethodFacade(
         }
     }
 
-    /// <summary>Value of <c>TokenKind</c> for a token with a subject (a user).</summary>
-    public const string UserTokenKind = "user";
+    /// <summary>Value of <c>TokenKind</c> for a token with a subject (a user); the audit's value of the same name.</summary>
+    public const string UserTokenKind = CkMethodAuditTokenKinds.User;
 
-    /// <summary>Value of <c>TokenKind</c> for a client-credentials token (no <c>sub</c> claim).</summary>
-    public const string ServiceTokenKind = "service";
+    /// <summary>Value of <c>TokenKind</c> for a client-credentials token (no <c>sub</c> claim); the audit's value of the same name.</summary>
+    public const string ServiceTokenKind = CkMethodAuditTokenKinds.Service;
 
     /// <summary>
-    ///     The kind of the caller's token for the fallback's WARN line (AB#10054): <c>service</c> for a client-credentials token,
+    ///     The kind of the caller's token for the fallback's WARN line and its audit event (AB#10054): <c>service</c> for a client-credentials token,
     ///     identified as everywhere in the platform by a missing <c>sub</c> claim (TenantAuthorizationMiddleware, label
     ///     <c>token_kind</c> of <c>octo.tenant_auth.decisions</c>), otherwise <c>user</c>. Only the kind is logged, never the
     ///     subject or the client id.
