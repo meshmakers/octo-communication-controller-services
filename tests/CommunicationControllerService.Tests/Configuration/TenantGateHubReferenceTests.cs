@@ -14,6 +14,8 @@ using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 
+using Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Helper;
+
 namespace Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Configuration;
 
 /// <summary>
@@ -70,9 +72,9 @@ internal class TenantGateHubReferenceTests
     {
         return new ServiceCollection()
             .AddLogging()
+            .AddCommunicationWriteAuthorizationForTests()
             .AddAuthorization(options =>
-                options.AddPolicy(Constants.TenantCommunicationApiReadWritePolicy, policy =>
-                    policy.RequireClaim(InfrastructureCommon.ClaimScope, CommonConstants.OctoApiFullAccess)))
+                options.AddCommunicationWritePolicy())
             .Configure<AdapterHubAuthorizationOptions>(o => o.Mode = mode)
             .Configure<TenantAuthorizationOptions>(_ => { })
             .BuildServiceProvider();

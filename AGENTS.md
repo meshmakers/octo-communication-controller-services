@@ -38,7 +38,7 @@ Caches, the repository layer, the Construction Kit model, the project layout and
 | `**/Methods/Service/**`, `**/TenantApi/v1/Controllers/**`, `**/Services/PipelineDefinition*.cs` | `docs/ck-method-service-handlers.md` |
 | `src/SystemCommunicationCkModel/ConstructionKit/**` | `docs/ck-model-build.md` |
 | `**/Services/Workload*.cs`, `**/Hubs/OperatorHub*.cs`, `**/Controllers/WorkloadController.cs`, `**/DeploymentSite*.cs` | `docs/helm-workload-deploy.md` |
-| `**/Hubs/**`, `**/Options/*HubAuthorizationOptions.cs` | `docs/hub-authorization-gates.md` |
+| `**/Hubs/**`, `**/Options/*HubAuthorizationOptions.cs`, `**/CommunicationWriteAuthorization.cs`, `**/Options/CommunicationWriteAuthorizationOptions.cs` | `docs/hub-authorization-gates.md` |
 | `**/Services/AdapterPool*.cs`, `**/Controllers/AdapterPoolController.cs` | `docs/leasing-adapter-pool.md` |
 | `src/SystemCommunicationCkModel/ConstructionKit/migrations/**` | `docs/leasing-ck-model-4-migration.md` |
 | `**/Services/AdapterLeasingMetrics.cs` | `docs/leasing-metrics-and-operability.md` |

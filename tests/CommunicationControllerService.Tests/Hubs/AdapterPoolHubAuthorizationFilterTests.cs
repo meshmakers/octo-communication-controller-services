@@ -12,6 +12,8 @@ using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 
+using Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Helper;
+
 namespace Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Hubs;
 
 /// <summary>
@@ -49,11 +51,11 @@ internal class AdapterPoolHubAuthorizationFilterTests
     {
         return new ServiceCollection()
             .AddLogging()
+            .AddCommunicationWriteAuthorizationForTests()
             .AddAuthorization(options =>
             {
                 // Mirrors the registration in Program.cs one for one.
-                options.AddPolicy(Constants.TenantCommunicationApiReadWritePolicy, policy =>
-                    policy.RequireClaim(InfrastructureCommon.ClaimScope, CommonConstants.OctoApiFullAccess));
+                options.AddCommunicationWritePolicy();
                 options.AddPolicy(Constants.SystemCommunicationApiPolicy, policy =>
                     policy.RequireClaim(InfrastructureCommon.ClaimScope, CommonConstants.OctoApiFullAccess));
             })

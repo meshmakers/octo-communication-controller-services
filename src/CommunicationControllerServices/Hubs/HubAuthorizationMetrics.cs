@@ -69,6 +69,12 @@ internal enum HubAuthorizationReason
     /// <summary>A valid token without the scope the gate's policy requires (<c>octo_api</c>).</summary>
     MissingScope,
 
+    /// <summary>
+    ///     Adapter and pool hub: the token carries the scope but neither writer role (<c>CommunicationManagement</c>,
+    ///     <c>TenantManagement</c>); only reported while <c>CommunicationWriteAuthorization:Mode</c> is <c>Enforce</c>.
+    /// </summary>
+    MissingRole,
+
     /// <summary>Adapter hub only: the connection's path carries no tenant.</summary>
     NoRouteTenant,
 
@@ -181,8 +187,8 @@ internal sealed class HubAuthorizationMetrics
         (HubAuthorizationHub.AdapterPool,
         [
             HubAuthorizationReason.Authorized, HubAuthorizationReason.Unauthenticated,
-            HubAuthorizationReason.MissingScope, HubAuthorizationReason.NoTenantClaim,
-            HubAuthorizationReason.TenantMismatch
+            HubAuthorizationReason.MissingScope, HubAuthorizationReason.MissingRole,
+            HubAuthorizationReason.NoTenantClaim, HubAuthorizationReason.TenantMismatch
         ])
     ];
 
@@ -258,6 +264,7 @@ internal sealed class HubAuthorizationMetrics
         HubAuthorizationReason.CrossTenantClient => "cross_tenant_client",
         HubAuthorizationReason.Unauthenticated => "unauthenticated",
         HubAuthorizationReason.MissingScope => "missing_scope",
+        HubAuthorizationReason.MissingRole => "missing_role",
         HubAuthorizationReason.NoRouteTenant => "no_route_tenant",
         HubAuthorizationReason.NoTenantClaim => "no_tenant_claim",
         HubAuthorizationReason.TenantMismatch => "tenant_mismatch",

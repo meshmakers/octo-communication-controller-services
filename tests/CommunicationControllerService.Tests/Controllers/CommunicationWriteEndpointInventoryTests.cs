@@ -1,0 +1,92 @@
+using System.Reflection;
+using Meshmakers.Octo.Backend.CommunicationControllerServices;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Routing;
+
+namespace Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Controllers;
+
+/// <summary>
+///     Every write action of the tenant API is behind the write policy (or the stricter capability toggle policy), so the
+///     writer-role check reaches all of them; every read action is behind the read-only policy, so it does not. A new
+///     action that picks the wrong policy fails here.
+/// </summary>
+internal class CommunicationWriteEndpointInventoryTests
+{
+    /// <summary>
+    ///     Non-GET actions that are reads by decision: execute keeps the read-only policy (decided with the method
+    ///     facades), the two parse actions only parse a posted definition.
+    /// </summary>
+    private static readonly HashSet<string> NonGetReads =
+    [
+        "PipelineController.ExecutePipeline",
+        "PipelineDefinitionController.ParseNode",
+        "PipelineDefinitionController.ParseAllNodes"
+    ];
+
+    private static IEnumerable<(string Name, HttpMethodAttribute Verb, string? Policy, bool Anonymous)> Actions()
+    {
+        var controllers = typeof(Constants).Assembly.GetTypes()
+            .Where(t => typeof(ControllerBase).IsAssignableFrom(t) && !t.IsAbstract &&
+                        t.Namespace?.EndsWith(".TenantApi.v1.Controllers", StringComparison.Ordinal) == true);
+        foreach (var controller in controllers)
+        {
+            foreach (var method in controller.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly))
+            {
+                var verb = method.GetCustomAttributes<HttpMethodAttribute>().FirstOrDefault();
+                if (verb == null)
+                {
+                    continue;
+                }
+
+                var policy = method.GetCustomAttributes<AuthorizeAttribute>().Select(a => a.Policy)
+                                 .FirstOrDefault(p => p != null)
+                             ?? controller.GetCustomAttributes<AuthorizeAttribute>().Select(a => a.Policy)
+                                 .FirstOrDefault(p => p != null);
+                var anonymous = method.GetCustomAttribute<AllowAnonymousAttribute>() != null;
+                yield return ($"{controller.Name}.{method.Name}", verb, policy, anonymous);
+            }
+        }
+    }
+
+    [Test]
+    public async Task EveryWriteAction_IsBehindTheWritePolicy()
+    {
+        var writePolicies = new[]
+        {
+            Constants.TenantCommunicationApiReadWritePolicy, Constants.TenantCommunicationCapabilityTogglePolicy
+        };
+        var offenders = Actions()
+            .Where(a => !a.Verb.HttpMethods.Contains("GET") && !NonGetReads.Contains(a.Name))
+            .Where(a => a.Anonymous || !writePolicies.Contains(a.Policy))
+            .Select(a => $"{a.Name} ({a.Policy ?? "no policy"})")
+            .ToList();
+
+        await Assert.That(offenders).IsEmpty();
+        await Assert.That(Actions().Count(a => a.Policy == Constants.TenantCommunicationApiReadWritePolicy))
+            .IsGreaterThanOrEqualTo(30);
+    }
+
+    [Test]
+    public async Task EveryReadAction_IsNotBehindTheWritePolicy()
+    {
+        var offenders = Actions()
+            .Where(a => a.Verb.HttpMethods.Contains("GET") || NonGetReads.Contains(a.Name))
+            .Where(a => a.Policy == Constants.TenantCommunicationApiReadWritePolicy)
+            .Select(a => a.Name)
+            .ToList();
+
+        await Assert.That(offenders).IsEmpty();
+    }
+
+    [Test]
+    public async Task NonGetReads_StillExist()
+    {
+        var names = Actions().Select(a => a.Name).ToHashSet();
+
+        foreach (var read in NonGetReads)
+        {
+            await Assert.That(names).Contains(read);
+        }
+    }
+}

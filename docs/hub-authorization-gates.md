@@ -1,16 +1,38 @@
 ---
 description: "Authentication and authorization: tenant gate, the staged SignalR hub gates and the adapter hub gate"
-applies_to: "**/Hubs/**, **/Options/*HubAuthorizationOptions.cs"
+applies_to: "**/Hubs/**, **/Options/*HubAuthorizationOptions.cs, **/CommunicationWriteAuthorization.cs, **/Options/CommunicationWriteAuthorizationOptions.cs"
 ---
 
 ### Authentication & Authorization
 
-- JWT Bearer authentication with scope-based authorization
-- Three policies:
-  - `SystemCommunicationApiPolicy` - full system access
-  - `TenantCommunicationApiReadWritePolicy` - tenant full access
-  - `TenantCommunicationApiReadOnlyPolicy` - tenant read-only
-- Scopes defined in `CommonConstants` from the Contracts library
+- JWT Bearer authentication with scope- and role-based authorization
+- The policies, all registered by `CommunicationWriteAuthorization.AddCommunicationAuthorizationPolicies()`:
+  - `SystemCommunicationApiPolicy` - full system access (scope `octo_api`); `/operatorHub` and the `system/v1` routes
+  - `TenantCommunicationApiReadWritePolicy` - tenant writes: scope `octo_api` **and** the tenant role
+    `CommunicationManagement` or `TenantManagement` (staged, see below)
+  - `TenantCommunicationApiReadOnlyPolicy` - tenant reads (scope `octo_api` or `octo_api_read`)
+  - `TenantCommunicationCapabilityTogglePolicy` - enable/disable: scope plus `TenantManagement`
+- Scopes and role names defined in `CommonConstants` from the Contracts library
+
+#### The writer role of the write policy
+
+Invariant: a principal without `CommunicationManagement` or `TenantManagement` in the tenant cannot call a write
+endpoint of the tenant API, and cannot connect to `/{tenantId}/adapterHub` or `/adapterPoolHub` once their own gate
+enforces (both evaluate the write policy). `CommunicationWriteRoleHandler` evaluates it:
+
+| Token | `CommunicationWriteAuthorization:Mode` = `LogOnly` (default) | `Enforce` |
+|---|---|---|
+| no `octo_api` scope | refused (`403`, reason names the scope) | refused |
+| scope, no writer role | **allowed**, warning `Communication write call without a writer role would be refused …` with caller kind, `client_id`, `sub`, token tenant, roles and route | refused: `403` `{"message": …, "code": "CommunicationManagementRequired"}`; on the hubs reason `missing_role` |
+| scope and a writer role | allowed | allowed |
+
+The mode is set per environment by configuration (`OCTO_COMMUNICATIONWRITEAUTHORIZATION__MODE`), never in code. Arm
+`Enforce` only after the `LogOnly` warnings show no legitimate caller without a writer role, or the missing roles were
+granted. The role half needs an any-of set, which the central `AddTenantRolePolicy` (one role) cannot express; the
+refusal reuses its `403` body by attributing the reason to a `TenantRoleAuthorizationHandler`. Read actions stay on the
+read-only policy (`GET pipeline/status` included); `CommunicationWriteEndpointInventoryTests` fails when a write action
+leaves the write policy or a read action joins it. Tests: `CommunicationWriteAuthorizationHttpTests` (one per abuse
+case), `CommunicationWriteRoleHubTests`.
 
 #### The SignalR hubs are not covered by any of that
 

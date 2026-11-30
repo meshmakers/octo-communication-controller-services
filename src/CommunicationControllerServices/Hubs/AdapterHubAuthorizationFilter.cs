@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Options;
+using Meshmakers.Octo.Services.Infrastructure.Authorization;
 using Meshmakers.Octo.Services.Infrastructure.Configuration;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
@@ -146,8 +147,13 @@ internal class AdapterHubAuthorizationFilter : IHubFilter
             Constants.TenantCommunicationApiReadWritePolicy);
         if (!authorized.Succeeded)
         {
-            return new Verdict(HubAuthorizationReason.MissingScope,
-                $"does not satisfy '{Constants.TenantCommunicationApiReadWritePolicy}'");
+            // The policy fails for a missing scope always, for a missing writer role only when
+            // CommunicationWriteAuthorization:Mode is Enforce; the two are different work for whoever reads it.
+            return TenantRoleAuthorizationHandler.HasFullAccessScope(user)
+                ? new Verdict(HubAuthorizationReason.MissingRole,
+                    $"does not satisfy '{Constants.TenantCommunicationApiReadWritePolicy}' (no writer role)")
+                : new Verdict(HubAuthorizationReason.MissingScope,
+                    $"does not satisfy '{Constants.TenantCommunicationApiReadWritePolicy}'");
         }
 
         // No tenant in the path means the connection addresses no tenant at all — AdapterHub itself
