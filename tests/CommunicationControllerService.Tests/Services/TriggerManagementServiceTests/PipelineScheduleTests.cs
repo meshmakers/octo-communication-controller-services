@@ -32,6 +32,15 @@ internal class PipelineScheduleTests : TriggerManagementServiceTestsBase
                 IList<RtPipeline> (entry) => entry.Pipelines.ToList()));
     }
 
+    private void ArrangeAdapterMode(RtLifecycleModeEnum lifecycleMode)
+    {
+        var executingAdapter = RtEntityCreator.CreateAdapter();
+        executingAdapter.LifecycleMode = lifecycleMode;
+        CommunicationRepository.GetAdapterByPipelineAsync(TenantId,
+                Arg.Is<RtEntityId>(pipelineEntityId => pipelineEntityId.RtId == _deployedFlowPipeline.RtId))
+            .Returns(executingAdapter);
+    }
+
     [Test]
     public async Task SchedulePipelinesAsync_RegistersTheTriggersOfTheGivenPipelinesOnly()
     {
@@ -55,7 +64,61 @@ internal class PipelineScheduleTests : TriggerManagementServiceTestsBase
             _otherFlowTrigger.RtId, Arg.Any<RtDeploymentStateEnum>());
         await RemoveRecurringJobsCommandClient.DidNotReceiveWithAnyArgs().GetResponse<GenericCommandResponse>(
             default!, default, default);
-        await DistributionEventHubService.DidNotReceiveWithAnyArgs().CancelScheduledRecurringSendAsync(default!, default!);
+        await DistributionEventHubService.DidNotReceive().CancelScheduledRecurringSendAsync(
+            Arg.Is<string>(scheduleId => scheduleId.StartsWith(_otherFlowTrigger.RtId.ToString())), Arg.Any<string>());
+        await DistributionEventHubService.DidNotReceive().CancelScheduledRecurringSendAsync(
+            PipelineJobId(_deployedFlowTrigger, _deployedFlowPipeline), Arg.Any<string>());
+    }
+
+    [Test]
+    public async Task SchedulePipelinesAsync_LeasedAdapter_CancelsTheRoutesOfAnEarlierDedicatedMode()
+    {
+        ArrangeTriggers((_deployedFlowTrigger, [_deployedFlowPipeline]));
+        ArrangeAdapterMode(RtLifecycleModeEnum.Leased);
+
+        await TriggerManagementService.SchedulePipelinesAsync(TenantId, [_deployedFlowPipeline.RtId]);
+
+        using var _ = Assert.Multiple();
+        await DistributionEventHubService.Received(1).CancelScheduledRecurringSendAsync(
+            PipelineJobId(_deployedFlowTrigger, _deployedFlowPipeline), ScheduleGroup);
+        await DistributionEventHubService.Received(1).CancelScheduledRecurringSendAsync(
+            $"{_deployedFlowTrigger.RtId}-wake-{_deployedFlowPipeline.RtId}", ScheduleGroup);
+        await DistributionEventHubService.DidNotReceive().CancelScheduledRecurringSendAsync(
+            $"{_deployedFlowTrigger.RtId}-lease-{_deployedFlowPipeline.RtId}", Arg.Any<string>());
+    }
+
+    [Test]
+    public async Task SchedulePipelinesAsync_AlwaysOnAdapter_CancelsTheRoutesOfAnEarlierLeasedOrOnDemandMode()
+    {
+        ArrangeTriggers((_deployedFlowTrigger, [_deployedFlowPipeline]));
+        ArrangeAdapterMode(RtLifecycleModeEnum.AlwaysOn);
+
+        await TriggerManagementService.SchedulePipelinesAsync(TenantId, [_deployedFlowPipeline.RtId]);
+
+        using var _ = Assert.Multiple();
+        await DistributionEventHubService.Received(1).CancelScheduledRecurringSendAsync(
+            $"{_deployedFlowTrigger.RtId}-lease-{_deployedFlowPipeline.RtId}", ScheduleGroup);
+        await DistributionEventHubService.Received(1).CancelScheduledRecurringSendAsync(
+            $"{_deployedFlowTrigger.RtId}-wake-{_deployedFlowPipeline.RtId}", ScheduleGroup);
+        await DistributionEventHubService.DidNotReceive().CancelScheduledRecurringSendAsync(
+            PipelineJobId(_deployedFlowTrigger, _deployedFlowPipeline), Arg.Any<string>());
+    }
+
+    [Test]
+    public async Task SchedulePipelinesAsync_OnDemandAdapter_KeepsItsWakeRouteAndCancelsTheLeaseRoute()
+    {
+        ArrangeTriggers((_deployedFlowTrigger, [_deployedFlowPipeline]));
+        ArrangeAdapterMode(RtLifecycleModeEnum.OnDemand);
+
+        await TriggerManagementService.SchedulePipelinesAsync(TenantId, [_deployedFlowPipeline.RtId]);
+
+        using var _ = Assert.Multiple();
+        await DistributionEventHubService.Received(1).CancelScheduledRecurringSendAsync(
+            $"{_deployedFlowTrigger.RtId}-lease-{_deployedFlowPipeline.RtId}", ScheduleGroup);
+        await DistributionEventHubService.DidNotReceive().CancelScheduledRecurringSendAsync(
+            $"{_deployedFlowTrigger.RtId}-wake-{_deployedFlowPipeline.RtId}", Arg.Any<string>());
+        await DistributionEventHubService.DidNotReceive().CancelScheduledRecurringSendAsync(
+            PipelineJobId(_deployedFlowTrigger, _deployedFlowPipeline), Arg.Any<string>());
     }
 
     [Test]

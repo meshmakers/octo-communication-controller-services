@@ -466,6 +466,8 @@ internal class TriggerManagementService(
                 // LifecycleMode change takes effect with the next trigger deploy; the
                 // consumer re-resolves the adapter at tick time, so a tick that outlives
                 // the change simply runs the pipeline the way its current mode requires.
+                await CancelUnusedRoutesAsync(scheduleGroup, pipelineTrigger, meshPipeline, PipelineRoute, WakeRoute);
+
                 var leaseAddress = $"queue:{PipelineQueueNames.LeaseTriggerQueue.ToLower()}";
                 var leaseTriggerOptions = new RecurringSchedulingOptions(
                     pipelineTrigger.CronExpression,
@@ -486,6 +488,11 @@ internal class TriggerManagementService(
                     tenantId, pipelineTrigger.RtId, meshPipeline.RtId, executingAdapter.Name);
                 continue;
             }
+
+            var unusedRoutes = executingAdapter?.LifecycleMode == RtLifecycleModeEnum.OnDemand
+                ? new[] { LeaseRoute }
+                : new[] { LeaseRoute, WakeRoute };
+            await CancelUnusedRoutesAsync(scheduleGroup, pipelineTrigger, meshPipeline, unusedRoutes);
 
             var address =
                 $"{QueueNames.PipelineTriggerQueue.ToLower()}-{tenantId.ToLower()}-{meshPipeline.RtId.ToString().ToLower()}";
@@ -605,6 +612,16 @@ internal class TriggerManagementService(
         return triggersAndPipelines
             .Where(triggerAndPipelines => triggerAndPipelines.Value.Any(pipeline => pipelineRtIds.Contains(pipeline.RtId)))
             .ToList();
+    }
+
+    private async Task CancelUnusedRoutesAsync(string scheduleGroup, RtPipelineTrigger pipelineTrigger,
+        RtPipeline pipeline, params string[] unusedRoutes)
+    {
+        foreach (var unusedRoute in unusedRoutes)
+        {
+            await distributionEventHubService.CancelScheduledRecurringSendAsync(
+                ScheduleId(pipelineTrigger, unusedRoute, pipeline), scheduleGroup);
+        }
     }
 
     private static string ScheduleId(RtPipelineTrigger pipelineTrigger, string route, RtPipeline pipeline) =>
