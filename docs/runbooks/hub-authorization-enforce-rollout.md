@@ -90,7 +90,7 @@ the step above, it covers the whole review window:
 zero as "clean"): all three hubs must be present, `adapterPoolHub` included, with the full series set —
 
 ```promql
-# Expected: adapter 14, operator 6, adapterPoolHub 10 (per cluster, regardless of the number of pods)
+# Expected: adapter 16, operator 8, adapterPoolHub 12 (per cluster, regardless of the number of pods)
 count by (octo_hub_name) (
   max by (octo_hub_name, octo_hub_authorization_mode, octo_hub_authorization_outcome, octo_hub_authorization_reason) (
     {otel_metric_name="octo.communication.hub.authorization.decisions"}))
@@ -106,7 +106,10 @@ sum by (octo_hub_name, octo_hub_authorization_reason) (
   {otel_metric_name="octo.communication.hub.authorization.decisions",
    octo_hub_authorization_outcome="would_refuse"})
 
-# The gate is alive (allowed > 0 since the restart) and shows the mode in effect
+# The gate is alive (allowed > 0 since the restart) and shows the mode in effect. Operator hub (AB#10133): once the
+# scope gate passed, the decision (allowed or not_operator_identity) carries the mode of OperatorHubIdentity:Mode,
+# so on a cluster with the scope gate in Enforce the operator's allowed series reads log_only until the identity
+# check is armed
 sum by (octo_hub_name, octo_hub_authorization_mode, octo_hub_authorization_outcome) (
   {otel_metric_name="octo.communication.hub.authorization.decisions"})
 

@@ -328,6 +328,38 @@ internal class OperatorHubSiteBindingTests : IDisposable
             RtDeploymentStateEnum.Deployed, Arg.Any<string?>());
     }
 
+    /// <summary>
+    ///     Kassandra round 1: in LogOnly a legacy operator identity on a site of the wrong environment still registers
+    ///     (no outcome changes), but the site is read so the inventory can name the mismatch Enforce would refuse.
+    /// </summary>
+    [Test]
+    public async Task LogOnly_LegacyCentralIdentityOnAnEdgeSite_RegistersAndReadsTheSite()
+    {
+        _options.Mode = OperatorHubIdentityMode.LogOnly;
+        GivenIdentity(OperatorIdentityKind.Central, CentralClient);
+        _connectionManager.GetOperatorMode(ConnectionId).Returns((bool?)null);
+        GivenSite(OtherTenant, OtherSiteRtId, RtEnvironmentEnum.Edge);
+
+        await _hub.RegisterDeploymentSiteAsync(OtherTenant, OtherSiteRtId);
+
+        await _repository.Received(1).GetDeploymentSitesAsync(OtherTenant);
+        _connectionManager.Received(1).RegisterDeploymentSiteForConnection(ConnectionId, OtherTenant, OtherSiteRtId);
+    }
+
+    /// <summary>In LogOnly a missing site does not refuse a legacy operator identity either.</summary>
+    [Test]
+    public async Task LogOnly_LegacyIdentity_UnknownSite_StillRegisters()
+    {
+        _options.Mode = OperatorHubIdentityMode.LogOnly;
+        GivenIdentity(OperatorIdentityKind.Central, CentralClient);
+        _connectionManager.GetOperatorMode(ConnectionId).Returns((bool?)null);
+        _repository.GetDeploymentSitesAsync(OtherTenant).Returns(Array.Empty<RtDeploymentSite>());
+
+        await _hub.RegisterDeploymentSiteAsync(OtherTenant, OtherSiteRtId);
+
+        _connectionManager.Received(1).RegisterDeploymentSiteForConnection(ConnectionId, OtherTenant, OtherSiteRtId);
+    }
+
     /// <summary>A connection whose identity was never resolved (no filter) is no operator identity in Enforce.</summary>
     [Test]
     public async Task UnresolvedIdentity_IsRefused_WhenEnforcing()

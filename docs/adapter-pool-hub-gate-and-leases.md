@@ -195,7 +195,7 @@ startup order; fails if the baseline is emitted before the provider listens). At
 | `octo.hub.name` | `adapter`, `operator`, `adapterPoolHub` |
 | `octo.hub.authorization.mode` | `log_only`, `enforce` |
 | `octo.hub.authorization.outcome` | `allowed`, `would_refuse` (LogOnly), `refused` (Enforce) |
-| `octo.hub.authorization.reason` | `authorized`, `cross_tenant_client` (allowed via the allow-list), `unauthenticated`, `missing_scope`, `no_route_tenant`, `no_tenant_claim`, `tenant_mismatch` |
+| `octo.hub.authorization.reason` | `authorized`, `cross_tenant_client` (allowed via the allow-list), `unauthenticated`, `missing_scope`, `missing_role`, `no_route_tenant`, `no_tenant_claim`, `tenant_mismatch`, `not_operator_identity` (operator hub, AB#10133) |
 
 It is the go / no-go signal for arming `Enforce` per cluster (`would_refuse` must stay at zero); the
 warning log line names the caller and, for the adapter hub, the tenants — it now ends with

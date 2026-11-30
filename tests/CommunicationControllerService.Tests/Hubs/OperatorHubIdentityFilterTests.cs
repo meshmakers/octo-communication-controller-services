@@ -42,7 +42,8 @@ internal class OperatorHubIdentityFilterTests
         ]
     };
 
-    private static ServiceProvider BuildServiceProvider(OperatorHubIdentityMode identityMode)
+    private static ServiceProvider BuildServiceProvider(OperatorHubIdentityMode identityMode,
+        OperatorHubAuthorizationMode scopeMode = OperatorHubAuthorizationMode.Enforce)
     {
         var options = IdentityOptions(identityMode);
         return new ServiceCollection()
@@ -50,7 +51,7 @@ internal class OperatorHubIdentityFilterTests
             .AddAuthorization(o => o.AddPolicy(Constants.SystemCommunicationApiPolicy, policy =>
                 policy.RequireClaim(InfrastructureCommon.ClaimScope, CommonConstants.OctoApiFullAccess)))
             // The scope gate is Enforce on every cluster; the identity step has its own switch.
-            .Configure<OperatorHubAuthorizationOptions>(o => o.Mode = OperatorHubAuthorizationMode.Enforce)
+            .Configure<OperatorHubAuthorizationOptions>(o => o.Mode = scopeMode)
             .AddSingleton(new OperatorHubIdentityGuard(() => options, SystemTenant))
             .BuildServiceProvider();
     }
@@ -193,6 +194,36 @@ internal class OperatorHubIdentityFilterTests
         await Assert.That(error).IsNull();
         await Assert.That(connected).IsTrue();
         await Assert.That(identity!.Kind).IsEqualTo(kind);
+    }
+
+    /// <summary>
+    ///     Kassandra round 1: the scope gate in LogOnly must not open the hub while the identity check enforces - an
+    ///     anonymous or scope-less caller is no operator identity either.
+    /// </summary>
+    [Test]
+    public async Task ScopeGateLogOnly_IdentityEnforce_RefusesAnonymousAndScopeless()
+    {
+        foreach (var user in new[]
+                 {
+                     new ClaimsPrincipal(new ClaimsIdentity()),
+                     new ClaimsPrincipal(new ClaimsIdentity(
+                         [new Claim(InfrastructureCommon.ClaimScope, CommonConstants.OctoApiReadOnly),
+                          new Claim("client_id", CentralClient), new Claim("tenant_id", SystemTenant)],
+                         JwtBearerDefaults.AuthenticationScheme))
+                 })
+        {
+            await using var provider = BuildServiceProvider(OperatorHubIdentityMode.Enforce,
+                OperatorHubAuthorizationMode.LogOnly);
+            var (context, _) = CreateContext(provider, user);
+            var connected = false;
+
+            await Assert.That(async () => await new OperatorHubAuthorizationFilter().OnConnectedAsync(context, _ =>
+            {
+                connected = true;
+                return Task.CompletedTask;
+            })).Throws<HubException>();
+            await Assert.That(connected).IsFalse();
+        }
     }
 
     /// <summary>A client listed as central and edge at once is a configuration error and gets neither binding.</summary>

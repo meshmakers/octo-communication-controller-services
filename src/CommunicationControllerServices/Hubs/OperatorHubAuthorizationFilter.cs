@@ -105,6 +105,18 @@ internal class OperatorHubAuthorizationFilter : IHubFilter
             "OperatorHubAuthorization:Mode is Enforce: {Caller} (reason code {HubAuthorizationReason})",
             Constants.SystemCommunicationApiPolicy, caller, reasonCode);
 
+        // AB#10133: a caller without the scope is never an operator identity. An enforcing identity check refuses it
+        // even while the scope gate itself only logs, so the two switches cannot combine into an open hub.
+        if (identityGuard.IsEnforcing)
+        {
+            Logger.Warn(
+                "Refused a connection to /operatorHub that is not an operator identity ({OperatorIdentity}): {Caller}",
+                identity.Describe(), caller);
+            throw new HubException(
+                "Operator connection refused: the caller is not an operator identity of this cluster " +
+                "(a listed client in the system tenant).");
+        }
+
         await next(context);
     }
 

@@ -80,7 +80,8 @@ public class OperatorHub : Hub, IOperatorHub
             catch (Exception ex)
             {
                 Logger.Warn(ex, "{Method}: could not resolve the deployment site of workload rtId {WorkloadRtId} " +
-                                "(tenant '{TenantId}')", method, workloadRtId, tenantId);
+                                "(tenant '{TenantId}')", method, HubConnectionPrincipal.Sanitize(workloadRtId),
+                    HubConnectionPrincipal.Sanitize(tenantId));
             }
         }
 
@@ -106,14 +107,16 @@ public class OperatorHub : Hub, IOperatorHub
             Logger.Warn(
                 "Ignored {Method} of operator connection '{ConnectionId}' ({OperatorIdentity}): the connection has not " +
                 "registered the {Target} (tenant '{TenantId}')",
-                method, Context?.ConnectionId, CurrentIdentity.Describe(), target, tenantId);
+                method, Context?.ConnectionId, CurrentIdentity.Describe(), HubConnectionPrincipal.Sanitize(target),
+                HubConnectionPrincipal.Sanitize(tenantId));
             return false;
         }
 
         Logger.Warn(
             "{Method} of operator connection '{ConnectionId}' ({OperatorIdentity}) would be ignored when " +
             "OperatorHubIdentity:Mode is Enforce: the connection has not registered the {Target} (tenant '{TenantId}')",
-            method, Context?.ConnectionId, CurrentIdentity.Describe(), target, tenantId);
+            method, Context?.ConnectionId, CurrentIdentity.Describe(), HubConnectionPrincipal.Sanitize(target),
+            HubConnectionPrincipal.Sanitize(tenantId));
         return true;
     }
 
@@ -334,11 +337,14 @@ public class OperatorHub : Hub, IOperatorHub
         // AB#10133: with OperatorHubIdentity:Mode=Enforce the site is read for every connection - a legacy
         // operator (no declared mode) no longer skips the existence and environment check.
         RtDeploymentSite? rtDeploymentSite = null;
-        if (operatorMode.HasValue || identityEnforcing)
+        // In LogOnly a legacy operator identity reads the site too, only so the inventory below can name an
+        // environment mismatch; a missing site still changes no outcome for it there.
+        var siteMustExist = operatorMode.HasValue || identityEnforcing;
+        if (siteMustExist || identity.IsOperator)
         {
             rtDeploymentSite = (await _communicationRepository.GetDeploymentSitesAsync(tenantId))
                 .FirstOrDefault(p => p.RtId == poolObjectId);
-            if (rtDeploymentSite == null)
+            if (rtDeploymentSite == null && siteMustExist)
             {
                 Logger.Warn(
                     "Rejecting RegisterPool: no RtDeploymentSite with rtId {DeploymentSiteRtId} for tenant '{TenantId}' " +
@@ -386,7 +392,8 @@ public class OperatorHub : Hub, IOperatorHub
                 Logger.Warn(
                     "Rejecting RegisterPool of deployment site rtId {DeploymentSiteRtId} (tenant '{TenantId}', connection " +
                     "'{ConnectionId}'): {BindingRefusal}; {OperatorIdentity}",
-                    deploymentSiteRtId, tenantId, Context.ConnectionId, bindingRefusal, identity.Describe());
+                    deploymentSiteRtId, HubConnectionPrincipal.Sanitize(tenantId), Context.ConnectionId, bindingRefusal,
+                    identity.Describe());
                 await _eventService.StoreErrorEventAsync(tenantId,
                     $"Rejected deploymentSite registration of rtId {deploymentSiteRtId} by operator connection " +
                     $"'{Context.ConnectionId}': {bindingRefusal}.");
@@ -399,7 +406,8 @@ public class OperatorHub : Hub, IOperatorHub
                 "Registration of deployment site rtId {DeploymentSiteRtId} (tenant '{TenantId}') by operator connection " +
                 "'{ConnectionId}' would be refused when OperatorHubIdentity:Mode is Enforce: {BindingRefusal}; " +
                 "{OperatorIdentity}",
-                deploymentSiteRtId, tenantId, Context.ConnectionId, bindingRefusal, identity.Describe());
+                deploymentSiteRtId, HubConnectionPrincipal.Sanitize(tenantId), Context.ConnectionId, bindingRefusal,
+                identity.Describe());
         }
 
         if (!operatorMode.HasValue)
