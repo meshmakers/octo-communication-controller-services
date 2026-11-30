@@ -343,4 +343,27 @@ internal class UndeployDataFlowAsyncTests : AdapterServiceTestsBase
 
         await TriggerManagementService.DidNotReceiveWithAnyArgs().UnschedulePipelinesAsync(default!, default!);
     }
+
+    [Test]
+    public async Task UndeployDataFlowAsync_LeasedAdapter_UndeploysThePipelineAndUnschedulesItsTriggers()
+    {
+        var leasedAdapter = RtEntityCreator.CreateAdapter();
+        leasedAdapter.LifecycleMode = RtLifecycleModeEnum.Leased;
+        var rtDataFlow = RtEntityCreator.CreateDataFlow();
+        var leasedPipeline = RtEntityCreator.CreatePipeline();
+        CommunicationRepository.GetPipelinesAsync(TenantId, rtDataFlow.RtId)
+            .Returns([leasedPipeline]);
+        CommunicationRepository.GetAdapterByPipelineAsync(TenantId, leasedPipeline.ToRtEntityId())
+            .Returns(leasedAdapter);
+
+        await AdapterService.UndeployDataFlowAsync(TenantId, rtDataFlow.RtId);
+
+        using var _ = Assert.Multiple();
+        await CommunicationRepository.Received(1).SetPipelineDeploymentStateAsync(TenantId,
+            leasedPipeline.ToRtEntityId(), RtDeploymentStateEnum.Undeployed, null);
+        await TriggerManagementService.Received(1).UnschedulePipelinesAsync(TenantId,
+            Arg.Is<IReadOnlyCollection<OctoObjectId>>(pipelineRtIds =>
+                pipelineRtIds.SequenceEqual(new[] { leasedPipeline.RtId })));
+        await AdapterHubCallbacks.DidNotReceiveWithAnyArgs().AdapterConfigurationUpdatedAsync(default!, default!);
+    }
 }

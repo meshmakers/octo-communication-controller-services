@@ -129,6 +129,8 @@ jobs, so a cron trigger that came with a blueprint read `Deployed` but never ran
   `Error` when the registration fails (the deploy then fails too).
 - Unscheduling cancels exactly those ids. A trigger whose every pipeline was undeployed becomes `Undeployed`; a trigger
   that also starts a pipeline of another flow keeps its state and its other jobs.
+- A pipeline on a Leased adapter has no process to push to: undeploy sets it `Undeployed` in the repository, as deploy
+  only persists it, and its lease jobs are cancelled like the others.
 - Only enabled triggers are touched, as in `UpdateScheduleAsync`.
 - `UpdateScheduleAsync` on tenant start and enable still schedules every enabled trigger, also those of undeployed
   pipelines (a separate defect).

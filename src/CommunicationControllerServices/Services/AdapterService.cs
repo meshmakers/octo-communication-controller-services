@@ -2019,6 +2019,13 @@ internal class AdapterService(
                     continue;
                 }
 
+                if (rtAdapter.LifecycleMode == RtLifecycleModeEnum.Leased)
+                {
+                    await communicationRepository.SetPipelineDeploymentStateAsync(tenantId,
+                        rtUndeployPipeline.ToRtEntityId(), RtDeploymentStateEnum.Undeployed, null);
+                    continue;
+                }
+
                 if (adapterTenant.AdapterById.TryGetValue(rtAdapter.ToRtEntityId(), out var adapter))
                 {
                     // Ensure adapter configuration is created only once per adapter
