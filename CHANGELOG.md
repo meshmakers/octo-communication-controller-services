@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- AB#10171 New: System.Communication 4.21.0 adds the configuration type `PostgreSqlConfiguration` (host, port, database, user,
+  TLS mode and the Secret password) for the PostgreSQL write node (AB#8674). The password reaches only the adapter, through
+  the existing reveal path; the REST read path keeps the marker. `TlsMode` is the new enum `PostgreSqlTlsMode` with the
+  strictest mode as key 0.
 - AB#10133 Fix: the operator broadcasts "site deployed" and "site undeployed" (Cloud-only commands) reach only the
   central operator identity; "tenant pre-update" also reaches an edge identity with a listed site in that tenant. Before, every registered `/operatorHub` connection, edge included, received the tenant ids and site
   RtIds of every Cloud site. Staged by `OperatorHubIdentity:Mode` like the rest of the identity step: `LogOnly`

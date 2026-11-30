@@ -31,15 +31,15 @@ internal class SystemCommunicationCkLanguage2Tests
     }
 
     [Test]
-    public async Task EmbeddedModel_IsSystemCommunication_4_20_0_OnCkLanguage2_WithTheCkV2MinEngineVersion()
+    public async Task EmbeddedModel_IsSystemCommunication_4_21_0_OnCkLanguage2_WithTheCkV2MinEngineVersion()
     {
         var root = await LoadEmbeddedSystemCommunicationAsync();
 
-        // AB#8595: 4.17.0 adds the Adapter / DeployableWorkload / AdapterPool methods, AB#8596: 4.18.0 the Pipeline /
-        // DataFlow / chart-version methods, AB#9050: 4.19.0 the deployment site / workload deploy / pool scale / trigger
-        // methods (Minor each), AB#9308: 4.20.0 the optional Secret AiConfiguration.ProviderEndpoint. Sensitive parameters, no sensitive result, no execution.mode and no dataAccess, so the
-        // minimum engine version stays.
-        await Assert.That(root.ModelId.ToString()).IsEqualTo("System.Communication-4.20.0");
+        // 4.17.0 adds the Adapter / DeployableWorkload / AdapterPool methods, 4.18.0 the Pipeline / DataFlow /
+        // chart-version methods, 4.19.0 the deployment site / workload deploy / pool scale / trigger methods (Minor each),
+        // 4.20.0 the optional Secret AiConfiguration.ProviderEndpoint, 4.21.0 the type PostgreSqlConfiguration. Sensitive
+        // parameters, no sensitive result, no execution.mode and no dataAccess, so the minimum engine version stays.
+        await Assert.That(root.ModelId.ToString()).IsEqualTo("System.Communication-4.21.0");
         await Assert.That(root.CkLanguage).IsEqualTo(2);
         // The compiler stamps minEngineVersion for a ckLanguage 2 model; the sources never set it. It is the maximum of
         // the model's own features and of its dependencies (CatalogModelResolver). System.Communication itself needs
@@ -65,6 +65,13 @@ internal class SystemCommunicationCkLanguage2Tests
         "WorkloadDeployResult", "AdapterPoolScaleResult"
     ];
 
+    /// <summary>Final types added after 4.16.0: nothing can derive from them, so they keep the default derivable: Model.</summary>
+    private static readonly string[] NewFinalTypes =
+    [
+        // 4.21.0
+        "PostgreSqlConfiguration"
+    ];
+
     [Test]
     public async Task EveryTypeAndRecord_StaysDerivableEverywhere()
     {
@@ -72,14 +79,17 @@ internal class SystemCommunicationCkLanguage2Tests
         var types = root.Types ?? [];
         var records = root.Records ?? [];
 
-        await Assert.That(types.Count).IsEqualTo(32);
+        await Assert.That(types.Count).IsEqualTo(32 + NewFinalTypes.Length);
+        var newTypes = types.Where(t => NewFinalTypes.Contains(t.TypeId.Name)).ToList();
+        await Assert.That(newTypes.Count).IsEqualTo(NewFinalTypes.Length);
+        await Assert.That(newTypes.All(t => t.IsFinal && (t.Derivable is null or CkDerivableDto.Model))).IsTrue();
         // AB#8595 (4.17.0) adds four, AB#8596 (4.18.0) three, AB#9050 (4.19.0) two method result records; they are answers, not extension points, and keep the
         // ckLanguage 2 default derivable: Model. Every record that existed before 4.17.0 stays derivable everywhere.
         await Assert.That(records.Count).IsEqualTo(8 + MethodResultRecords.Length);
         var newRecords = records.Where(r => MethodResultRecords.Contains(r.RecordId.Name)).ToList();
         await Assert.That(newRecords.Count).IsEqualTo(MethodResultRecords.Length);
         await Assert.That(newRecords.All(r => r.Derivable is null or CkDerivableDto.Model)).IsTrue();
-        var notDerivable = types.Where(t => t.Derivable != CkDerivableDto.Any).Select(t => t.TypeId.Name)
+        var notDerivable = types.Where(t => !NewFinalTypes.Contains(t.TypeId.Name) && t.Derivable != CkDerivableDto.Any).Select(t => t.TypeId.Name)
             .Concat(records.Where(r => !MethodResultRecords.Contains(r.RecordId.Name) && r.Derivable != CkDerivableDto.Any)
                 .Select(r => r.RecordId.Name))
             .ToList();
@@ -183,5 +193,36 @@ internal class SystemCommunicationCkLanguage2Tests
         var definition = (root.Attributes ?? []).Single(a => a.AttributeId.Name == "ProviderEndpoint");
         await Assert.That(definition.ValueType).IsEqualTo(AttributeValueTypesDto.Secret);
         await Assert.That(definition.SecuritySensitive).IsTrue();
+    }
+
+    /// <summary>
+    ///     4.21.0: the password of PostgreSqlConfiguration is a Secret (never projected) and optional (never seeded),
+    ///     the TLS mode is mandatory, and the strictest mode is key 0 because a mandatory enum that was never written reads
+    ///     as key 0.
+    /// </summary>
+    [Test]
+    public async Task PostgreSqlConfiguration_HasASecretPassword_AndAMandatoryTlsModeThatFailsClosed()
+    {
+        var root = await LoadEmbeddedSystemCommunicationAsync();
+
+        var type = (root.Types ?? []).Single(t => t.TypeId.Name == "PostgreSqlConfiguration");
+        var attributes = type.Attributes ?? [];
+        await Assert.That(attributes.Select(a => a.AttributeName)).IsEquivalentTo(new[]
+            { "Host", "Port", "Database", "Username", "Password", "TlsMode" });
+        await Assert.That(attributes.Where(a => a.IsOptional).Select(a => a.AttributeName))
+            .IsEquivalentTo(new[] { "Password" });
+
+        var password = (root.Attributes ?? []).Single(a => a.AttributeId.Name == "Password");
+        await Assert.That(password.ValueType).IsEqualTo(AttributeValueTypesDto.Secret);
+
+        foreach (var name in new[] { "Database", "PostgreSqlTlsMode" })
+        {
+            var definition = (root.Attributes ?? []).Single(a => a.AttributeId.Name == name);
+            await Assert.That(definition.Ownership).IsEqualTo(AttributeOwnershipDto.TenantOwned).Because(name);
+        }
+
+        var tlsMode = (root.Enums ?? []).Single(e => e.EnumId.Name == "PostgreSqlTlsMode");
+        await Assert.That(tlsMode.Values.Select(v => $"{v.Key}:{v.Name}"))
+            .IsEquivalentTo(new[] { "0:VerifyFull", "1:Require", "2:Disable" });
     }
 }
