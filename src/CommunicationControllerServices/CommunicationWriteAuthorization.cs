@@ -26,7 +26,8 @@ namespace Meshmakers.Octo.Backend.CommunicationControllerServices;
 ///         the route tenant: the role check reads the token's roles only, like the central tenant role policy. Read
 ///         endpoints keep
 ///         <see cref="Constants.TenantCommunicationApiReadOnlyPolicy" />; <c>/operatorHub</c> keeps
-///         <see cref="Constants.SystemCommunicationApiPolicy" />.
+///         <see cref="Constants.SystemCommunicationApiPolicy" /> plus the operator identity check of AB#10133
+///         (<see cref="OperatorHubIdentityOptions" />).
 ///     </para>
 ///     <para>
 ///         The roles are an any-of set, which the central <c>AddTenantRolePolicy</c> (one role) cannot express, so the
@@ -52,7 +53,8 @@ public static class CommunicationWriteAuthorization
     ///     Registers every policy of the service, as the host does: the capability toggle (scope plus
     ///     <c>TenantManagement</c>), <see cref="Constants.SystemCommunicationApiPolicy" /> (scope only; the operator hub),
     ///     <see cref="Constants.TenantCommunicationApiReadWritePolicy" /> (scope plus a writer role, staged) and
-    ///     <see cref="Constants.TenantCommunicationApiReadOnlyPolicy" /> (either scope).
+    ///     <see cref="Constants.TenantCommunicationApiReadOnlyPolicy" /> (either scope) and
+    ///     <see cref="Constants.SystemDiagnosticsPolicy" /> (system tenant and <c>TenantManagement</c>, staged, AB#10133).
     /// </summary>
     public static AuthorizationOptions AddCommunicationAuthorizationPolicies(this AuthorizationOptions options)
     {
@@ -60,6 +62,7 @@ public static class CommunicationWriteAuthorization
         options.AddPolicy(Constants.SystemCommunicationApiPolicy,
             policy => policy.RequireClaim(InfrastructureCommon.ClaimScope, CommonConstants.OctoApiFullAccess));
         options.AddCommunicationWritePolicy();
+        options.AddSystemDiagnosticsPolicy();
         options.AddPolicy(Constants.TenantCommunicationApiReadOnlyPolicy,
             policy => policy.RequireClaim(InfrastructureCommon.ClaimScope, CommonConstants.OctoApiFullAccess,
                 CommonConstants.OctoApiReadOnly));

@@ -85,7 +85,13 @@ internal enum HubAuthorizationReason
     ///     Adapter hub: the token's tenant is not the tenant of the hub path. Pool hub: the token's
     ///     tenant is not the tenant of the pool the member declares at registration.
     /// </summary>
-    TenantMismatch
+    TenantMismatch,
+
+    /// <summary>
+    ///     Operator hub only (AB#10133): the token has the scope but is not an operator identity of the cluster (a
+    ///     listed client in the system tenant); reported with the mode of <c>OperatorHubIdentity:Mode</c>.
+    /// </summary>
+    NotOperatorIdentity
 }
 
 /// <summary>
@@ -151,7 +157,7 @@ internal sealed class HubAuthorizationMetrics
     }
 
     /// <summary>
-    ///     Emits the zero baseline for every refusal series (and the allowed ones), 30 series in total.
+    ///     Emits the zero baseline for every refusal series (and the allowed ones), 36 series in total.
     /// </summary>
     /// <remarks>
     ///     A cumulative counter series only exists from its first measurement on, and PromQL's
@@ -181,9 +187,13 @@ internal sealed class HubAuthorizationMetrics
 
     private static readonly (HubAuthorizationHub Hub, HubAuthorizationReason[] Reasons)[] BaselineReasons =
     [
-        (HubAuthorizationHub.Adapter, Enum.GetValues<HubAuthorizationReason>()),
+        (HubAuthorizationHub.Adapter,
+            Enum.GetValues<HubAuthorizationReason>().Where(r => r != HubAuthorizationReason.NotOperatorIdentity).ToArray()),
         (HubAuthorizationHub.Operator,
-            [HubAuthorizationReason.Authorized, HubAuthorizationReason.Unauthenticated, HubAuthorizationReason.MissingScope]),
+        [
+            HubAuthorizationReason.Authorized, HubAuthorizationReason.Unauthenticated,
+            HubAuthorizationReason.MissingScope, HubAuthorizationReason.NotOperatorIdentity
+        ]),
         (HubAuthorizationHub.AdapterPool,
         [
             HubAuthorizationReason.Authorized, HubAuthorizationReason.Unauthenticated,
@@ -268,6 +278,7 @@ internal sealed class HubAuthorizationMetrics
         HubAuthorizationReason.NoRouteTenant => "no_route_tenant",
         HubAuthorizationReason.NoTenantClaim => "no_tenant_claim",
         HubAuthorizationReason.TenantMismatch => "tenant_mismatch",
+        HubAuthorizationReason.NotOperatorIdentity => "not_operator_identity",
         _ => throw new ArgumentOutOfRangeException(nameof(reason), reason, null)
     };
 }

@@ -10,6 +10,13 @@ namespace Meshmakers.Octo.Backend.CommunicationControllerServices.Hubs;
 ///     Connection gate of <c>/operatorHub</c> (AB#5059).
 /// </summary>
 /// <remarks>
+///     <para>
+///         🔴 AB#10133: the scope alone admits every tenant client. After the scope check the filter resolves the
+///         connection's operator identity (<see cref="OperatorHubIdentityGuard" />), stores it in the connection's
+///         <c>Items</c> for the hub's site binding, and refuses a connection without one when
+///         <see cref="Options.OperatorHubIdentityOptions.Mode" /> is <c>Enforce</c>. See
+///         <c>docs/hub-authorization-gates.md</c>.
+///     </para>
 ///     Applies <see cref="Constants.SystemCommunicationApiPolicy" /> — the policy the service's own
 ///     <c>system/v{version}</c> routes already use — to every incoming operator connection. Why that
 ///     policy and not a new one: the hub is not tenant-scoped (one operator process, one connection,
@@ -61,11 +68,15 @@ internal class OperatorHubAuthorizationFilter : IHubFilter
                          (await authorizationService.AuthorizeAsync(user, null,
                              Constants.SystemCommunicationApiPolicy)).Succeeded;
 
+        // AB#10133: the operator identity of the connection, resolved once and kept for the hub's site binding.
+        // Stored before any outcome so a connection that passes in LogOnly still carries "no operator identity".
+        var identityGuard = OperatorHubIdentityGuard.FromServices(context.ServiceProvider);
+        var identity = identityGuard.Resolve(user);
+        context.Context.Items[OperatorIdentity.ItemKey] = identity;
+
         if (authorized)
         {
-            metrics?.Record(HubAuthorizationHub.Operator, enforcing, HubAuthorizationOutcome.Allowed,
-                HubAuthorizationReason.Authorized);
-            await next(context);
+            await CheckOperatorIdentityAsync(context, next, identityGuard, identity, user, metrics);
             return;
         }
 
@@ -94,6 +105,63 @@ internal class OperatorHubAuthorizationFilter : IHubFilter
             "OperatorHubAuthorization:Mode is Enforce: {Caller} (reason code {HubAuthorizationReason})",
             Constants.SystemCommunicationApiPolicy, caller, reasonCode);
 
+        // AB#10133: a caller without the scope is never an operator identity. An enforcing identity check refuses it
+        // even while the scope gate itself only logs, so the two switches cannot combine into an open hub.
+        if (identityGuard.IsEnforcing)
+        {
+            Logger.Warn(
+                "Refused a connection to /operatorHub that is not an operator identity ({OperatorIdentity}): {Caller}",
+                identity.Describe(), caller);
+            throw new HubException(
+                "Operator connection refused: the caller is not an operator identity of this cluster " +
+                "(a listed client in the system tenant).");
+        }
+
+        await next(context);
+    }
+
+    /// <summary>
+    ///     AB#10133: the second step after the scope gate. Scope <c>octo_api</c> alone admits every tenant client; the
+    ///     connection must also be an operator identity (<see cref="OperatorHubIdentityOptions" />). Staged by
+    ///     <see cref="OperatorHubIdentityOptions.Mode" />, independent of <see cref="OperatorHubAuthorizationOptions.Mode" />.
+    ///     One decision is counted per connection: this step's when the scope gate passed.
+    /// </summary>
+    private static async Task CheckOperatorIdentityAsync(HubLifetimeContext context,
+        Func<HubLifetimeContext, Task> next, OperatorHubIdentityGuard identityGuard, OperatorIdentity identity,
+        System.Security.Claims.ClaimsPrincipal? user, HubAuthorizationMetrics? metrics)
+    {
+        var identityEnforcing = identityGuard.IsEnforcing;
+        if (identity.IsOperator)
+        {
+            metrics?.Record(HubAuthorizationHub.Operator, identityEnforcing, HubAuthorizationOutcome.Allowed,
+                HubAuthorizationReason.Authorized);
+            // The inventory and forensics line of every admitted operator: client id only, never a token.
+            Logger.Info("Operator connection {ConnectionId} to /operatorHub admitted as {OperatorIdentity}",
+                context.Context.ConnectionId, identity.Describe());
+            await next(context);
+            return;
+        }
+
+        metrics?.Record(HubAuthorizationHub.Operator, identityEnforcing,
+            HubAuthorizationMetrics.RefusalOutcome(identityEnforcing), HubAuthorizationReason.NotOperatorIdentity);
+
+        var caller = $"{HubConnectionPrincipal.Describe(user, context.Context.ConnectionId)}, " +
+                     HubConnectionPrincipal.DescribeOrigin(context, user);
+
+        if (identityEnforcing)
+        {
+            Logger.Warn(
+                "Refused a connection to /operatorHub that is not an operator identity ({OperatorIdentity}): {Caller}",
+                identity.Describe(), caller);
+            throw new HubException(
+                "Operator connection refused: the caller is not an operator identity of this cluster " +
+                "(a listed client in the system tenant).");
+        }
+
+        // LogOnly: this line is the inventory OperatorHubIdentity:Mode=Enforce is armed from.
+        Logger.Warn(
+            "Connection to /operatorHub is not an operator identity ({OperatorIdentity}) and would be refused when " +
+            "OperatorHubIdentity:Mode is Enforce: {Caller}", identity.Describe(), caller);
         await next(context);
     }
 }
