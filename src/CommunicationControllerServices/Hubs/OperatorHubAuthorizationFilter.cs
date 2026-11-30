@@ -94,7 +94,7 @@ internal class OperatorHubAuthorizationFilter : IHubFilter
                 "Refused an operator connection to /operatorHub that does not satisfy '{PolicyName}': {Caller} " +
                 "(reason code {HubAuthorizationReason})",
                 Constants.SystemCommunicationApiPolicy, caller, reasonCode);
-            throw new HubException(
+            throw HubConnectionRefusal.Create(
                 $"Operator connection refused: the caller does not satisfy '{Constants.SystemCommunicationApiPolicy}'.");
         }
 
@@ -112,7 +112,7 @@ internal class OperatorHubAuthorizationFilter : IHubFilter
             Logger.Warn(
                 "Refused a connection to /operatorHub that is not an operator identity ({OperatorIdentity}): {Caller}",
                 identity.Describe(), caller);
-            throw new HubException(
+            throw HubConnectionRefusal.Create(
                 "Operator connection refused: the caller is not an operator identity of this cluster " +
                 "(a listed client in the system tenant).");
         }
@@ -153,7 +153,7 @@ internal class OperatorHubAuthorizationFilter : IHubFilter
             Logger.Warn(
                 "Refused a connection to /operatorHub that is not an operator identity ({OperatorIdentity}): {Caller}",
                 identity.Describe(), caller);
-            throw new HubException(
+            throw HubConnectionRefusal.Create(
                 "Operator connection refused: the caller is not an operator identity of this cluster " +
                 "(a listed client in the system tenant).");
         }

@@ -91,6 +91,34 @@ Tests: `tests/CommunicationControllerService.Tests/Hubs/OperatorHubAuthorization
 `Configuration/OperatorHubAuthorizationWiringTests.cs` (query token accepted on hub paths, ignored on
 REST paths, filter registration pinned at the `Program.cs` source, mode operator-settable).
 
+#### One log line per refused connection (AB#10133 follow-up)
+
+A gate refuses a connection by throwing a `HubException` from its `OnConnectedAsync` filter; SignalR sends the
+client a close message with the refusal text and ends the connection. SignalR's `HubConnectionHandler` also logs
+every exception out of `OnConnectedAsync` at **Error** ("Error when dispatching 'OnConnectedAsync' on hub."). For a
+refusal that only doubled the gate's own sanitized Warning line: an unlisted operator client retrying 40-50 times a
+minute on staging-1 (`Enforce`) produced about 0.8 Error lines per second and fired the Dash0 rule
+`ApplicationErrorLogRateHigh`.
+
+Every gate refusal in `OnConnectedAsync` (operator, adapter and adapter-pool gates, and the agent-token refusal of
+`HubConnectionPrincipal.RefuseAgentToken`) is therefore created by `HubConnectionRefusal.Create`: the same
+`HubException` type and text (the client sees what it saw before), marked in `Exception.Data`.
+`HubConnectionRefusal.InstallLogFilter`, called in `Program.cs` right after `nlog.config` is loaded, adds an NLog
+filter to every rule that drops a log event of a `Microsoft.AspNetCore.SignalR.*` logger whose exception carries the
+marker. Everything else passes unchanged:
+
+- a refused connection logs **exactly one Warning** (the gate's line) and still counts on
+  `octo.communication.hub.authorization.decisions` (the Dash0 rule `OctoMeshHubAuthorizationRefused` is unchanged);
+- any other exception out of `OnConnectedAsync`, including an unmarked `HubException`, still logs SignalR's Error.
+
+Code, not `nlog.config`, because that file is a copy of the canonical one in octo-common-services. A logging rule
+that `system/v1/diagnostics/reconfigureLogLevel` inserts at runtime does not carry the filter; a level override for a
+`Microsoft.AspNetCore.SignalR*` logger brings the Error line back until the next restart.
+
+Tests: `Hubs/HubConnectionRefusalLogTests.cs` (a real SignalR server with the operator gate: one Warning, no Error,
+one `refused` measurement; a failure and an unmarked `HubException` still log Error; the filter predicate; the
+`Program.cs` call) and the marker assertions in the three gates' filter tests.
+
 #### The operator identity and the site binding (AB#10133)
 
 Scope `octo_api` alone admitted **every tenant client** to `/operatorHub`. A connected client could read the
@@ -104,11 +132,11 @@ client-credentials token), `tenant_id` = the system tenant (`System:SystemTenant
 `OperatorHubIdentity`. The tenant check is essential: client ids are unique only per tenant, so any tenant can
 create a client named like the operator. What each identity may do:
 
-| Identity | Register | Cross-tenant site list (`RegisterOperatorAsync`) | `ReportDeployedStateAsync` |
-|---|---|---|---|
-| Central (`CentralClientIds`) | Cloud sites of any tenant | yes | yes |
-| Edge (`EdgeOperators[].ClientId`) | only its listed `(TenantId, DeploymentSiteRtId)` pairs, never a Cloud site | no | no |
-| none | nothing | no | no |
+| Identity | Register | Cross-tenant site list (`RegisterOperatorAsync`) | `ReportDeployedStateAsync` | Site and tenant broadcasts |
+|---|---|---|---|---|
+| Central (`CentralClientIds`) | Cloud sites of any tenant | yes | yes | all |
+| Edge (`EdgeOperators[].ClientId`) | only its listed `(TenantId, DeploymentSiteRtId)` pairs, never a Cloud site | no | no | only its listed sites, pre-update only of their tenants |
+| none | nothing | no | no | none |
 
 - The declared `AutoManageDeploymentSites` flag is the caller's own claim. It is still checked against the site's
   environment, but the identity decides. A legacy operator (no declared mode) no longer skips the existence and
@@ -118,13 +146,18 @@ create a client named like the operator. What each identity may do:
   (`GetDeploymentSiteForWorkloadAsync`). Anything else is ignored with a warning, and no state is written.
 - A refused registration writes nothing and flushes or re-dispatches nothing, so deploy commands with secrets reach
   only the bound connection.
+- The broadcasts `DeploymentSiteDeployedAsync`, `DeploymentSiteUndeployedAsync` and `PreUpdateTenantAsync` carry
+  tenant ids and site RtIds (no secrets). `RegisterOperatorAsync` records the connection's identity in the
+  `OperatorConnectionManager`, which sends a site broadcast to the central identity and to an edge identity only for
+  a site of its binding list, and the tenant pre-update to an edge identity only when one of its listed sites is in
+  that tenant. Before, every registered connection received all of them (Kassandra finding on the AB#10133 PR).
 - A client listed as both central and edge is a configuration error and is neither. Without a known system tenant
   nobody is an operator identity, so the check fails closed.
 
 | `OperatorHubIdentity:Mode` | Behaviour |
 |---|---|
 | `LogOnly` (**default**, zero value) | No outcome changes. Every connection, registration, report, unregister and diagnostics call an enforcing run would refuse is logged as a warning with connection id, `client_id` and reason (never a token). Admitted operators are logged at Info with their identity kind and client id (inventory and forensics). |
-| `Enforce` | A connection without an operator identity is refused (`HubException`), and the decision counter shows reason `not_operator_identity`. Registrations outside the binding are refused, unowned reports and unregister calls are ignored, and the site list goes only to the central identity. |
+| `Enforce` | A connection without an operator identity is refused (`HubException`), and the decision counter shows reason `not_operator_identity`. Registrations outside the binding are refused, unowned reports and unregister calls are ignored, the site list goes only to the central identity, and the site and tenant broadcasts follow the table above (a withheld broadcast is logged at Debug). |
 
 Configuration per cluster (environment variables of the controller):
 
@@ -150,7 +183,9 @@ administrator keeps working. An operator identity is not an administrator.
 
 Tests: `Hubs/OperatorHubIdentityFilterTests.cs` (connection abuse cases 1, 2, 3, 8, the regression 7, and the
 fail-closed defaults), `Hubs/OperatorHubTests/OperatorHubSiteBindingTests.cs` (binding abuse cases 4, 5, 6, 9, 10,
-11, 12, the regression and the LogOnly contract), `Hubs/SystemDiagnosticsPolicyTests.cs` (abuse case 13, including
+11, 12, the regression, the LogOnly contract and the identity hand-over to the connection manager),
+`Hubs/OperatorBroadcastScopeTests.cs` (broadcasts: Cloud site, foreign site of the bound tenant, own site, no
+identity, LogOnly), `Hubs/SystemDiagnosticsPolicyTests.cs` (abuse case 13, including
 a roleless system-tenant client) and `Hubs/HubAuthorizationMetricsTests.cs` (`not_operator_identity`, baseline 36
 series).
 

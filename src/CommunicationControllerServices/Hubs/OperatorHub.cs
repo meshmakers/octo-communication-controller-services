@@ -193,6 +193,8 @@ public class OperatorHub : Hub, IOperatorHub
                 : "legacy (unknown)");
         _connectionManager.AddOperator(Context.ConnectionId);
         _connectionManager.SetOperatorMode(Context.ConnectionId, autoManageDeploymentSites);
+        // AB#10133: the identity decides which tenant-crossing broadcasts this connection receives.
+        _connectionManager.SetOperatorIdentity(Context.ConnectionId, CurrentIdentity);
 
         // AB#6418: the deployed Cloud deploymentSites (tenant id + site rtId of every tenant) are the
         // central operator's input for auto-creating its CRs. An edge operator (explicit

@@ -14,6 +14,12 @@ public interface IOperatorConnectionManager
     void AddOperator(string connectionId);
 
     /// <summary>
+    /// AB#10133: records the operator identity of a connection, which decides which tenant-crossing broadcasts
+    /// (site deployed / undeployed, tenant pre-update) it receives. A connection without one is no operator identity.
+    /// </summary>
+    void SetOperatorIdentity(string connectionId, OperatorIdentity identity);
+
+    /// <summary>
     /// When the latest operator registered on this pod, or <c>null</c> if none has since the process started. Anchor of the quiet period of the deployment-site offline-reconciliation grace (AB#6418): the
     /// sweep must not judge a site ownerless while operators are still registering and claiming their
     /// sites after a controller restart.
@@ -83,12 +89,14 @@ public interface IOperatorConnectionManager
     IReadOnlyCollection<string> GetDeployedDeploymentSitesForTenant(string tenantId);
 
     /// <summary>
-    /// Notifies all connected operators that a Cloud deploymentSite was deployed.
+    /// Notifies the connected operators that a Cloud deploymentSite was deployed: the central operator identity, and an
+    /// edge identity only for a site of its binding list (AB#10133; staged by <c>OperatorHubIdentity:Mode</c>).
     /// </summary>
     Task NotifyDeploymentSiteDeployedAsync(DeployedDeploymentSiteDto deploymentSite);
 
     /// <summary>
-    /// Notifies all connected operators that a Cloud deploymentSite was undeployed.
+    /// Notifies the connected operators that a Cloud deploymentSite was undeployed; same recipients as
+    /// <see cref="NotifyDeploymentSiteDeployedAsync" />.
     /// </summary>
     Task NotifyDeploymentSiteUndeployedAsync(string tenantId, string deploymentSiteRtId);
 
@@ -139,7 +147,8 @@ public interface IOperatorConnectionManager
     /// Server→client fanout of the tenant pre-update signal. Operators use
     /// this to let in-flight work settle before the CK-cache is unloaded.
     /// Replaces the legacy <c>IPoolHubCallbacks.PreUpdateTenantAsync</c>
-    /// which was tied to the now-defunct per-deploymentSite connection.
+    /// which was tied to the now-defunct per-deploymentSite connection. Recipients (AB#10133): the central operator
+    /// identity, and an edge identity only when a site of its binding list is in the tenant.
     /// </summary>
     Task NotifyPreUpdateTenantAsync(string tenantId);
 

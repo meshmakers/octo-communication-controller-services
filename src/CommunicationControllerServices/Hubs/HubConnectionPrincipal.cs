@@ -63,7 +63,7 @@ internal static class HubConnectionPrincipal
 
         Logger.Warn("Refused an agent token on {Hub}: {ErrorCode}: {Caller}", hub, AgentTokens.NotAcceptedErrorCode,
             Describe(user, context.Context.ConnectionId));
-        throw new HubException($"{AgentTokens.NotAcceptedErrorCode}: {AgentTokens.NotAcceptedMessage}");
+        throw HubConnectionRefusal.Create($"{AgentTokens.NotAcceptedErrorCode}: {AgentTokens.NotAcceptedMessage}");
     }
 
     /// <summary>

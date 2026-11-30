@@ -6,10 +6,21 @@ using NLog;
 
 namespace Meshmakers.Octo.Backend.CommunicationControllerServices.Hubs;
 
-internal class OperatorConnectionManager(IHubContext<OperatorHub> hubContext, TimeProvider? timeProvider = null)
+internal class OperatorConnectionManager(
+    IHubContext<OperatorHub> hubContext,
+    TimeProvider? timeProvider = null,
+    OperatorHubIdentityGuard? identityGuard = null)
     : IOperatorConnectionManager
 {
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+
+    // AB#10133: decides which connections receive the tenant-crossing broadcasts. Without a registered guard (unit
+    // tests) the default options apply: LogOnly, nobody listed, so every connection still receives them.
+    private readonly OperatorHubIdentityGuard _identityGuard =
+        identityGuard ?? new OperatorHubIdentityGuard(() => new Options.OperatorHubIdentityOptions(), null);
+
+    // AB#10133: the identity of each connection, set by OperatorHub.RegisterOperatorAsync.
+    private readonly ConcurrentDictionary<string, OperatorIdentity> _identityByConnection = new();
     private long _lastOperatorRegisteredAtTicks;
 
     private static readonly Logger Logger = LogManager.GetCurrentClassLogger();
@@ -82,6 +93,7 @@ internal class OperatorConnectionManager(IHubContext<OperatorHub> hubContext, Ti
     {
         _connectedOperators.TryRemove(connectionId, out _);
         _operatorModeByConnection.TryRemove(connectionId, out _);
+        _identityByConnection.TryRemove(connectionId, out _);
         var orphaned = _poolsByConnection.TryRemove(connectionId, out var bucket)
             ? bucket.Keys.ToArray()
             : [];
@@ -103,6 +115,60 @@ internal class OperatorConnectionManager(IHubContext<OperatorHub> hubContext, Ti
             // returns null and OperatorHub.RegisterDeploymentSiteAsync skips enforcement.
             _operatorModeByConnection.TryRemove(connectionId, out _);
         }
+    }
+
+    public void SetOperatorIdentity(string connectionId, OperatorIdentity identity)
+    {
+        _identityByConnection[connectionId] = identity;
+    }
+
+    /// <summary>
+    ///     AB#10133: whether a connection receives a tenant-crossing broadcast. The central operator identity receives
+    ///     every one; an edge identity only one about its own binding (<paramref name="boundEdge" />); a connection
+    ///     without an operator identity none. Staged like the rest of the identity step: while
+    ///     <c>OperatorHubIdentity:Mode</c> is <c>LogOnly</c> a connection that would be skipped still receives it, and
+    ///     the warning names it.
+    /// </summary>
+    private bool ReceivesBroadcast(string connectionId, string broadcast, string tenantId, string? deploymentSiteRtId,
+        Func<OperatorIdentity, bool> boundEdge)
+    {
+        var identity = _identityByConnection.TryGetValue(connectionId, out var known)
+            ? known
+            : OperatorIdentity.NotResolved;
+        var receives = identity.Kind switch
+        {
+            OperatorIdentityKind.Central => true,
+            OperatorIdentityKind.Edge => boundEdge(identity),
+            _ => false
+        };
+        if (receives)
+        {
+            return true;
+        }
+
+        var site = deploymentSiteRtId == null ? "" : $", deployment site rtId {deploymentSiteRtId}";
+        if (_identityGuard.IsEnforcing)
+        {
+            Logger.Debug(
+                "Withheld {Broadcast} (tenant '{TenantId}'{Site}) from operator connection '{ConnectionId}' " +
+                "({OperatorIdentity}): not the central identity and not bound to it",
+                broadcast, tenantId, site, connectionId, identity.Describe());
+            return false;
+        }
+
+        Logger.Warn(
+            "Operator connection '{ConnectionId}' ({OperatorIdentity}) receives {Broadcast} (tenant '{TenantId}'{Site}), " +
+            "which it would not when OperatorHubIdentity:Mode is Enforce",
+            connectionId, identity.Describe(), broadcast, tenantId, site);
+        return true;
+    }
+
+    private IReadOnlyList<string> SiteBroadcastRecipients(string broadcast, string tenantId, string deploymentSiteRtId)
+    {
+        return _connectedOperators.Keys
+            .Where(c => ReceivesBroadcast(c, broadcast, tenantId, deploymentSiteRtId,
+                identity => _identityGuard.EdgeMayOwn(identity.ClientId, tenantId, deploymentSiteRtId)))
+            .ToList();
     }
 
     public bool? GetOperatorMode(string connectionId)
@@ -209,11 +275,12 @@ internal class OperatorConnectionManager(IHubContext<OperatorHub> hubContext, Ti
             return;
         }
 
+        var connectionIds = SiteBroadcastRecipients(nameof(IOperatorHubCallbacks.DeploymentSiteDeployedAsync),
+            deploymentSite.TenantId, deploymentSite.DeploymentSiteRtId);
         Logger.Info(
             "Notifying {Count} operator(s) of deploymentSite deployed: tenant '{TenantId}', deployment site rtId {DeploymentSiteRtId}",
-            _connectedOperators.Count, deploymentSite.TenantId, deploymentSite.DeploymentSiteRtId);
+            connectionIds.Count, deploymentSite.TenantId, deploymentSite.DeploymentSiteRtId);
 
-        var connectionIds = _connectedOperators.Keys.ToList();
         foreach (var connectionId in connectionIds)
         {
             try
@@ -249,11 +316,12 @@ internal class OperatorConnectionManager(IHubContext<OperatorHub> hubContext, Ti
             return;
         }
 
+        var connectionIds = SiteBroadcastRecipients(nameof(IOperatorHubCallbacks.DeploymentSiteUndeployedAsync),
+            tenantId, deploymentSiteRtId);
         Logger.Info(
             "Notifying {Count} operator(s) of deploymentSite undeployed: tenant '{TenantId}', deployment site rtId {DeploymentSiteRtId}",
-            _connectedOperators.Count, tenantId, deploymentSiteRtId);
+            connectionIds.Count, tenantId, deploymentSiteRtId);
 
-        var connectionIds = _connectedOperators.Keys.ToList();
         foreach (var connectionId in connectionIds)
         {
             try
@@ -337,10 +405,13 @@ internal class OperatorConnectionManager(IHubContext<OperatorHub> hubContext, Ti
             return;
         }
 
+        var connectionIds = _connectedOperators.Keys
+            .Where(c => ReceivesBroadcast(c, nameof(IOperatorHubCallbacks.PreUpdateTenantAsync), tenantId, null,
+                identity => _identityGuard.EdgeIsBoundToTenant(identity.ClientId, tenantId)))
+            .ToList();
         Logger.Info("Notifying {Count} operator(s) of pre-update for tenant '{TenantId}'",
-            _connectedOperators.Count, tenantId);
+            connectionIds.Count, tenantId);
 
-        var connectionIds = _connectedOperators.Keys.ToList();
         foreach (var connectionId in connectionIds)
         {
             try

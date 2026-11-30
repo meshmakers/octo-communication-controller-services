@@ -214,6 +214,24 @@ internal class OperatorHubSiteBindingTests : IDisposable
         await Assert.That(sites.Count()).IsEqualTo(1);
     }
 
+    /// <summary>
+    ///     AB#10133: the registration hands the connection's identity to the connection manager, which scopes the
+    ///     tenant-crossing broadcasts by it (OperatorBroadcastScopeTests).
+    /// </summary>
+    [Test]
+    [Arguments(OperatorIdentityKind.Central, CentralClient)]
+    [Arguments(OperatorIdentityKind.Edge, EdgeClient)]
+    [Arguments(OperatorIdentityKind.None, "ab10096-roleless")]
+    public async Task Registration_RecordsTheConnectionIdentityForBroadcasts(OperatorIdentityKind kind, string clientId)
+    {
+        GivenIdentity(kind, clientId);
+
+        await _hub.RegisterOperatorAsync(kind == OperatorIdentityKind.Central);
+
+        _connectionManager.Received(1).SetOperatorIdentity(ConnectionId,
+            Arg.Is<OperatorIdentity>(i => i.Kind == kind && i.ClientId == clientId));
+    }
+
     /// <summary>Abuse case 9: a legacy operator (no declared mode) no longer bypasses the check.</summary>
     [Test]
     [Arguments(OperatorIdentityKind.None, "ab10096-roleless")]

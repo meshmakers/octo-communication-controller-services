@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- AB#10133 Fix: the operator broadcasts "site deployed", "site undeployed" and "tenant pre-update" reach only the
+  central operator identity, and an edge identity only for the sites of its binding list (pre-update: their
+  tenants). Before, every registered `/operatorHub` connection, edge included, received the tenant ids and site
+  RtIds of every Cloud site. Staged by `OperatorHubIdentity:Mode` like the rest of the identity step: `LogOnly`
+  still sends them and logs a warning per connection that would be skipped.
+- AB#10133 Fix: a refused hub connection logs one Warning, no Error. SignalR logged every gate refusal of
+  `/operatorHub`, `/{tenantId}/adapterHub` and `/adapterPoolHub` (and the agent-token refusal) a second time at Error
+  ("Error when dispatching 'OnConnectedAsync' on hub."), so an unlisted operator client retrying on staging-1 fired
+  `ApplicationErrorLogRateHigh`. The refusal keeps its type and text and carries a marker; an NLog filter installed in
+  `Program.cs` drops only SignalR's record of a marked refusal. Real dispatch errors still log Error; the decision
+  counter `octo.communication.hub.authorization.decisions` is unchanged (`docs/hub-authorization-gates.md`).
 - AB#10133 Fix: only the operator's own identity may use `/operatorHub`, and a connection acts only on the deployment
   sites it is bound to. Before, scope `octo_api` alone admitted every tenant client, which could list every tenant's
   Cloud sites, claim another tenant's site, receive its deploy commands with secrets in clear text and forge status

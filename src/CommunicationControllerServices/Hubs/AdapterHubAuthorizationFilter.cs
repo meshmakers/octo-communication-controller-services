@@ -103,7 +103,7 @@ internal class AdapterHubAuthorizationFilter : IHubFilter
                 "Refused an adapter connection to /{RouteTenantId}/adapterHub: {Reason}: {Caller} " +
                 "(reason code {HubAuthorizationReason})",
                 routeTenantId, refusal, caller, reasonCode);
-            throw new HubException($"Adapter connection refused: {refusal}.");
+            throw HubConnectionRefusal.Create($"Adapter connection refused: {refusal}.");
         }
 
         // LogOnly — this line IS the consumer inventory. Read it before arming Enforce anywhere.
