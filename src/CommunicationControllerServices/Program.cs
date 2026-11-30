@@ -264,6 +264,9 @@ try
     // AB#5059 / AB#5063: bound as configuration so an environment can be armed without a release.
     builder.Services.Configure<OperatorHubAuthorizationOptions>(
         builder.Configuration.GetSection(OperatorHubAuthorizationOptions.SectionName));
+    // AB#10133: the operator identity of /operatorHub (a listed client in the system tenant), the site binding and
+    // the diagnostics policy, staged by OCTO_OPERATORHUBIDENTITY__MODE (LogOnly by default).
+    builder.Services.AddOperatorHubIdentity(builder.Configuration);
     builder.Services.Configure<AdapterHubAuthorizationOptions>(
         builder.Configuration.GetSection(AdapterHubAuthorizationOptions.SectionName));
     builder.Services.Configure<AdapterPoolHubAuthorizationOptions>(
@@ -426,6 +429,7 @@ try
         {
             { Constants.TenantCommunicationCapabilityTogglePolicy, [CommonConstants.OctoApiFullAccess] },
             { Constants.SystemCommunicationApiPolicy, [CommonConstants.OctoApiFullAccess] },
+            { Constants.SystemDiagnosticsPolicy, [CommonConstants.OctoApiFullAccess] },
             {
                 Constants.TenantCommunicationApiReadWritePolicy,
                 [CommonConstants.OctoApiFullAccess]

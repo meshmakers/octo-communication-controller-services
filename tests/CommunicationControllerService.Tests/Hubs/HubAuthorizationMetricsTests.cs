@@ -99,9 +99,16 @@ internal class HubAuthorizationMetricsTests
         AdapterHubAuthorizationMode adapterMode = AdapterHubAuthorizationMode.LogOnly,
         OperatorHubAuthorizationMode operatorMode = OperatorHubAuthorizationMode.LogOnly,
         AdapterPoolHubAuthorizationMode poolMode = AdapterPoolHubAuthorizationMode.LogOnly,
+        OperatorHubIdentityGuard? identityGuard = null,
         params string[] crossTenantServiceClientIds)
     {
-        return new ServiceCollection()
+        var services = new ServiceCollection();
+        if (identityGuard != null)
+        {
+            services.AddSingleton(identityGuard);
+        }
+
+        return services
             .AddLogging()
             .AddCommunicationWriteAuthorizationForTests()
             .AddMetrics()
@@ -329,7 +336,7 @@ internal class HubAuthorizationMetricsTests
     public async Task Adapter_AllowListedCrossTenantClient_IsCountedAsAllowedWithItsOwnReason()
     {
         await using var provider = BuildServiceProvider(AdapterHubAuthorizationMode.Enforce,
-            OperatorHubAuthorizationMode.LogOnly, AdapterPoolHubAuthorizationMode.LogOnly, "octo-platform-*");
+            OperatorHubAuthorizationMode.LogOnly, AdapterPoolHubAuthorizationMode.LogOnly, null, "octo-platform-*");
         using var recorder = new Recorder(provider);
 
         await ConnectAdapterAsync(CreateContext(provider, ServiceToken("othertenant", "octo-platform-worker")));
@@ -439,16 +446,41 @@ internal class HubAuthorizationMetricsTests
     }
 
     [Test]
-    public async Task Operator_ScopedToken_IsCountedAsAllowed()
+    public async Task Operator_OperatorIdentity_IsCountedAsAllowed()
     {
-        await using var provider = BuildServiceProvider(operatorMode: OperatorHubAuthorizationMode.LogOnly);
+        await using var provider = BuildServiceProvider(operatorMode: OperatorHubAuthorizationMode.LogOnly,
+            identityGuard: new OperatorHubIdentityGuard(
+                () => new OperatorHubIdentityOptions { CentralClientIds = ["octo-operator"] }, "octosystem"));
         using var recorder = new Recorder(provider);
 
         await ConnectOperatorAsync(CreateContext(provider,
             Principal(new Claim(InfrastructureCommon.ClaimScope, CommonConstants.OctoApiFullAccess),
-                new Claim("client_id", "octo-operator"))));
+                new Claim("client_id", "octo-operator"), new Claim("tenant_id", "octosystem"))));
 
         await AssertSingleDecision(recorder, "operator", "log_only", "allowed", "authorized");
+    }
+
+    /// <summary>
+    ///     AB#10133: a scoped token that is not an operator identity is one decision with reason
+    ///     <c>not_operator_identity</c>, in the mode of <c>OperatorHubIdentity:Mode</c>.
+    /// </summary>
+    [Test]
+    [Arguments(OperatorHubIdentityMode.LogOnly, "log_only", "would_refuse")]
+    [Arguments(OperatorHubIdentityMode.Enforce, "enforce", "refused")]
+    public async Task Operator_ScopedTenantClient_IsCountedAsNotOperatorIdentity(OperatorHubIdentityMode mode,
+        string modeTag, string outcome)
+    {
+        await using var provider = BuildServiceProvider(operatorMode: OperatorHubAuthorizationMode.Enforce,
+            identityGuard: new OperatorHubIdentityGuard(
+                () => new OperatorHubIdentityOptions { Mode = mode, CentralClientIds = ["octo-operator"] },
+                "octosystem"));
+        using var recorder = new Recorder(provider);
+
+        await ConnectOperatorAsync(CreateContext(provider,
+            Principal(new Claim(InfrastructureCommon.ClaimScope, CommonConstants.OctoApiFullAccess),
+                new Claim("client_id", "octo-operator"), new Claim("tenant_id", "some-tenant"))));
+
+        await AssertSingleDecision(recorder, "operator", modeTag, outcome, "not_operator_identity");
     }
 
     [Test]
@@ -567,8 +599,10 @@ internal class HubAuthorizationMetricsTests
         await Assert.That(keys).Contains("adapterPoolHub|log_only|would_refuse|tenant_mismatch");
         await Assert.That(keys).Contains("adapterPoolHub|enforce|refused|no_tenant_claim");
         await Assert.That(keys).Contains("adapterPoolHub|enforce|allowed|authorized");
-        // Operator hub has no tenant reasons; 8 adapter + 3 operator + 6 pool reasons, both modes.
-        await Assert.That(keys.Count).IsEqualTo(34);
+        await Assert.That(keys).Contains("operator|enforce|refused|not_operator_identity");
+        await Assert.That(keys).DoesNotContain("adapter|enforce|refused|not_operator_identity");
+        // Operator hub has no tenant reasons; 8 adapter + 4 operator + 6 pool reasons, both modes.
+        await Assert.That(keys.Count).IsEqualTo(36);
     }
 
     [Test]

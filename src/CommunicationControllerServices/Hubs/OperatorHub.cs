@@ -26,6 +26,7 @@ public class OperatorHub : Hub, IOperatorHub
     private readonly ICommunicationEventService _eventService;
     private readonly IWorkloadLifecycleService _workloadLifecycleService;
     private readonly IAdapterPoolMirrorProvisioningService _adapterPoolMirrorProvisioningService;
+    private readonly OperatorHubIdentityGuard _identityGuard;
 
     /// <summary>
     /// Constructor
@@ -36,7 +37,8 @@ public class OperatorHub : Hub, IOperatorHub
         IShutdownState shutdownState,
         ICommunicationEventService eventService,
         IWorkloadLifecycleService workloadLifecycleService,
-        IAdapterPoolMirrorProvisioningService adapterPoolMirrorProvisioningService)
+        IAdapterPoolMirrorProvisioningService adapterPoolMirrorProvisioningService,
+        OperatorHubIdentityGuard? identityGuard = null)
     {
         _connectionManager = connectionManager;
         _communicationRepository = communicationRepository;
@@ -45,12 +47,81 @@ public class OperatorHub : Hub, IOperatorHub
         _eventService = eventService;
         _workloadLifecycleService = workloadLifecycleService;
         _adapterPoolMirrorProvisioningService = adapterPoolMirrorProvisioningService;
+        // AB#10133: without a registered guard (unit tests) nobody is an operator identity and the mode is LogOnly,
+        // which changes no outcome.
+        _identityGuard = identityGuard ??
+                         new OperatorHubIdentityGuard(() => new Options.OperatorHubIdentityOptions(), null);
+    }
+
+    /// <summary>
+    ///     AB#10133: the identity <see cref="OperatorHubAuthorizationFilter" /> resolved for this connection.
+    /// </summary>
+    private OperatorIdentity CurrentIdentity =>
+        Context?.Items is { } items && items.TryGetValue(OperatorIdentity.ItemKey, out var value) &&
+        value is OperatorIdentity identity
+            ? identity
+            : OperatorIdentity.NotResolved;
+
+    /// <summary>
+    ///     AB#10133: whether this connection registered the deployment site of the workload. A report or an
+    ///     unregister for a site the connection does not own is ignored when <c>OperatorHubIdentity:Mode</c> is
+    ///     <c>Enforce</c> (returns <c>false</c>) and only logged in <c>LogOnly</c> (returns <c>true</c>).
+    /// </summary>
+    private async Task<bool> MayReportOnWorkloadAsync(string method, string tenantId, string workloadRtId)
+    {
+        string? siteRtId = null;
+        if (OctoObjectId.TryParse(workloadRtId, out var workloadObjectId))
+        {
+            try
+            {
+                var site = await _communicationRepository.GetDeploymentSiteForWorkloadAsync(tenantId, workloadObjectId);
+                siteRtId = site?.RtId.ToString();
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn(ex, "{Method}: could not resolve the deployment site of workload rtId {WorkloadRtId} " +
+                                "(tenant '{TenantId}')", method, workloadRtId, tenantId);
+            }
+        }
+
+        if (siteRtId != null && OwnsDeploymentSite(tenantId, siteRtId))
+        {
+            return true;
+        }
+
+        return RefuseOrLogUnowned(method, tenantId,
+            siteRtId == null
+                ? $"workload rtId {workloadRtId} has no deployment site"
+                : $"deployment site rtId {siteRtId} of workload rtId {workloadRtId}");
+    }
+
+    private bool OwnsDeploymentSite(string tenantId, string deploymentSiteRtId) =>
+        _connectionManager.GetConnectionsForDeploymentSite(tenantId, deploymentSiteRtId)
+            .Contains(Context.ConnectionId);
+
+    private bool RefuseOrLogUnowned(string method, string tenantId, string target)
+    {
+        if (_identityGuard.IsEnforcing)
+        {
+            Logger.Warn(
+                "Ignored {Method} of operator connection '{ConnectionId}' ({OperatorIdentity}): the connection has not " +
+                "registered the {Target} (tenant '{TenantId}')",
+                method, Context?.ConnectionId, CurrentIdentity.Describe(), target, tenantId);
+            return false;
+        }
+
+        Logger.Warn(
+            "{Method} of operator connection '{ConnectionId}' ({OperatorIdentity}) would be ignored when " +
+            "OperatorHubIdentity:Mode is Enforce: the connection has not registered the {Target} (tenant '{TenantId}')",
+            method, Context?.ConnectionId, CurrentIdentity.Describe(), target, tenantId);
+        return true;
     }
 
     /// <inheritdoc />
     public override Task OnConnectedAsync()
     {
-        Logger.Info("Operator connected with connection id '{ConnectionId}'", Context.ConnectionId);
+        Logger.Info("Operator connected with connection id '{ConnectionId}' ({OperatorIdentity})", Context.ConnectionId,
+            CurrentIdentity.Describe());
         return base.OnConnectedAsync();
     }
 
@@ -130,6 +201,25 @@ public class OperatorHub : Hub, IOperatorHub
             return Task.FromResult<IEnumerable<DeployedDeploymentSiteDto>>([]);
         }
 
+        // AB#10133: the declared flag is the caller's claim; the cross-tenant list goes only to the central identity.
+        var identity = CurrentIdentity;
+        if (identity.Kind != OperatorIdentityKind.Central)
+        {
+            if (_identityGuard.IsEnforcing)
+            {
+                Logger.Warn(
+                    "Withheld the cross-tenant deployment site list from operator connection '{ConnectionId}': " +
+                    "{OperatorIdentity} is not the central operator identity",
+                    Context.ConnectionId, identity.Describe());
+                return Task.FromResult<IEnumerable<DeployedDeploymentSiteDto>>([]);
+            }
+
+            Logger.Warn(
+                "Operator connection '{ConnectionId}' ({OperatorIdentity}) receives the cross-tenant deployment site " +
+                "list, which it would not when OperatorHubIdentity:Mode is Enforce",
+                Context.ConnectionId, identity.Describe());
+        }
+
         return Task.FromResult(_connectionManager.GetDeployedDeploymentSites());
     }
 
@@ -151,6 +241,27 @@ public class OperatorHub : Hub, IOperatorHub
             throw new HubException(
                 $"ReportDeployedStateAsync is only allowed for Cloud operators (AutoManageDeploymentSites=true); " +
                 $"this connection declared mode: {modeLabel}.");
+        }
+
+        // AB#10133: reverse-sync writes state of Cloud sites of every tenant; only the central identity may.
+        var identity = CurrentIdentity;
+        if (identity.Kind != OperatorIdentityKind.Central)
+        {
+            if (_identityGuard.IsEnforcing)
+            {
+                Logger.Warn(
+                    "Refused ReportDeployedStateAsync of operator connection '{ConnectionId}': {OperatorIdentity} is " +
+                    "not the central operator identity", Context.ConnectionId, identity.Describe());
+                await _eventService.StoreErrorEventAsync(string.Empty,
+                    $"ReportDeployedStateAsync rejected: operator connection '{Context.ConnectionId}' is not the " +
+                    "central operator identity of this cluster.");
+                throw new HubException(
+                    "ReportDeployedStateAsync is only allowed for the central operator identity of this cluster.");
+            }
+
+            Logger.Warn(
+                "ReportDeployedStateAsync of operator connection '{ConnectionId}' ({OperatorIdentity}) would be " +
+                "refused when OperatorHubIdentity:Mode is Enforce", Context.ConnectionId, identity.Describe());
         }
 
         Logger.Info(
@@ -217,9 +328,15 @@ public class OperatorHub : Hub, IOperatorHub
         // mode is logged + audited but allowed through, so rolling upgrades
         // do not break existing connections.
         var operatorMode = _connectionManager.GetOperatorMode(Context.ConnectionId);
-        if (operatorMode.HasValue)
+        var identity = CurrentIdentity;
+        var identityEnforcing = _identityGuard.IsEnforcing;
+
+        // AB#10133: with OperatorHubIdentity:Mode=Enforce the site is read for every connection - a legacy
+        // operator (no declared mode) no longer skips the existence and environment check.
+        RtDeploymentSite? rtDeploymentSite = null;
+        if (operatorMode.HasValue || identityEnforcing)
         {
-            var rtDeploymentSite = (await _communicationRepository.GetDeploymentSitesAsync(tenantId))
+            rtDeploymentSite = (await _communicationRepository.GetDeploymentSitesAsync(tenantId))
                 .FirstOrDefault(p => p.RtId == poolObjectId);
             if (rtDeploymentSite == null)
             {
@@ -228,12 +345,16 @@ public class OperatorHub : Hub, IOperatorHub
                     "(connection '{ConnectionId}')",
                     deploymentSiteRtId, tenantId, Context.ConnectionId);
                 await _eventService.StoreErrorEventAsync(tenantId,
-                    $"Operator (connection '{Context.ConnectionId}', AutoManageDeploymentSites={operatorMode.Value}) " +
+                    $"Operator (connection '{Context.ConnectionId}', AutoManageDeploymentSites=" +
+                    $"{(operatorMode.HasValue ? operatorMode.Value.ToString() : "undeclared")}) " +
                     $"attempted to register deployment site rtId {deploymentSiteRtId} but no such deploymentSite exists.");
                 throw new HubException(
                     $"Deployment site rtId {deploymentSiteRtId} does not exist for tenant '{tenantId}'.");
             }
+        }
 
+        if (operatorMode.HasValue && rtDeploymentSite != null)
+        {
             var poolIsCloud = rtDeploymentSite.Environment == RtEnvironmentEnum.Cloud;
             var operatorIsCentral = operatorMode.Value;
             if (poolIsCloud != operatorIsCentral)
@@ -254,11 +375,38 @@ public class OperatorHub : Hub, IOperatorHub
                     "Check the operator's AutoManageDeploymentSites setting and the deploymentSite's Environment.");
             }
         }
-        else
+
+        // AB#10133: the site binding. The declared mode is the caller's claim; the identity decides what it may own.
+        // Refused before anything is written, flushed or re-dispatched.
+        if (!_identityGuard.MayRegister(identity, tenantId, deploymentSiteRtId, rtDeploymentSite?.Environment,
+                out var bindingRefusal))
+        {
+            if (identityEnforcing)
+            {
+                Logger.Warn(
+                    "Rejecting RegisterPool of deployment site rtId {DeploymentSiteRtId} (tenant '{TenantId}', connection " +
+                    "'{ConnectionId}'): {BindingRefusal}; {OperatorIdentity}",
+                    deploymentSiteRtId, tenantId, Context.ConnectionId, bindingRefusal, identity.Describe());
+                await _eventService.StoreErrorEventAsync(tenantId,
+                    $"Rejected deploymentSite registration of rtId {deploymentSiteRtId} by operator connection " +
+                    $"'{Context.ConnectionId}': {bindingRefusal}.");
+                throw new HubException(
+                    $"Deployment site rtId {deploymentSiteRtId} (tenant '{tenantId}') cannot be registered by this " +
+                    $"connection: {bindingRefusal}.");
+            }
+
+            Logger.Warn(
+                "Registration of deployment site rtId {DeploymentSiteRtId} (tenant '{TenantId}') by operator connection " +
+                "'{ConnectionId}' would be refused when OperatorHubIdentity:Mode is Enforce: {BindingRefusal}; " +
+                "{OperatorIdentity}",
+                deploymentSiteRtId, tenantId, Context.ConnectionId, bindingRefusal, identity.Describe());
+        }
+
+        if (!operatorMode.HasValue)
         {
             Logger.Info(
-                "Operator '{ConnectionId}' registered without mode declaration (legacy); skipping " +
-                "Environment/mode check for deployment site rtId {DeploymentSiteRtId} (tenant '{TenantId}')",
+                "Operator '{ConnectionId}' registered without mode declaration (legacy); " +
+                "declared-mode check skipped for deployment site rtId {DeploymentSiteRtId} (tenant '{TenantId}')",
                 Context.ConnectionId, deploymentSiteRtId, tenantId);
             await _eventService.StoreInformationEventAsync(tenantId,
                 $"Legacy operator (connection '{Context.ConnectionId}') registered deployment site rtId {deploymentSiteRtId} " +
@@ -321,6 +469,14 @@ public class OperatorHub : Hub, IOperatorHub
                 "must be a 24-character hex ObjectId.");
         }
 
+        // AB#10133: only the connection that registered the site may release it (and mark it offline).
+        if (!OwnsDeploymentSite(tenantId, deploymentSiteRtId) &&
+            !RefuseOrLogUnowned(nameof(UnregisterDeploymentSiteAsync), tenantId,
+                $"deployment site rtId {deploymentSiteRtId}"))
+        {
+            return;
+        }
+
         _connectionManager.UnregisterDeploymentSiteForConnection(Context.ConnectionId, tenantId, deploymentSiteRtId);
 
         try
@@ -345,6 +501,12 @@ public class OperatorHub : Hub, IOperatorHub
         if (string.IsNullOrWhiteSpace(status.TenantId) || string.IsNullOrWhiteSpace(status.WorkloadRtId))
         {
             Logger.Warn("Ignoring deployment status report with missing tenant id or workload rt id");
+            return;
+        }
+
+        if (!await MayReportOnWorkloadAsync(nameof(ReportWorkloadDeploymentStatusAsync), status.TenantId,
+                status.WorkloadRtId))
+        {
             return;
         }
 
@@ -440,6 +602,12 @@ public class OperatorHub : Hub, IOperatorHub
             return;
         }
 
+        if (!await MayReportOnWorkloadAsync(nameof(ReportWorkloadScaleStatusAsync), status.TenantId,
+                status.WorkloadRtId))
+        {
+            return;
+        }
+
         // The lifecycle service owns the state machine and is itself best-effort
         // (same contract as the deployment status reports: a failed state write
         // must not break the hub for the rest of the connection's traffic).
@@ -476,6 +644,12 @@ public class OperatorHub : Hub, IOperatorHub
         if (string.IsNullOrWhiteSpace(progress.TenantId) || string.IsNullOrWhiteSpace(progress.WorkloadRtId))
         {
             Logger.Warn("Ignoring deployment progress report with missing tenant id or workload rt id");
+            return;
+        }
+
+        if (!await MayReportOnWorkloadAsync(nameof(ReportWorkloadDeploymentProgressAsync), progress.TenantId,
+                progress.WorkloadRtId))
+        {
             return;
         }
 

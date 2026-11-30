@@ -41,7 +41,8 @@ public class DiagnosticsController: ControllerBase
     /// <param name="loggerName">The name of the logger to be reconfigured.</param>
     /// <returns></returns>
     [HttpPost("reconfigureLogLevel")]
-    [Authorize(Constants.SystemCommunicationApiPolicy)]
+    // AB#10133: a process-wide setting; any tenant client with octo_api could change it under the scope-only policy.
+    [Authorize(Constants.SystemDiagnosticsPolicy)]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public async Task<IActionResult> ReconfigureLogLevelAsync([Required] LogLevelDto minLogLevel,

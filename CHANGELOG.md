@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- AB#10133 Fix: only the operator's own identity may use `/operatorHub`, and a connection acts only on the deployment
+  sites it is bound to. Before, scope `octo_api` alone admitted every tenant client, which could list every tenant's
+  Cloud sites, claim another tenant's site, receive its deploy commands with secrets in clear text and forge status
+  reports. Now a connection is an operator identity only with a client-credentials token of the system tenant whose
+  `client_id` is listed in `OperatorHubIdentity:CentralClientIds` or `OperatorHubIdentity:EdgeOperators[]` (with the
+  edge client's `(TenantId, DeploymentSiteRtId)` pairs). The central identity registers Cloud sites and alone
+  receives the cross-tenant site list and may reverse-sync deployed state. An edge identity registers only its
+  listed sites. Status, progress, scale and unregister calls act only on sites the connection registered, and a
+  legacy operator (no declared mode) no longer skips the site check. `system/v1/diagnostics/reconfigureLogLevel` now
+  needs a system-tenant token with `TenantManagement` (`SystemDiagnosticsPolicy`). **Breaking once enforced:**
+  staged by `OperatorHubIdentity:Mode` (`OCTO_OPERATORHUBIDENTITY__MODE`). `LogOnly` is the default and only logs
+  (decision counter reason `not_operator_identity`). `Enforce` needs the per-cluster client list first: chart value
+  and cluster values follow in octo-helm-core and octo-mesh-deployment. Builds on AB#10096 (#136) and merges after
+  it (`docs/hub-authorization-gates.md`).
 - AB#10096 Fix: the tenant write surface requires a role. `TenantCommunicationApiReadWritePolicy` (every tenant write
   endpoint, and the `adapterHub` / `adapterPoolHub` gates that evaluate it) now requires scope `octo_api` **and** the
   tenant role `CommunicationManagement` or `TenantManagement`. **Breaking once enforced:** a client or user with the
