@@ -11,7 +11,7 @@
   configuration. Known callers to grant or decide before `Enforce`: Studio notification subscriptions (any user) and the
   service-account rotateSecret flow (AdminPanelManagement), meshmakers-app DataFlow/trigger deploys, legacy pipeline
   accounts without declared roles, pool members. `GET pipeline/status` is a read and moves to the read-only policy.
-  `/operatorHub` and the read endpoints are unchanged (`docs/hub-authorization-gates.md`).
+  The read endpoints are unchanged; `/operatorHub` stays scope-only until AB#10133 (`docs/hub-authorization-gates.md`).
 - AB#8452 New: a tenant created with a blueprint that needs System.Ai (e.g. `System.Ai.Starter`) gets its default
   Cloud deployment site and its Mesh Adapter deployed by the platform, so pipeline validation and deploys work without
   a manual `DeployDeploymentSite` / `DeployWorkload`. `BlueprintAppliedConsumer` calls the new
