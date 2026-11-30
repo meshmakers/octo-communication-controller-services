@@ -15,7 +15,9 @@ Connection to an external PostgreSQL database (AB#10171, Feature AB#8674): `Host
 (Secret, optional - a Secret is never seeded) and `TlsMode`. A pipeline attaches it via `System.Communication/Uses`; the controller
 ships it to the adapter with the password revealed, so the password does not sit in the pipeline YAML. `TlsMode` is mandatory:
 `VerifyFull` (0), `Require` (1, encrypted, certificate not verified) or `Disable` (2). The adapter receives the number; key 0 is the
-strictest mode, so a value that was never written fails closed. Additive only. No access changes, no acknowledgement, no migration.
+strictest mode, so a value that was never written fails closed. `Database` and `TlsMode` are ownership `TenantOwned` (kept on a
+blueprint re-apply, carried by ExportRt); the shared `Host`, `Port` and `Username` stay runtime state (kept, not exported), as
+for `SftpConfiguration`. Additive only. No access changes, no acknowledgement, no migration.
 
 ## 4.20.0 - 2026-11-20
 

@@ -35,11 +35,10 @@ internal class SystemCommunicationCkLanguage2Tests
     {
         var root = await LoadEmbeddedSystemCommunicationAsync();
 
-        // AB#8595: 4.17.0 adds the Adapter / DeployableWorkload / AdapterPool methods, AB#8596: 4.18.0 the Pipeline /
-        // DataFlow / chart-version methods, AB#9050: 4.19.0 the deployment site / workload deploy / pool scale / trigger
-        // methods (Minor each), AB#9308: 4.20.0 the optional Secret AiConfiguration.ProviderEndpoint,
-        // AB#10171: 4.21.0 the type PostgreSqlConfiguration. Sensitive parameters, no sensitive result, no execution.mode and no dataAccess, so the
-        // minimum engine version stays.
+        // 4.17.0 adds the Adapter / DeployableWorkload / AdapterPool methods, 4.18.0 the Pipeline / DataFlow /
+        // chart-version methods, 4.19.0 the deployment site / workload deploy / pool scale / trigger methods (Minor each),
+        // 4.20.0 the optional Secret AiConfiguration.ProviderEndpoint, 4.21.0 the type PostgreSqlConfiguration. Sensitive
+        // parameters, no sensitive result, no execution.mode and no dataAccess, so the minimum engine version stays.
         await Assert.That(root.ModelId.ToString()).IsEqualTo("System.Communication-4.21.0");
         await Assert.That(root.CkLanguage).IsEqualTo(2);
         // The compiler stamps minEngineVersion for a ckLanguage 2 model; the sources never set it. It is the maximum of
@@ -69,7 +68,7 @@ internal class SystemCommunicationCkLanguage2Tests
     /// <summary>Final types added after 4.16.0: nothing can derive from them, so they keep the default derivable: Model.</summary>
     private static readonly string[] NewFinalTypes =
     [
-        // AB#10171, 4.21.0
+        // 4.21.0
         "PostgreSqlConfiguration"
     ];
 
@@ -197,7 +196,7 @@ internal class SystemCommunicationCkLanguage2Tests
     }
 
     /// <summary>
-    ///     AB#10171, 4.21.0: the password of PostgreSqlConfiguration is a Secret (never projected) and optional (AB#5528),
+    ///     4.21.0: the password of PostgreSqlConfiguration is a Secret (never projected) and optional (never seeded),
     ///     the TLS mode is mandatory, and the strictest mode is key 0 because a mandatory enum that was never written reads
     ///     as key 0.
     /// </summary>
@@ -215,6 +214,12 @@ internal class SystemCommunicationCkLanguage2Tests
 
         var password = (root.Attributes ?? []).Single(a => a.AttributeId.Name == "Password");
         await Assert.That(password.ValueType).IsEqualTo(AttributeValueTypesDto.Secret);
+
+        foreach (var name in new[] { "Database", "PostgreSqlTlsMode" })
+        {
+            var definition = (root.Attributes ?? []).Single(a => a.AttributeId.Name == name);
+            await Assert.That(definition.Ownership).IsEqualTo(AttributeOwnershipDto.TenantOwned).Because(name);
+        }
 
         var tlsMode = (root.Enums ?? []).Single(e => e.EnumId.Name == "PostgreSqlTlsMode");
         await Assert.That(tlsMode.Values.Select(v => $"{v.Key}:{v.Name}"))

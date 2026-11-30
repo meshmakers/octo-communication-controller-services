@@ -117,7 +117,7 @@ internal class ConfigurationSecretSerializerTests
     };
 
     /// <summary>
-    /// AB#10171 — the JSON the PostgreSQL write node reads: the password revealed, <c>TlsMode</c> as the enum KEY (a
+    /// The JSON the PostgreSQL write node reads: the password revealed, <c>TlsMode</c> as the enum KEY (a
     /// number, not a name), top-level (camelCase, what <c>GetValue&lt;T&gt;</c> binds) and in <c>attributes</c>. The raw
     /// int is what MongoDB hands back, the enum is what typed code sets.
     /// </summary>
@@ -161,7 +161,7 @@ internal class ConfigurationSecretSerializerTests
         }
     }
 
-    /// <summary>AB#10171 — values that were never written: TlsMode reads as the strictest mode, Port as 0.</summary>
+    /// <summary>Values that were never written: TlsMode reads as the strictest mode, Port as 0.</summary>
     [Test]
     public async Task PostgreSqlConfiguration_UnsetValues_ShipVerifyFullAndNoPassword()
     {

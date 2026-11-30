@@ -50,6 +50,9 @@ overrides belong in `ValueOverride.SecretValue` as plaintext — the engine encr
 | Operator deploy notification (`WorkloadDeployedDto`) | `DeploymentSiteService.BuildWorkloadDeployedDtoAsync` | secret `ValueOverride`s, Helm repository password, the adapter's own client secret |
 | Identity bus command | `PipelineServiceAccountProvisioningService` | the service account's client secret (reconcile re-sends it, rotation replaces it) |
 
+Whoever may write a connection configuration chooses the server that receives its password: changing the host of a
+`PostgreSqlConfiguration` sends the stored password there, the same as for `SftpConfiguration`.
+
 `SerializeWithRevealedSecrets` produces the same camelCase JSON as `Serialize()`; only Secret values
 change from `{"isSet":…}` to the plaintext string, in the `attributes` dictionary and in a typed
 entity's generated property, at any record depth. Without any Secret value it returns `Serialize()`

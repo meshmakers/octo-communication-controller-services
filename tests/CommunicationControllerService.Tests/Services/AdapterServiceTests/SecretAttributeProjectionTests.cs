@@ -166,7 +166,7 @@ internal class SecretAttributeProjectionTests : AdapterServiceTestsBase
     }
 
     /// <summary>
-    ///     AB#10171: the password of a PostgreSqlConfiguration reaches the adapter channel and is never returned by the
+    ///     The password of a PostgreSqlConfiguration reaches the adapter channel and is never returned by the
     ///     REST read path.
     /// </summary>
     [Test]

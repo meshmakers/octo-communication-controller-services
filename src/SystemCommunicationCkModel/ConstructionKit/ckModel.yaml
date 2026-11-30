@@ -1,5 +1,5 @@
 $schema: https://schemas.meshmakers.cloud/construction-kit-meta.schema.json
-# 4.21.0 (AB#10171, Feature AB#8674) adds the type PostgreSqlConfiguration, the enum PostgreSqlTlsMode and the attributes
+# 4.21.0 adds the type PostgreSqlConfiguration, the enum PostgreSqlTlsMode and the attributes
 # Database and PostgreSqlTlsMode - additive, a Minor against 4.20.0. No access changes, no acknowledgement.
 # 4.20.0 (AB#9308) adds the optional Secret attribute AiConfiguration.ProviderEndpoint (provider endpoint URL and the key
 # issued for it as one sealed JSON value) - additive, a Minor against 4.19.0. No access changes, no acknowledgement.

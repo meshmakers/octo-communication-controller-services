@@ -1,6 +1,6 @@
 $schema: https://schemas.meshmakers.cloud/construction-kit-elements.schema.json
 attributes:
-  # AB#5187 — this file holds the SHARED connection/credential attribute pool of every
+  # This file holds the SHARED connection/credential attribute pool of every
   # ${System}/Configuration subtype in this model (SAP, SFTP, EMail sender+receiver, Loxone,
   # WeClapp, FinApi, MicrosoftGraph, Discord, Ai, HelmRepository, PostgreSql). Blueprints seed these
   # entities with PLACEHOLDERS (`<finapi-client-id-here>`, `<anthropic-api-key-here>`, …) —
@@ -41,16 +41,16 @@ attributes:
     valueType: Boolean
     isRuntimeState: true
     description: 'The Secure Sockets Layer (SSL) protocol is used to secure communication between a client and a server.'
-  # AB#10171 — the rest of the PostgreSQL connection tuple. Runtime state like Host/Port/Username: whoever operates the
-  # tenant sets it, a blueprint re-apply keeps it.
+  # The rest of the PostgreSQL connection tuple. TenantOwned: a tenant admin sets it, a blueprint re-apply keeps it and an
+  # export carries it.
   - id: Database
     valueType: String
-    isRuntimeState: true
+    ownership: TenantOwned
     description: 'The name of the database on the external database server.'
   - id: PostgreSqlTlsMode
     valueType: Enum
     valueCkEnumId: ${this}/PostgreSqlTlsMode
-    isRuntimeState: true
+    ownership: TenantOwned
     description: 'How the connection to the PostgreSQL server is protected (VerifyFull, Require or Disable).'
   # AB#5187 — the customer's SAP landscape coordinates (which system, which client, which
   # gateway, which registered program). Operator-supplied per tenant; a seed can only carry a
