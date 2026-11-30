@@ -143,7 +143,8 @@ internal class AdapterHubAuthorizationFilter : IHubFilter
         }
 
         var authorizationService = context.ServiceProvider.GetRequiredService<IAuthorizationService>();
-        var authorized = await authorizationService.AuthorizeAsync(user, null,
+        // The HTTP context as resource: the write policy's LogOnly inventory line then names the hub path.
+        var authorized = await authorizationService.AuthorizeAsync(user, context.Context.GetHttpContext(),
             Constants.TenantCommunicationApiReadWritePolicy);
         if (!authorized.Succeeded)
         {

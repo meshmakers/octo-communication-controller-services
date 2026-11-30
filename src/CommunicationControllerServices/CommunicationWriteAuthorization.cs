@@ -21,7 +21,10 @@ namespace Meshmakers.Octo.Backend.CommunicationControllerServices;
 ///     <para>
 ///         Invariant: a principal without <c>CommunicationManagement</c> or <c>TenantManagement</c> in the tenant cannot
 ///         call a write endpoint of the tenant API, and cannot connect to <c>/{tenantId}/adapterHub</c> or
-///         <c>/adapterPoolHub</c> once their own gates enforce (both evaluate this policy). Read endpoints keep
+///         <c>/adapterPoolHub</c> once both the hub's own gate and this mode enforce (both hubs evaluate this policy).
+///         "In the tenant" relies on the tenant gate (<c>UseOctoTenantAuthorization()</c>) binding the token tenant to
+///         the route tenant: the role check reads the token's roles only, like the central tenant role policy. Read
+///         endpoints keep
 ///         <see cref="Constants.TenantCommunicationApiReadOnlyPolicy" />; <c>/operatorHub</c> keeps
 ///         <see cref="Constants.SystemCommunicationApiPolicy" />.
 ///     </para>
@@ -153,8 +156,8 @@ internal sealed class CommunicationWriteRoleHandler(IOptionsMonitor<Communicatio
     }
 
     /// <summary>
-    ///     Caller description for the log: principal kind, <c>client_id</c>, <c>sub</c>, token tenant, roles and, for REST,
-    ///     method and path. Never the token. Caller-controlled values are sanitized.
+    ///     Caller description for the log: principal kind, <c>client_id</c>, <c>sub</c>, token tenant, roles and
+    ///     the request method and path (REST or hub connection). Never the token. Caller-controlled values are sanitized.
     /// </summary>
     internal static string Describe(ClaimsPrincipal user, object? resource)
     {
@@ -167,7 +170,7 @@ internal sealed class CommunicationWriteRoleHandler(IOptionsMonitor<Communicatio
         var target = resource switch
         {
             HttpContext http => $"{http.Request.Method} {HubConnectionPrincipal.Sanitize(http.Request.Path.Value)}",
-            _ => "hub connection"
+            _ => "no request context"
         };
 
         return $"{kind} token, client_id '{clientId}', sub '{subject}', token tenant '{tenant}', roles '{rolesText}', {target}";

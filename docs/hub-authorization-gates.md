@@ -17,13 +17,17 @@ applies_to: "**/Hubs/**, **/Options/*HubAuthorizationOptions.cs, **/Communicatio
 #### The writer role of the write policy
 
 Invariant: a principal without `CommunicationManagement` or `TenantManagement` in the tenant cannot call a write
-endpoint of the tenant API, and cannot connect to `/{tenantId}/adapterHub` or `/adapterPoolHub` once their own gate
-enforces (both evaluate the write policy). `CommunicationWriteRoleHandler` evaluates it:
+endpoint of the tenant API, and cannot connect to `/{tenantId}/adapterHub` or `/adapterPoolHub` once both the hub's
+own gate and `CommunicationWriteAuthorization:Mode` enforce (both hubs evaluate the write policy; with only the hub
+gate on `Enforce`, a role-less `octo_api` token still connects). "In the tenant" relies on the tenant gate
+(`UseOctoTenantAuthorization()`, user-token enforcement switched per environment) binding the token tenant to the
+route tenant: the role check reads the token's roles only, like the central tenant role policy.
+`CommunicationWriteRoleHandler` evaluates it:
 
 | Token | `CommunicationWriteAuthorization:Mode` = `LogOnly` (default) | `Enforce` |
 |---|---|---|
 | no `octo_api` scope | refused (`403`, reason names the scope) | refused |
-| scope, no writer role | **allowed**, warning `Communication write call without a writer role would be refused …` with caller kind, `client_id`, `sub`, token tenant, roles and route | refused: `403` `{"message": …, "code": "CommunicationManagementRequired"}`; on the hubs reason `missing_role` |
+| scope, no writer role | **allowed**, warning `Communication write call without a writer role would be refused …` with caller kind, `client_id`, `sub`, token tenant, roles and route (REST method and path, or the hub path) | refused: `403` `{"message": …, "code": "CommunicationManagementRequired"}`; on the hubs reason `missing_role` |
 | scope and a writer role | allowed | allowed |
 
 The mode is set per environment by configuration (`OCTO_COMMUNICATIONWRITEAUTHORIZATION__MODE`), never in code. Arm

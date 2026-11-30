@@ -158,6 +158,36 @@ internal class CommunicationWriteRoleHubTests
         await Assert.That(connected).IsTrue();
     }
 
+    // The LogOnly inventory line of a hub connection names the hub path (the filters pass the HTTP context).
+    [Test]
+    public async Task HubConnection_InventoryDescription_NamesTheHubPath()
+    {
+        var http = new DefaultHttpContext();
+        http.Request.Method = "GET";
+        http.Request.Path = $"/{Tenant}/adapterHub";
+
+        var text = CommunicationWriteRoleHandler.Describe(ServiceToken("roleless-client", Tenant), http);
+
+        await Assert.That(text).Contains($"GET /{Tenant}/adapterHub");
+        await Assert.That(text).Contains("client_id 'roleless-client'");
+    }
+
+    [Test]
+    public async Task HubFilters_PassTheHttpContextToThePolicy()
+    {
+        foreach (var file in new[] { "AdapterHubAuthorizationFilter.cs", "AdapterPoolHubAuthorizationFilter.cs" })
+        {
+            var source = await File.ReadAllTextAsync(Path.Combine(RepositoryRoot(), "src",
+                "CommunicationControllerServices", "Hubs", file));
+            await Assert.That(source).Contains("AuthorizeAsync(user, context.Context.GetHttpContext(),");
+        }
+    }
+
+    private static string RepositoryRoot([System.Runtime.CompilerServices.CallerFilePath] string sourceFile = "")
+    {
+        return Path.GetFullPath(Path.Combine(Path.GetDirectoryName(sourceFile)!, "..", "..", ".."));
+    }
+
     // The operator hub's own service identity (scope octo_api, no tenant role) keeps working.
     [Test]
     public async Task OperatorHub_OperatorServiceIdentityWithoutRole_Connects()
