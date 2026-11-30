@@ -91,7 +91,7 @@ public class OperatorHub : Hub, IOperatorHub
 
         return RefuseOrLogUnowned(method, tenantId,
             siteRtId == null
-                ? $"workload rtId {workloadRtId} has no deployment site"
+                ? $"deployment site of workload rtId {workloadRtId} (none found)"
                 : $"deployment site rtId {siteRtId} of workload rtId {workloadRtId}");
     }
 
