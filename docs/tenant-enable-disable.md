@@ -115,3 +115,23 @@ Invariant (one test per case in `BlueprintAppliedConsumerTests` and `StarterDepl
 The adapter deploy may run before the operator registered the site; the controller queues the notification until it
 does (`OperatorConnectionManager`). A re-enable after a manual disable through a new install looks like a fresh tenant
 (Communication was off) and deploys the defaults again. Cost: one adapter pod per starter tenant on the central cluster.
+
+## A data flow deploy schedules its cron triggers
+
+`AdapterService.DeployDataFlowAsync` ends with `ITriggerManagementService.SchedulePipelinesAsync` for the pipelines it
+deployed (live and leased), and `UndeployDataFlowAsync` with `UnschedulePipelinesAsync` for the pipelines of the flow.
+Before, only the tenant-wide `UpdateScheduleAsync` (tenant start and enable, `DeployTriggers`) registered the recurring
+jobs, so a cron trigger that came with a blueprint read `Deployed` but never ran until `DeployTriggers` or a restart.
+
+- Scheduling registers the jobs of the (trigger, pipeline) pairs of those pipelines only, under the same schedule ids as
+  `UpdateScheduleAsync` (`{trigger}-pipeline|lease|wake-{pipeline}`), so a repeat is an upsert. It removes no schedule
+  group; the jobs of other data flows are untouched. A trigger is set `Deployed` only after its jobs are registered,
+  `Error` when the registration fails (the deploy then fails too).
+- Unscheduling cancels exactly those ids. A trigger whose every pipeline was undeployed becomes `Undeployed`; a trigger
+  that also starts a pipeline of another flow keeps its state and its other jobs.
+- Only enabled triggers are touched, as in `UpdateScheduleAsync`.
+- `UpdateScheduleAsync` on tenant start and enable still schedules every enabled trigger, also those of undeployed
+  pipelines (a separate defect).
+
+Tests: `Services/TriggerManagementServiceTests/PipelineScheduleTests`, `Services/AdapterServiceTests/DeployDataFlowAsyncTests`,
+`Services/AdapterServiceTests/UndeployDataFlowAsyncTests`.

@@ -6,6 +6,12 @@
   TLS mode and the Secret password) for the PostgreSQL write node (AB#8674). The password reaches only the adapter, through
   the existing reveal path; the REST read path keeps the marker. `TlsMode` is the new enum `PostgreSqlTlsMode` with the
   strictest mode as key 0.
+- AB#9818 Fix: cron triggers deployed with a data flow run on schedule without `DeployTriggers` or a controller
+  restart. `DeployDataFlow` registers the recurring jobs of the enabled cron triggers of the pipelines it deployed,
+  `UndeployDataFlow` removes them, and the blueprint refresh of deployed pipelines schedules the triggers of the
+  pipelines it pushed. Jobs of other data flows are untouched. A trigger reads `Deployed` only after its jobs are
+  registered (`Error` when that fails, `Undeployed` when its last pipeline is undeployed). `DeployTriggers` keeps
+  working unchanged (`docs/tenant-enable-disable.md`).
 - AB#10133 Fix: the operator broadcasts "site deployed" and "site undeployed" (Cloud-only commands) reach only the
   central operator identity; "tenant pre-update" also reaches an edge identity with a listed site in that tenant. Before, every registered `/operatorHub` connection, edge included, received the tenant ids and site
   RtIds of every Cloud site. Staged by `OperatorHubIdentity:Mode` like the rest of the identity step: `LogOnly`

@@ -24,6 +24,10 @@ internal class TriggerManagementService(
     IPipelineDefinitionService pipelineDefinitionService)
     : ITriggerManagementService
 {
+    private const string PipelineRoute = "pipeline";
+    private const string LeaseRoute = "lease";
+    private const string WakeRoute = "wake";
+
     public async Task<PipelineExecutionDataDto> StartExecutePipelineAsync(string tenantId,
         OctoObjectId pipelineRtId, string? pipelineInput, bool isDryRun = false,
         ExecutePipelineCaller? caller = null, string? callerAccessToken = null,
@@ -411,96 +415,7 @@ internal class TriggerManagementService(
                         continue;
                     }
 
-                    foreach (var meshPipeline in pipelineTriggerKeyValue.Value)
-                    {
-                        // Resolved first because it decides WHERE the cron tick goes (AB#5278):
-                        // a dedicated adapter consumes its own per-pipeline trigger queue, a Leased
-                        // adapter has no process to consume anything and gets its ticks through the
-                        // controller instead.
-                        var executingAdapter = await communicationRepository.GetAdapterByPipelineAsync(tenantId,
-                            new RtEntityId(SystemCommunicationCkIds.RtCkPipelineTypeId, meshPipeline.RtId));
-
-                        if (executingAdapter?.LifecycleMode == RtLifecycleModeEnum.Leased)
-                        {
-                            // AB#5278: a Leased adapter has no process of its own, so the per-pipeline
-                            // trigger queue below would have no consumer — and a pool member that
-                            // holds a lease at the moment the cron fires MUST NOT consume it either,
-                            // because a run started that way bypasses the lease bookkeeping (no
-                            // queued execution, no queue position, no lease span — runbook §11.6).
-                            // The tick therefore goes to the controller's own durable queue, whose
-                            // consumer turns it into a queued work item exactly as an explicit
-                            // ExecutePipeline does. Same cron, same schedule group, so it is added and
-                            // removed together with every other schedule of this tenant. No adapter
-                            // queue schedule and no co-wake: there is nothing to buffer for and
-                            // nothing to wake. Decided at registration time like the co-wake — a
-                            // LifecycleMode change takes effect with the next trigger deploy; the
-                            // consumer re-resolves the adapter at tick time, so a tick that outlives
-                            // the change simply runs the pipeline the way its current mode requires.
-                            var leaseAddress = $"queue:{PipelineQueueNames.LeaseTriggerQueue.ToLower()}";
-                            var leaseTriggerOptions = new RecurringSchedulingOptions(
-                                pipelineTrigger.CronExpression,
-                                DateTime.Now, null,
-                                $"{pipelineTrigger.RtId.ToString()}-lease-{meshPipeline.RtId.ToString()}",
-                                scheduleGroup,
-                                pipelineTrigger.Description ?? pipelineTrigger.Name ?? "Pipeline Trigger (leased adapter)",
-                                SchedulingMissedEventPolicy.Skip);
-
-                            await distributionEventHubService.ScheduleRecurringSendAsync(
-                                new LeaseTriggerMessage(tenantId, meshPipeline.RtId.ToString(),
-                                    pipelineTrigger.RtId.ToString()),
-                                leaseAddress, leaseTriggerOptions);
-
-                            logger.LogInformation(
-                                "[{TenantId}] Trigger '{TriggerRtId}' of pipeline '{PipelineRtId}' is routed through the " +
-                                "lease queue: adapter '{AdapterName}' is Leased (AB#5278)",
-                                tenantId, pipelineTrigger.RtId, meshPipeline.RtId, executingAdapter.Name);
-                            continue;
-                        }
-
-                        var address =
-                            $"{QueueNames.PipelineTriggerQueue.ToLower()}-{tenantId.ToLower()}-{meshPipeline.RtId.ToString().ToLower()}";
-
-                        var pipelineTriggerSchedule =
-                            new PipelineTriggerSchedule(tenantId, Guid.NewGuid(), DateTime.Now);
-
-                        var recurringSchedulingOptions = new RecurringSchedulingOptions(
-                            pipelineTrigger.CronExpression,
-                            DateTime.Now, null,
-                            $"{pipelineTrigger.RtId.ToString()}-pipeline-{meshPipeline.RtId.ToString()}", scheduleGroup,
-                            pipelineTrigger.Description ?? pipelineTrigger.Name ?? "Pipeline Trigger",
-                            SchedulingMissedEventPolicy.Skip);
-
-                        await distributionEventHubService.ScheduleRecurringSendAsync(pipelineTriggerSchedule,
-                            address, recurringSchedulingOptions);
-
-                        // AB#4918 cron co-wake: for pipelines on an OnDemand workload, register a
-                        // companion recurring send (same cron, same schedule group so it is
-                        // added/removed together with the trigger schedule) to the controller's
-                        // durable wake queue. The trigger message above buffers durably on the
-                        // per-pipeline queue while the adapter is hibernated; the co-wake tick
-                        // brings the adapter up to consume it. Registered independently of the
-                        // tenant's ScaleToZeroEnabled flag — the consumer-side gate no-ops when
-                        // the feature is off, and flipping the flag later must not require a
-                        // trigger redeploy.
-                        if (executingAdapter?.LifecycleMode == RtLifecycleModeEnum.OnDemand)
-                        {
-                            var wakeAddress = $"queue:{PipelineQueueNames.LifecycleWakeQueue.ToLower()}";
-                            var coWakeOptions = new RecurringSchedulingOptions(
-                                pipelineTrigger.CronExpression,
-                                DateTime.Now, null,
-                                $"{pipelineTrigger.RtId.ToString()}-wake-{meshPipeline.RtId.ToString()}",
-                                scheduleGroup,
-                                "Lifecycle co-wake (AB#4918)",
-                                SchedulingMissedEventPolicy.Skip);
-
-                            await distributionEventHubService.ScheduleRecurringSendAsync(
-                                new LifecycleWakeMessage(tenantId, executingAdapter.RtId.ToString()),
-                                wakeAddress, coWakeOptions);
-                        }
-                    }
-
-                    await communicationRepository.SetPipelineTriggerDeploymentStateAsync(tenantId,
-                        pipelineTrigger.RtId, RtDeploymentStateEnum.Deployed);
+                    await ScheduleTriggerAsync(tenantId, scheduleGroup, pipelineTrigger, pipelineTriggerKeyValue.Value);
                 }
                 catch (Exception)
                 {
@@ -522,6 +437,178 @@ internal class TriggerManagementService(
 
         logger.LogInformation("[{TenantId}] Startup completed", tenantId);
     }
+
+    private async Task ScheduleTriggerAsync(string tenantId, string scheduleGroup, RtPipelineTrigger pipelineTrigger,
+        IEnumerable<RtPipeline> triggeredPipelines)
+    {
+        foreach (var meshPipeline in triggeredPipelines)
+        {
+            // Resolved first because it decides WHERE the cron tick goes (AB#5278):
+            // a dedicated adapter consumes its own per-pipeline trigger queue, a Leased
+            // adapter has no process to consume anything and gets its ticks through the
+            // controller instead.
+            var executingAdapter = await communicationRepository.GetAdapterByPipelineAsync(tenantId,
+                new RtEntityId(SystemCommunicationCkIds.RtCkPipelineTypeId, meshPipeline.RtId));
+
+            if (executingAdapter?.LifecycleMode == RtLifecycleModeEnum.Leased)
+            {
+                // AB#5278: a Leased adapter has no process of its own, so the per-pipeline
+                // trigger queue below would have no consumer — and a pool member that
+                // holds a lease at the moment the cron fires MUST NOT consume it either,
+                // because a run started that way bypasses the lease bookkeeping (no
+                // queued execution, no queue position, no lease span — runbook §11.6).
+                // The tick therefore goes to the controller's own durable queue, whose
+                // consumer turns it into a queued work item exactly as an explicit
+                // ExecutePipeline does. Same cron, same schedule group, so it is added and
+                // removed together with every other schedule of this tenant. No adapter
+                // queue schedule and no co-wake: there is nothing to buffer for and
+                // nothing to wake. Decided at registration time like the co-wake — a
+                // LifecycleMode change takes effect with the next trigger deploy; the
+                // consumer re-resolves the adapter at tick time, so a tick that outlives
+                // the change simply runs the pipeline the way its current mode requires.
+                var leaseAddress = $"queue:{PipelineQueueNames.LeaseTriggerQueue.ToLower()}";
+                var leaseTriggerOptions = new RecurringSchedulingOptions(
+                    pipelineTrigger.CronExpression,
+                    DateTime.Now, null,
+                    ScheduleId(pipelineTrigger, LeaseRoute, meshPipeline),
+                    scheduleGroup,
+                    pipelineTrigger.Description ?? pipelineTrigger.Name ?? "Pipeline Trigger (leased adapter)",
+                    SchedulingMissedEventPolicy.Skip);
+
+                await distributionEventHubService.ScheduleRecurringSendAsync(
+                    new LeaseTriggerMessage(tenantId, meshPipeline.RtId.ToString(),
+                        pipelineTrigger.RtId.ToString()),
+                    leaseAddress, leaseTriggerOptions);
+
+                logger.LogInformation(
+                    "[{TenantId}] Trigger '{TriggerRtId}' of pipeline '{PipelineRtId}' is routed through the " +
+                    "lease queue: adapter '{AdapterName}' is Leased (AB#5278)",
+                    tenantId, pipelineTrigger.RtId, meshPipeline.RtId, executingAdapter.Name);
+                continue;
+            }
+
+            var address =
+                $"{QueueNames.PipelineTriggerQueue.ToLower()}-{tenantId.ToLower()}-{meshPipeline.RtId.ToString().ToLower()}";
+
+            var pipelineTriggerSchedule =
+                new PipelineTriggerSchedule(tenantId, Guid.NewGuid(), DateTime.Now);
+
+            var recurringSchedulingOptions = new RecurringSchedulingOptions(
+                pipelineTrigger.CronExpression,
+                DateTime.Now, null,
+                ScheduleId(pipelineTrigger, PipelineRoute, meshPipeline), scheduleGroup,
+                pipelineTrigger.Description ?? pipelineTrigger.Name ?? "Pipeline Trigger",
+                SchedulingMissedEventPolicy.Skip);
+
+            await distributionEventHubService.ScheduleRecurringSendAsync(pipelineTriggerSchedule,
+                address, recurringSchedulingOptions);
+
+            // AB#4918 cron co-wake: for pipelines on an OnDemand workload, register a
+            // companion recurring send (same cron, same schedule group so it is
+            // added/removed together with the trigger schedule) to the controller's
+            // durable wake queue. The trigger message above buffers durably on the
+            // per-pipeline queue while the adapter is hibernated; the co-wake tick
+            // brings the adapter up to consume it. Registered independently of the
+            // tenant's ScaleToZeroEnabled flag — the consumer-side gate no-ops when
+            // the feature is off, and flipping the flag later must not require a
+            // trigger redeploy.
+            if (executingAdapter?.LifecycleMode == RtLifecycleModeEnum.OnDemand)
+            {
+                var wakeAddress = $"queue:{PipelineQueueNames.LifecycleWakeQueue.ToLower()}";
+                var coWakeOptions = new RecurringSchedulingOptions(
+                    pipelineTrigger.CronExpression,
+                    DateTime.Now, null,
+                    ScheduleId(pipelineTrigger, WakeRoute, meshPipeline),
+                    scheduleGroup,
+                    "Lifecycle co-wake (AB#4918)",
+                    SchedulingMissedEventPolicy.Skip);
+
+                await distributionEventHubService.ScheduleRecurringSendAsync(
+                    new LifecycleWakeMessage(tenantId, executingAdapter.RtId.ToString()),
+                    wakeAddress, coWakeOptions);
+            }
+        }
+
+        await communicationRepository.SetPipelineTriggerDeploymentStateAsync(tenantId,
+            pipelineTrigger.RtId, RtDeploymentStateEnum.Deployed);
+    }
+
+    public async Task SchedulePipelinesAsync(string tenantId, IReadOnlyCollection<OctoObjectId> pipelineRtIds)
+    {
+        var scheduleGroup = CreateScheduleGroup(tenantId);
+
+        try
+        {
+            foreach (var (pipelineTrigger, triggeredPipelines) in await GetTriggersOfPipelinesAsync(tenantId, pipelineRtIds))
+            {
+                try
+                {
+                    await ScheduleTriggerAsync(tenantId, scheduleGroup, pipelineTrigger,
+                        triggeredPipelines.Where(pipeline => pipelineRtIds.Contains(pipeline.RtId)));
+                }
+                catch (Exception)
+                {
+                    await communicationRepository.SetPipelineTriggerDeploymentStateAsync(tenantId,
+                        pipelineTrigger.RtId, RtDeploymentStateEnum.Error);
+                    throw;
+                }
+            }
+        }
+        catch (Exception e)
+        {
+            await eventService.StoreErrorEventAsync(tenantId,
+                $"Trigger schedule update failed: {e.Message}");
+            throw TriggerManagementServiceException.UpdateScheduleFailed(tenantId, e);
+        }
+    }
+
+    public async Task UnschedulePipelinesAsync(string tenantId, IReadOnlyCollection<OctoObjectId> pipelineRtIds)
+    {
+        var scheduleGroup = CreateScheduleGroup(tenantId);
+
+        try
+        {
+            foreach (var (pipelineTrigger, triggeredPipelines) in await GetTriggersOfPipelinesAsync(tenantId, pipelineRtIds))
+            {
+                var undeployedPipelines = triggeredPipelines
+                    .Where(pipeline => pipelineRtIds.Contains(pipeline.RtId))
+                    .ToList();
+
+                foreach (var undeployedPipeline in undeployedPipelines)
+                {
+                    foreach (var route in new[] { PipelineRoute, LeaseRoute, WakeRoute })
+                    {
+                        await distributionEventHubService.CancelScheduledRecurringSendAsync(
+                            ScheduleId(pipelineTrigger, route, undeployedPipeline), scheduleGroup);
+                    }
+                }
+
+                if (undeployedPipelines.Count == triggeredPipelines.Count)
+                {
+                    await communicationRepository.SetPipelineTriggerDeploymentStateAsync(tenantId,
+                        pipelineTrigger.RtId, RtDeploymentStateEnum.Undeployed);
+                }
+            }
+        }
+        catch (Exception e)
+        {
+            await eventService.StoreErrorEventAsync(tenantId,
+                $"Trigger schedule removal failed: {e.Message}");
+            throw TriggerManagementServiceException.RemoveScheduleFailed(tenantId, e);
+        }
+    }
+
+    private async Task<IEnumerable<KeyValuePair<RtPipelineTrigger, IList<RtPipeline>>>> GetTriggersOfPipelinesAsync(
+        string tenantId, IReadOnlyCollection<OctoObjectId> pipelineRtIds)
+    {
+        var triggersAndPipelines = await communicationRepository.GetTriggersAndPipelinesAsync(tenantId);
+        return triggersAndPipelines
+            .Where(triggerAndPipelines => triggerAndPipelines.Value.Any(pipeline => pipelineRtIds.Contains(pipeline.RtId)))
+            .ToList();
+    }
+
+    private static string ScheduleId(RtPipelineTrigger pipelineTrigger, string route, RtPipeline pipeline) =>
+        $"{pipelineTrigger.RtId}-{route}-{pipeline.RtId}";
 
     private static string CreateScheduleGroup(string tenantId)
     {

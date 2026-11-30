@@ -299,4 +299,46 @@ internal class DeployDataFlowAsyncTests : AdapterServiceTestsBase
         await Assert.That(exception).IsNotNull()
             .And.Member(e => e.Message, msg => msg.Contains("has no adapter assigned"));
     }
+    [Test]
+    public async Task DeployDataFlowAsync_SchedulesTheCronTriggersOfTheDeployedPipelines()
+    {
+        var rtAdapter = RtEntityCreator.CreateAdapter();
+        var rtDataFlow = RtEntityCreator.CreateDataFlow();
+        var enabledPipeline = RtEntityCreator.CreatePipeline();
+        var disabledPipeline = RtEntityCreator.CreatePipeline();
+        disabledPipeline.Enabled = false;
+
+        AdapterTenant.AddAdapter(rtAdapter.ToRtEntityId(), ConnectionId,
+            new AdapterConfigurationDto(rtAdapter.ToRtEntityId(), null, []));
+        CommunicationRepository.GetPipelinesAsync(TenantId, rtDataFlow.RtId)
+            .Returns([enabledPipeline, disabledPipeline]);
+        CommunicationRepository.GetAdapterByPipelineAsync(TenantId, enabledPipeline.ToRtEntityId())
+            .Returns(rtAdapter);
+        CommunicationRepository.GetAdapterAsync(TenantId, rtAdapter.ToRtEntityId())
+            .Returns(rtAdapter);
+        CommunicationRepository.GetConfigurationsByPipelineAsync(TenantId, Arg.Any<OctoObjectId>())
+            .Returns([]);
+
+        await AdapterService.DeployDataFlowAsync(TenantId, rtDataFlow.RtId);
+
+        await TriggerManagementService.Received(1).SchedulePipelinesAsync(TenantId,
+            Arg.Is<IReadOnlyCollection<OctoObjectId>>(pipelineRtIds =>
+                pipelineRtIds.SequenceEqual(new[] { enabledPipeline.RtId })));
+    }
+
+    [Test]
+    public async Task DeployDataFlowAsync_DeployFails_SchedulesNothing()
+    {
+        var rtDataFlow = RtEntityCreator.CreateDataFlow();
+        var rtPipeline = RtEntityCreator.CreatePipeline();
+        CommunicationRepository.GetPipelinesAsync(TenantId, rtDataFlow.RtId)
+            .Returns([rtPipeline]);
+        CommunicationRepository.GetAdapterByPipelineAsync(TenantId, rtPipeline.ToRtEntityId())
+            .Returns((RtAdapter?)null);
+
+        await Assert.That(async () => await AdapterService.DeployDataFlowAsync(TenantId, rtDataFlow.RtId))
+            .Throws<AdapterServiceException>();
+
+        await TriggerManagementService.DidNotReceiveWithAnyArgs().SchedulePipelinesAsync(default!, default!);
+    }
 }
