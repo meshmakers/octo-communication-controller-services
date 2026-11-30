@@ -16,6 +16,8 @@ public interface IOperatorConnectionManager
     /// <summary>
     /// AB#10133: records the operator identity of a connection, which decides which tenant-crossing broadcasts
     /// (site deployed / undeployed, tenant pre-update) it receives. A connection without one is no operator identity.
+    /// The kind is the one resolved at connect: a client removed from <c>CentralClientIds</c> keeps it until it
+    /// reconnects (the edge binding list is read again on every broadcast).
     /// </summary>
     void SetOperatorIdentity(string connectionId, OperatorIdentity identity);
 
@@ -89,8 +91,8 @@ public interface IOperatorConnectionManager
     IReadOnlyCollection<string> GetDeployedDeploymentSitesForTenant(string tenantId);
 
     /// <summary>
-    /// Notifies the connected operators that a Cloud deploymentSite was deployed: the central operator identity, and an
-    /// edge identity only for a site of its binding list (AB#10133; staged by <c>OperatorHubIdentity:Mode</c>).
+    /// Notifies the central operator identity that a Cloud deploymentSite was deployed. Edge identities and connections
+    /// without an operator identity do not receive it (AB#10133; staged by <c>OperatorHubIdentity:Mode</c>).
     /// </summary>
     Task NotifyDeploymentSiteDeployedAsync(DeployedDeploymentSiteDto deploymentSite);
 

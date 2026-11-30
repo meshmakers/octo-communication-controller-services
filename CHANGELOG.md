@@ -2,9 +2,8 @@
 
 ## Unreleased
 
-- AB#10133 Fix: the operator broadcasts "site deployed", "site undeployed" and "tenant pre-update" reach only the
-  central operator identity, and an edge identity only for the sites of its binding list (pre-update: their
-  tenants). Before, every registered `/operatorHub` connection, edge included, received the tenant ids and site
+- AB#10133 Fix: the operator broadcasts "site deployed" and "site undeployed" (Cloud-only commands) reach only the
+  central operator identity; "tenant pre-update" also reaches an edge identity with a listed site in that tenant. Before, every registered `/operatorHub` connection, edge included, received the tenant ids and site
   RtIds of every Cloud site. Staged by `OperatorHubIdentity:Mode` like the rest of the identity step: `LogOnly`
   still sends them and logs a warning per connection that would be skipped.
 - AB#10133 Fix: a refused hub connection logs one Warning, no Error. SignalR logged every gate refusal of

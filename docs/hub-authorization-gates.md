@@ -115,9 +115,13 @@ Code, not `nlog.config`, because that file is a copy of the canonical one in oct
 that `system/v1/diagnostics/reconfigureLogLevel` inserts at runtime does not carry the filter; a level override for a
 `Microsoft.AspNetCore.SignalR*` logger brings the Error line back until the next restart.
 
+With `OperatorHubAuthorization:Mode=LogOnly` and `OperatorHubIdentity:Mode=Enforce` a caller without the scope is
+refused by the identity step: it logs only the refusal line (not also the "would be refused" inventory line) and is
+counted as `refused`.
+
 Tests: `Hubs/HubConnectionRefusalLogTests.cs` (a real SignalR server with the operator gate: one Warning, no Error,
-one `refused` measurement; a failure and an unmarked `HubException` still log Error; the filter predicate; the
-`Program.cs` call) and the marker assertions in the three gates' filter tests.
+one `refused` measurement, also in the mixed mode above; a failure and an unmarked `HubException` still log Error;
+the filter predicate; the `Program.cs` call) and the marker assertions in the three gates' filter tests.
 
 #### The operator identity and the site binding (AB#10133)
 
@@ -135,7 +139,7 @@ create a client named like the operator. What each identity may do:
 | Identity | Register | Cross-tenant site list (`RegisterOperatorAsync`) | `ReportDeployedStateAsync` | Site and tenant broadcasts |
 |---|---|---|---|---|
 | Central (`CentralClientIds`) | Cloud sites of any tenant | yes | yes | all |
-| Edge (`EdgeOperators[].ClientId`) | only its listed `(TenantId, DeploymentSiteRtId)` pairs, never a Cloud site | no | no | only its listed sites, pre-update only of their tenants |
+| Edge (`EdgeOperators[].ClientId`) | only its listed `(TenantId, DeploymentSiteRtId)` pairs, never a Cloud site | no | no | only the tenant pre-update of a tenant with one of its listed sites |
 | none | nothing | no | no | none |
 
 - The declared `AutoManageDeploymentSites` flag is the caller's own claim. It is still checked against the site's
@@ -148,9 +152,13 @@ create a client named like the operator. What each identity may do:
   only the bound connection.
 - The broadcasts `DeploymentSiteDeployedAsync`, `DeploymentSiteUndeployedAsync` and `PreUpdateTenantAsync` carry
   tenant ids and site RtIds (no secrets). `RegisterOperatorAsync` records the connection's identity in the
-  `OperatorConnectionManager`, which sends a site broadcast to the central identity and to an edge identity only for
-  a site of its binding list, and the tenant pre-update to an edge identity only when one of its listed sites is in
-  that tenant. Before, every registered connection received all of them (Kassandra finding on the AB#10133 PR).
+  `OperatorConnectionManager` (before `AddOperator`, so no broadcast finds it without one). Site deployed / undeployed
+  are commands to the central operator, sent only for Cloud sites, so they go to the central identity alone; the
+  tenant pre-update goes also to an edge identity when one of its listed sites is in that tenant. Before, every
+  registered connection received all of them (Kassandra finding on the AB#10133 PR). The manager takes the guard of
+  `AddOperatorHubIdentity` as a required dependency: without it the manager cannot be resolved, never a silent
+  `LogOnly`. The identity kind is fixed at connect: a client removed from `CentralClientIds` keeps receiving until it
+  reconnects (the edge binding list is read on every broadcast).
 - A client listed as both central and edge is a configuration error and is neither. Without a known system tenant
   nobody is an operator identity, so the check fails closed.
 
@@ -185,7 +193,7 @@ Tests: `Hubs/OperatorHubIdentityFilterTests.cs` (connection abuse cases 1, 2, 3,
 fail-closed defaults), `Hubs/OperatorHubTests/OperatorHubSiteBindingTests.cs` (binding abuse cases 4, 5, 6, 9, 10,
 11, 12, the regression, the LogOnly contract and the identity hand-over to the connection manager),
 `Hubs/OperatorBroadcastScopeTests.cs` (broadcasts: Cloud site, foreign site of the bound tenant, own site, no
-identity, LogOnly), `Hubs/SystemDiagnosticsPolicyTests.cs` (abuse case 13, including
+identity, LogOnly, the manager resolved from the services with bound options, no manager without the guard), `Hubs/SystemDiagnosticsPolicyTests.cs` (abuse case 13, including
 a roleless system-tenant client) and `Hubs/HubAuthorizationMetricsTests.cs` (`not_operator_identity`, baseline 36
 series).
 

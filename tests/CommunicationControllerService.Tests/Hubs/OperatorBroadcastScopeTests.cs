@@ -1,4 +1,7 @@
+using Meshmakers.Octo.Backend.CommunicationControllerServices;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Hubs;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Options;
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
 using Meshmakers.Octo.Communication.Contracts.Hubs;
@@ -10,7 +13,8 @@ namespace Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Hubs;
 /// <summary>
 ///     AB#10133 — the tenant-crossing broadcasts of <c>/operatorHub</c> (site deployed, site undeployed, tenant
 ///     pre-update) carry tenant ids and site RtIds. Only the central operator identity receives all of them; an edge
-///     identity only those about its own bound sites; a connection without an operator identity none. Staged by
+///     identity only the pre-update of a tenant with one of its bound sites (site deployed / undeployed are Cloud-only
+///     commands to the central operator); a connection without an operator identity none. Staged by
 ///     <c>OperatorHubIdentity:Mode</c>: in <c>LogOnly</c> every connection still receives them.
 /// </summary>
 internal class OperatorBroadcastScopeTests
@@ -43,7 +47,7 @@ internal class OperatorBroadcastScopeTests
         hub.Clients.Client(ConnEdge).Returns(edge);
         hub.Clients.Client(ConnUnlisted).Returns(unlisted);
 
-        var manager = new OperatorConnectionManager(hub, null, guard);
+        var manager = new OperatorConnectionManager(hub, guard);
         Register(manager, ConnCentral,
             new OperatorIdentity(OperatorIdentityKind.Central, OperatorHubIdentityFilterTests.CentralClient, null));
         Register(manager, ConnEdge,
@@ -123,21 +127,82 @@ internal class OperatorBroadcastScopeTests
         }
     }
 
-    /// <summary>The edge's own bound site: the edge receives every broadcast, and so does the central identity.</summary>
+    /// <summary>
+    ///     The edge's own bound site: site deployed / undeployed are commands to the central operator (Cloud sites
+    ///     only), so even here the edge receives only the tenant pre-update; the central identity receives all.
+    /// </summary>
     [Test]
-    public async Task OwnBoundSite_ReachesTheEdgeAndTheCentralIdentity_WhenEnforcing()
+    public async Task OwnBoundSite_EdgeReceivesOnlyThePreUpdate_CentralReceivesAll_WhenEnforcing()
     {
         var sut = Create(OperatorHubIdentityMode.Enforce);
 
         await BroadcastAllAsync(sut.Manager, EdgeTenant, EdgeSiteRtId);
 
         using var _ = Assert.Multiple();
+        await Assert.That(await CountAsync(sut.Edge, nameof(IOperatorHubCallbacks.DeploymentSiteDeployedAsync)))
+            .IsEqualTo(0);
+        await Assert.That(await CountAsync(sut.Edge, nameof(IOperatorHubCallbacks.DeploymentSiteUndeployedAsync)))
+            .IsEqualTo(0);
+        await Assert.That(await CountAsync(sut.Edge, nameof(IOperatorHubCallbacks.PreUpdateTenantAsync)))
+            .IsEqualTo(1);
         foreach (var method in Broadcasts)
         {
             await Assert.That(await CountAsync(sut.Central, method)).IsEqualTo(1);
-            await Assert.That(await CountAsync(sut.Edge, method)).IsEqualTo(1);
             await Assert.That(await CountAsync(sut.Unlisted, method)).IsEqualTo(0);
         }
+    }
+
+    /// <summary>
+    ///     The manager as Program.cs composes it: the guard comes from <c>AddOperatorHubIdentity</c> with the bound
+    ///     options, so Enforce in configuration scopes the broadcasts (Kassandra finding: no LogOnly fallback).
+    /// </summary>
+    [Test]
+    public async Task ResolvedFromServices_UsesTheBoundOptions()
+    {
+        var configuration = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["OperatorHubIdentity:Mode"] = "Enforce",
+                ["OperatorHubIdentity:CentralClientIds:0"] = OperatorHubIdentityFilterTests.CentralClient
+            })
+            .Build();
+        var hub = Substitute.For<IHubContext<OperatorHub>>();
+        var edge = Substitute.For<ISingleClientProxy>();
+        hub.Clients.Client(ConnEdge).Returns(edge);
+        var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection()
+            .Configure<Meshmakers.Octo.Runtime.Contracts.MongoDb.Configuration.OctoSystemConfiguration>(
+                c => c.SystemTenantId = OperatorHubIdentityFilterTests.SystemTenant)
+            .AddSingleton(hub)
+            .AddOperatorHubIdentity(configuration)
+            .AddSingleton<IOperatorConnectionManager, OperatorConnectionManager>();
+        await using var provider = Microsoft.Extensions.DependencyInjection.ServiceCollectionContainerBuilderExtensions
+            .BuildServiceProvider(services);
+        var manager = Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions
+            .GetRequiredService<IOperatorConnectionManager>(provider);
+        manager.AddOperator(ConnEdge);
+        manager.SetOperatorIdentity(ConnEdge,
+            new OperatorIdentity(OperatorIdentityKind.Edge, OperatorHubIdentityFilterTests.EdgeClient, null));
+
+        await BroadcastAllAsync((OperatorConnectionManager)manager, CloudTenant, CloudSiteRtId);
+
+        foreach (var method in Broadcasts)
+        {
+            await Assert.That(await CountAsync(edge, method)).IsEqualTo(0);
+        }
+    }
+
+    /// <summary>Without <c>AddOperatorHubIdentity</c> the manager cannot be resolved: no silent LogOnly default.</summary>
+    [Test]
+    public async Task WithoutTheIdentityRegistration_TheManagerCannotBeResolved()
+    {
+        var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection()
+            .AddSingleton(Substitute.For<IHubContext<OperatorHub>>())
+            .AddSingleton<IOperatorConnectionManager, OperatorConnectionManager>();
+        await using var provider = Microsoft.Extensions.DependencyInjection.ServiceCollectionContainerBuilderExtensions
+            .BuildServiceProvider(services);
+
+        await Assert.That(() => Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions
+            .GetRequiredService<IOperatorConnectionManager>(provider)).Throws<InvalidOperationException>();
     }
 
     /// <summary>A connection whose identity was never recorded is no operator identity: nothing when enforcing.</summary>

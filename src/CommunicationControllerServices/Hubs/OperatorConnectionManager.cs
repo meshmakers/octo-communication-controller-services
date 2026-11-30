@@ -8,16 +8,16 @@ namespace Meshmakers.Octo.Backend.CommunicationControllerServices.Hubs;
 
 internal class OperatorConnectionManager(
     IHubContext<OperatorHub> hubContext,
-    TimeProvider? timeProvider = null,
-    OperatorHubIdentityGuard? identityGuard = null)
+    OperatorHubIdentityGuard identityGuard,
+    TimeProvider? timeProvider = null)
     : IOperatorConnectionManager
 {
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
-    // AB#10133: decides which connections receive the tenant-crossing broadcasts. Without a registered guard (unit
-    // tests) the default options apply: LogOnly, nobody listed, so every connection still receives them.
-    private readonly OperatorHubIdentityGuard _identityGuard =
-        identityGuard ?? new OperatorHubIdentityGuard(() => new Options.OperatorHubIdentityOptions(), null);
+    // AB#10133: decides which connections receive the tenant-crossing broadcasts. Required, never defaulted: a
+    // fallback would read no bound options and fall back to LogOnly, so a cluster in Enforce would again send every
+    // Cloud site to edge and unlisted connections. Without AddOperatorHubIdentity the manager cannot be resolved.
+    private readonly OperatorHubIdentityGuard _identityGuard = identityGuard;
 
     // AB#10133: the identity of each connection, set by OperatorHub.RegisterOperatorAsync.
     private readonly ConcurrentDictionary<string, OperatorIdentity> _identityByConnection = new();
@@ -163,11 +163,13 @@ internal class OperatorConnectionManager(
         return true;
     }
 
+    // Site deployed / undeployed are commands to the central operator: DeploymentSiteService sends them only for
+    // Cloud sites (deploy refuses an Edge site; undeploy cleans up the central CR). An edge identity never acts on
+    // them and may not own a Cloud site, so no edge receives them, not even for a site of its binding list.
     private IReadOnlyList<string> SiteBroadcastRecipients(string broadcast, string tenantId, string deploymentSiteRtId)
     {
         return _connectedOperators.Keys
-            .Where(c => ReceivesBroadcast(c, broadcast, tenantId, deploymentSiteRtId,
-                identity => _identityGuard.EdgeMayOwn(identity.ClientId, tenantId, deploymentSiteRtId)))
+            .Where(c => ReceivesBroadcast(c, broadcast, tenantId, deploymentSiteRtId, _ => false))
             .ToList();
     }
 

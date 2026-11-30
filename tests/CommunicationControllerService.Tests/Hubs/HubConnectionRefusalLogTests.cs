@@ -39,6 +39,7 @@ internal class HubConnectionRefusalLogTests
 {
     private const string TestScheme = "Test";
     private const string ClientHeader = "X-Test-Client";
+    private const string NoScopeHeader = "X-Test-No-Scope";
     private const string SignalRConnectionHandlerLogger = "Microsoft.AspNetCore.SignalR.HubConnectionHandler";
 
     /// <summary>A hub whose own <c>OnConnectedAsync</c> fails on request: <c>?fail=invalid</c> or <c>?fail=hub</c>.</summary>
@@ -71,7 +72,10 @@ internal class HubConnectionRefusalLogTests
 
             var principal = OperatorHubIdentityFilterTests.ServiceToken(OperatorHubIdentityFilterTests.SystemTenant,
                 clientId);
-            var identity = new ClaimsIdentity(principal.Claims, TestScheme);
+            var claims = Request.Headers.ContainsKey(NoScopeHeader)
+                ? principal.Claims.Where(c => c.Type != InfrastructureCommon.ClaimScope)
+                : principal.Claims;
+            var identity = new ClaimsIdentity(claims, TestScheme);
             return Task.FromResult(AuthenticateResult.Success(
                 new AuthenticationTicket(new ClaimsPrincipal(identity), TestScheme)));
         }
@@ -93,7 +97,8 @@ internal class HubConnectionRefusalLogTests
         }
     }
 
-    private static async Task<WebApplication> StartServerAsync()
+    private static async Task<WebApplication> StartServerAsync(
+        OperatorHubAuthorizationMode scopeMode = OperatorHubAuthorizationMode.Enforce)
     {
         var identityOptions = OperatorHubIdentityFilterTests.IdentityOptions(OperatorHubIdentityMode.Enforce);
         var builder = WebApplication.CreateBuilder();
@@ -106,7 +111,7 @@ internal class HubConnectionRefusalLogTests
             .AddScheme<AuthenticationSchemeOptions, TestAuthHandler>(TestScheme, _ => { });
         builder.Services.AddAuthorization(o => o.AddPolicy(Constants.SystemCommunicationApiPolicy, policy =>
             policy.RequireClaim(InfrastructureCommon.ClaimScope, CommonConstants.OctoApiFullAccess)));
-        builder.Services.Configure<OperatorHubAuthorizationOptions>(o => o.Mode = OperatorHubAuthorizationMode.Enforce);
+        builder.Services.Configure<OperatorHubAuthorizationOptions>(o => o.Mode = scopeMode);
         builder.Services.AddSingleton(new OperatorHubIdentityGuard(() => identityOptions,
             OperatorHubIdentityFilterTests.SystemTenant));
         builder.Services.AddMetrics();
@@ -125,7 +130,8 @@ internal class HubConnectionRefusalLogTests
     ///     Connects as <paramref name="clientId" /> and returns the error the server closed the connection with
     ///     (<c>null</c> when it stayed open until the client stopped it).
     /// </summary>
-    private static async Task<Exception?> ConnectAsync(WebApplication app, string clientId, string query = "")
+    private static async Task<Exception?> ConnectAsync(WebApplication app, string clientId, string query = "",
+        bool withoutScope = false)
     {
         var server = app.GetTestServer();
         var connection = new HubConnectionBuilder()
@@ -134,6 +140,10 @@ internal class HubConnectionRefusalLogTests
                 o.HttpMessageHandlerFactory = _ => server.CreateHandler();
                 o.Transports = HttpTransportType.LongPolling;
                 o.Headers[ClientHeader] = clientId;
+                if (withoutScope)
+                {
+                    o.Headers[NoScopeHeader] = "1";
+                }
             })
             .Build();
         var closed = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -164,7 +174,8 @@ internal class HubConnectionRefusalLogTests
     }
 
     private static async Task<(IReadOnlyList<LogLine> Lines, Exception? Error)> RunWithLogCaptureAsync(
-        Func<WebApplication, Task<Exception?>> act)
+        Func<WebApplication, Task<Exception?>> act,
+        OperatorHubAuthorizationMode scopeMode = OperatorHubAuthorizationMode.Enforce)
     {
         var target = new CollectingTarget { Name = "hub-refusal-probe" };
         var previous = NLog.LogManager.Configuration;
@@ -175,7 +186,7 @@ internal class HubConnectionRefusalLogTests
         NLog.LogManager.Configuration = probe;
         try
         {
-            await using var app = await StartServerAsync();
+            await using var app = await StartServerAsync(scopeMode);
             var error = await act(app);
             await app.StopAsync();
             return (target.Lines, error);
@@ -230,6 +241,43 @@ internal class HubConnectionRefusalLogTests
 
         await Assert.That(error).IsNotNull();
         await Assert.That(error!.Message).Contains("Operator connection refused");
+    }
+
+    /// <summary>
+    ///     Mixed mode (Kassandra finding): scope gate <c>LogOnly</c>, identity step <c>Enforce</c>. A caller without the
+    ///     scope is really refused: exactly one Warning (the refusal, not also the "would be refused" inventory line),
+    ///     no Error, and the counter says <c>refused</c>.
+    /// </summary>
+    [Test]
+    public async Task MixedMode_CallerWithoutScope_LogsExactlyOneWarning_AndCountsRefused()
+    {
+        var clientId = $"noscope-{Guid.NewGuid():N}";
+        var measurements = new List<(long Value, IReadOnlyDictionary<string, object?> Tags)>();
+
+        var (lines, error) = await RunWithLogCaptureAsync(async app =>
+        {
+            var meterFactory = app.Services.GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>();
+            using var collector = new MetricCollector<long>(meterFactory, HubAuthorizationMetrics.MeterName,
+                HubAuthorizationMetrics.InstrumentName);
+            var closeError = await ConnectAsync(app, clientId, withoutScope: true);
+            measurements.AddRange(collector.GetMeasurementSnapshot().Select(m => (m.Value, m.Tags)));
+            return closeError;
+        }, OperatorHubAuthorizationMode.LogOnly);
+
+        var relevant = lines.Where(l => l.Level >= NLog.LogLevel.Warn &&
+                                        (l.Message.Contains(clientId, StringComparison.Ordinal) ||
+                                         l.Logger.StartsWith(HubConnectionRefusal.SignalRLoggerPrefix,
+                                             StringComparison.Ordinal))).ToList();
+
+        using var _ = Assert.Multiple();
+        await Assert.That(relevant).Count().IsEqualTo(1);
+        await Assert.That(relevant[0].Level).IsEqualTo(NLog.LogLevel.Warn);
+        await Assert.That(relevant[0].Message).StartsWith("Refused a connection to /operatorHub");
+        await Assert.That(measurements).Count().IsEqualTo(1);
+        await Assert.That(measurements[0].Tags[HubAuthorizationMetrics.OutcomeTag]).IsEqualTo("refused");
+        await Assert.That(measurements[0].Tags[HubAuthorizationMetrics.ReasonTag])
+            .IsEqualTo(HubAuthorizationMetrics.ToTagValue(HubAuthorizationReason.MissingScope));
+        await Assert.That(error).IsNotNull();
     }
 
     /// <summary>

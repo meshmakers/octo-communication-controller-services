@@ -228,8 +228,12 @@ internal class OperatorHubSiteBindingTests : IDisposable
 
         await _hub.RegisterOperatorAsync(kind == OperatorIdentityKind.Central);
 
-        _connectionManager.Received(1).SetOperatorIdentity(ConnectionId,
-            Arg.Is<OperatorIdentity>(i => i.Kind == kind && i.ClientId == clientId));
+        Received.InOrder(() =>
+        {
+            _connectionManager.SetOperatorIdentity(ConnectionId,
+                Arg.Is<OperatorIdentity>(i => i.Kind == kind && i.ClientId == clientId));
+            _connectionManager.AddOperator(ConnectionId);
+        });
     }
 
     /// <summary>Abuse case 9: a legacy operator (no declared mode) no longer bypasses the check.</summary>
