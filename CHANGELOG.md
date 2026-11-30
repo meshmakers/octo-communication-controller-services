@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- AB#9387 New: `PipelineTrigger.DeployAll-1` / `UndeployAll-1` (System.Communication 4.21.0) and REST
+  `POST PipelineTrigger/deploy` / `undeploy` (optional body `PipelineTriggerSelectionDto`) take an optional selection:
+  `triggerRtIds`, `pipelineRtId` or `dataFlowRtId` (at most one). A limited call sets only the selected triggers `Pending`,
+  cancels only their recurring jobs by schedule id (never the tenant's schedule group) and schedules only the enabled
+  selected triggers again; every other trigger of the tenant keeps its deployment state, rtVersion and Hangfire job. An
+  invalid selection (several kinds, empty or malformed ids, an id that is no trigger / pipeline / data flow of the tenant) or
+  a pipeline / data flow without triggers is refused before anything changes: the declared `*_FAILED` error with
+  `reason=selection-invalid|selection-empty`, REST 400. Without a selection both behave exactly as before; same role
+  (`CommunicationManagement`). Docs: `docs/ck-method-service-handlers.md` "Trigger selection".
 - AB#10054 New: the WARN line of the REST facades' guarded direct path names the caller's token kind,
   `TokenKind=user|service` (`service` = client-credentials token without `sub` claim), so the role-less usage by service
   clients can be measured before their fallback is closed. Only the kind is logged, never the subject or client id. The Method

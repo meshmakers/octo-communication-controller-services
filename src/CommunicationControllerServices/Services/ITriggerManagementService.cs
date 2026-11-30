@@ -54,4 +54,24 @@ public interface ITriggerManagementService
     /// <param name="tenantId">The tenant id</param>
     /// <returns></returns>
     Task UpdateScheduleAsync(string tenantId);
+
+    /// <summary>
+    /// AB#9387: remove the schedules of the selected triggers only and set them Pending. Every other trigger of the tenant
+    /// keeps its schedule and deployment state. <see cref="PipelineTriggerSelection.All" /> is
+    /// <see cref="RemoveScheduleAsync(string)" />.
+    /// </summary>
+    /// <param name="tenantId">The tenant id</param>
+    /// <param name="selection">The triggers to act on</param>
+    /// <exception cref="PipelineTriggerSelectionException">The selection was refused; nothing changed.</exception>
+    Task RemoveScheduleAsync(string tenantId, PipelineTriggerSelection selection);
+
+    /// <summary>
+    /// AB#9387: remove and schedule again the selected triggers only (an enabled trigger is scheduled, a disabled one stays
+    /// Pending). Every other trigger of the tenant keeps its schedule and deployment state.
+    /// <see cref="PipelineTriggerSelection.All" /> is <see cref="UpdateScheduleAsync(string)" />.
+    /// </summary>
+    /// <param name="tenantId">The tenant id</param>
+    /// <param name="selection">The triggers to act on</param>
+    /// <exception cref="PipelineTriggerSelectionException">The selection was refused; nothing changed.</exception>
+    Task UpdateScheduleAsync(string tenantId, PipelineTriggerSelection selection);
 }

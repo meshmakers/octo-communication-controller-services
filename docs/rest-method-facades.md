@@ -96,6 +96,11 @@ paths. This also closes the same gap for GraphQL callers of the methods: an elev
 | `POST PipelineTrigger/deploy` | `PipelineTrigger.DeployAll-1` (static) | a failure answers 400 with the caller-safe text of the method (the controller's own exception text, otherwise a fixed text; on the method path it names the invocation id) instead of any exception text, on both paths; timeout 120 s |
 | `POST PipelineTrigger/undeploy` | `PipelineTrigger.UndeployAll-1` (static) | as `deploy` |
 
+Both trigger endpoints take an optional JSON body `PipelineTriggerSelectionDto` (`triggerRtIds` | `pipelineRtId` |
+`dataFlowRtId`, AB#9387) that the facade passes as the method parameters of the same names; without a body they act on
+every trigger of the tenant as before. A refused selection answers 400 with the method's text on both paths
+(`docs/ck-method-service-handlers.md`, "Trigger selection").
+
 On both paths a token whose `tenant_id` does not name the route tenant (or has none) is answered `403` with
 `METHOD_FORBIDDEN` / `tenant-not-allowed` and nothing is called. Platform errors map to the documented status codes of
 `CkMethodFacadeResults` (403, 404, 400, 504 for the method timeout, 503 when no handler serves it, 500 otherwise) with an
@@ -123,7 +128,8 @@ On both paths a token whose `tenant_id` does not name the route tenant (or has n
   use; for an adapter pool it refreshes the `LentAdapterPool` mirrors in the borrowing tenants, for an application it
   projects the application's secret defaults into the tenants it serves; `AdapterPool.Scale` writes the requested count
   through the workload lifecycle; `PipelineTrigger.DeployAll` / `UndeployAll` write the deployment state of every trigger
-  of the tenant and the bot service's recurring jobs of the tenant's schedule group. All of it is what the REST endpoints
+  of the tenant and the bot service's recurring jobs of the tenant's schedule group - with a selection (AB#9387) only those
+  of the selected triggers, by schedule id. All of it is what the REST endpoints
   did, with the same services; the two cross-tenant writes (pool mirrors, secret default projection) are the service's own
   provisioning paths, not widened by the method.
 

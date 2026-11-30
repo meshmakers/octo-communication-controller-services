@@ -169,7 +169,7 @@ internal static class CommunicationMethodSupport
     /// </summary>
     public static string? CallerSafeMessage(Exception exception, params string?[] sensitiveValues) =>
         exception is AdapterServiceException or Hubs.AdapterHubCallbackException or CommunicationRepositoryException
-            or WorkloadLifecycleServiceException or TriggerManagementServiceException
+            or WorkloadLifecycleServiceException or TriggerManagementServiceException or PipelineTriggerSelectionException
             ? Redact(exception.Message, sensitiveValues)
             : null;
 

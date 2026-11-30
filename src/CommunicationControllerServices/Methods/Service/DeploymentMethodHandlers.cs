@@ -1,3 +1,4 @@
+using static Meshmakers.Octo.Backend.CommunicationControllerServices.Methods.Service.PipelineTriggerSelectionSupport;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
 using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.System.Communication.v4;
 using Meshmakers.Octo.Services.Infrastructure.Services;
@@ -251,9 +252,61 @@ internal sealed class AdapterPoolScaleHandler(
 }
 
 /// <summary>
+///     AB#9387: the trigger selection of <c>PipelineTrigger.DeployAll-1</c> / <c>UndeployAll-1</c> and its refusal. Shared by
+///     both handlers and the REST facade's direct path, so a selection means the same on every path.
+/// </summary>
+internal static class PipelineTriggerSelectionSupport
+{
+    /// <summary>The selection of a DeployAll call; none of the parameters given is every trigger of the tenant.</summary>
+    public static PipelineTriggerSelection SelectionOf(PipelineTriggerDeployAllParameters? parameters) =>
+        parameters is null
+            ? PipelineTriggerSelection.All
+            : new PipelineTriggerSelection(parameters.TriggerRtIds?.ToList(), parameters.PipelineRtId,
+                parameters.DataFlowRtId);
+
+    /// <summary>The selection of an UndeployAll call; none of the parameters given is every trigger of the tenant.</summary>
+    public static PipelineTriggerSelection SelectionOf(PipelineTriggerUndeployAllParameters? parameters) =>
+        parameters is null
+            ? PipelineTriggerSelection.All
+            : new PipelineTriggerSelection(parameters.TriggerRtIds?.ToList(), parameters.PipelineRtId,
+                parameters.DataFlowRtId);
+
+    /// <summary>
+    ///     Deploys the selection; no selection calls the tenant-wide <see cref="ITriggerManagementService.UpdateScheduleAsync(string)" />
+    ///     exactly as before AB#9387.
+    /// </summary>
+    public static Task DeployAsync(ITriggerManagementService service, string tenantId, PipelineTriggerSelection selection) =>
+        selection.IsAll ? service.UpdateScheduleAsync(tenantId) : service.UpdateScheduleAsync(tenantId, selection);
+
+    /// <summary>
+    ///     Undeploys the selection; no selection calls the tenant-wide <see cref="ITriggerManagementService.RemoveScheduleAsync(string)" />
+    ///     exactly as before AB#9387.
+    /// </summary>
+    public static Task UndeployAsync(ITriggerManagementService service, string tenantId, PipelineTriggerSelection selection) =>
+        selection.IsAll ? service.RemoveScheduleAsync(tenantId) : service.RemoveScheduleAsync(tenantId, selection);
+
+    /// <summary>Parameter <c>reason</c> of a refused selection.</summary>
+    public const string SelectionInvalid = "selection-invalid";
+
+    /// <summary>Parameter <c>reason</c> of a pipeline or data flow without triggers.</summary>
+    public const string SelectionEmpty = "selection-empty";
+
+    /// <summary>
+    ///     The declared error of the method (<paramref name="code" />: <c>PIPELINE_TRIGGERS_DEPLOY_FAILED</c> or
+    ///     <c>_UNDEPLOY_FAILED</c>) for a refused selection: parameter <c>message</c> with the text (it names only the cause and
+    ///     the given ids) and parameter <c>reason</c> (<see cref="SelectionInvalid" /> / <see cref="SelectionEmpty" />). No code
+    ///     of its own: a new error code is a Major of System.Communication (row M8).
+    /// </summary>
+    public static CkMethodOutcome SelectionFailure(string code, PipelineTriggerSelectionException e) =>
+        CkMethodOutcome.Fail(code,
+            (CommunicationMethodErrors.MessageParameter, e.Message),
+            (CommunicationRestFacade.ReasonParameter, e.IsEmpty ? SelectionEmpty : SelectionInvalid));
+}
+
+/// <summary>
 ///     Handler of the static <c>System.Communication/PipelineTrigger.DeployAll-1</c> (AB#9050). REST parity:
 ///     <c>POST PipelineTrigger/deploy</c> (<c>PipelineTriggerController.DeployTrigger</c>):
-///     <see cref="ITriggerManagementService.UpdateScheduleAsync" /> for the call's tenant.
+///     <see cref="ITriggerManagementService.UpdateScheduleAsync(string, PipelineTriggerSelection)" /> for the call's tenant.
 /// </summary>
 /// <remarks>
 ///     REST answers every failure 400 with the exception text; the method answers <c>PIPELINE_TRIGGERS_DEPLOY_FAILED</c> with
@@ -271,8 +324,13 @@ internal sealed class PipelineTriggerDeployAllHandler(
         using var methodCaller = CommunicationMethodCaller.Begin(context);
         try
         {
-            await triggerManagementService.UpdateScheduleAsync(context.TenantId).ConfigureAwait(false);
+            await DeployAsync(triggerManagementService, context.TenantId, SelectionOf(context.Parameters))
+                .ConfigureAwait(false);
             return CkMethodOutcome.Ok();
+        }
+        catch (PipelineTriggerSelectionException e)
+        {
+            return SelectionFailure(CommunicationMethodErrors.PipelineTriggersDeployFailed, e);
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
@@ -288,7 +346,7 @@ internal sealed class PipelineTriggerDeployAllHandler(
 /// <summary>
 ///     Handler of the static <c>System.Communication/PipelineTrigger.UndeployAll-1</c> (AB#9050). REST parity:
 ///     <c>POST PipelineTrigger/undeploy</c> (<c>PipelineTriggerController.UndeployTrigger</c>):
-///     <see cref="ITriggerManagementService.RemoveScheduleAsync" /> for the call's tenant. Failures as
+///     <see cref="ITriggerManagementService.RemoveScheduleAsync(string, PipelineTriggerSelection)" /> for the call's tenant. Failures as
 ///     <see cref="PipelineTriggerDeployAllHandler" />.
 /// </summary>
 internal sealed class PipelineTriggerUndeployAllHandler(
@@ -302,8 +360,13 @@ internal sealed class PipelineTriggerUndeployAllHandler(
         using var methodCaller = CommunicationMethodCaller.Begin(context);
         try
         {
-            await triggerManagementService.RemoveScheduleAsync(context.TenantId).ConfigureAwait(false);
+            await UndeployAsync(triggerManagementService, context.TenantId, SelectionOf(context.Parameters))
+                .ConfigureAwait(false);
             return CkMethodOutcome.Ok();
+        }
+        catch (PipelineTriggerSelectionException e)
+        {
+            return SelectionFailure(CommunicationMethodErrors.PipelineTriggersUndeployFailed, e);
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {

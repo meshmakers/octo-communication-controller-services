@@ -31,15 +31,16 @@ internal class SystemCommunicationCkLanguage2Tests
     }
 
     [Test]
-    public async Task EmbeddedModel_IsSystemCommunication_4_20_0_OnCkLanguage2_WithTheCkV2MinEngineVersion()
+    public async Task EmbeddedModel_IsSystemCommunication_4_21_0_OnCkLanguage2_WithTheCkV2MinEngineVersion()
     {
         var root = await LoadEmbeddedSystemCommunicationAsync();
 
         // AB#8595: 4.17.0 adds the Adapter / DeployableWorkload / AdapterPool methods, AB#8596: 4.18.0 the Pipeline /
         // DataFlow / chart-version methods, AB#9050: 4.19.0 the deployment site / workload deploy / pool scale / trigger
-        // methods (Minor each), AB#9308: 4.20.0 the optional Secret AiConfiguration.ProviderEndpoint. Sensitive parameters, no sensitive result, no execution.mode and no dataAccess, so the
+        // methods (Minor each), AB#9308: 4.20.0 the optional Secret AiConfiguration.ProviderEndpoint, AB#9387: 4.21.0 the optional trigger selection
+        // parameters of PipelineTrigger.DeployAll / UndeployAll. Sensitive parameters, no sensitive result, no execution.mode and no dataAccess, so the
         // minimum engine version stays.
-        await Assert.That(root.ModelId.ToString()).IsEqualTo("System.Communication-4.20.0");
+        await Assert.That(root.ModelId.ToString()).IsEqualTo("System.Communication-4.21.0");
         await Assert.That(root.CkLanguage).IsEqualTo(2);
         // The compiler stamps minEngineVersion for a ckLanguage 2 model; the sources never set it. It is the maximum of
         // the model's own features and of its dependencies (CatalogModelResolver). System.Communication itself needs
