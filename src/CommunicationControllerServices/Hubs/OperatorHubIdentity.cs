@@ -209,7 +209,27 @@ public sealed class OperatorHubIdentityGuard
         }
     }
 
-    private bool EdgeMayOwn(string? clientId, string tenantId, string deploymentSiteRtId)
+    /// <summary>
+    ///     AB#10133: whether the edge operator <paramref name="clientId" /> has a site of <paramref name="tenantId" /> in
+    ///     its binding list (it receives that tenant's pre-update broadcast).
+    /// </summary>
+    public bool EdgeIsBoundToTenant(string? clientId, string tenantId)
+    {
+        if (string.IsNullOrEmpty(clientId))
+        {
+            return false;
+        }
+
+        return _options().EdgeOperators
+            .Where(e => string.Equals(e.ClientId?.Trim(), clientId, StringComparison.Ordinal))
+            .SelectMany(e => e.Sites)
+            .Any(s => string.Equals(s.TenantId?.Trim(), tenantId?.Trim(), StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    ///     Whether the edge operator <paramref name="clientId" /> has the site in its binding list.
+    /// </summary>
+    public bool EdgeMayOwn(string? clientId, string tenantId, string deploymentSiteRtId)
     {
         if (string.IsNullOrEmpty(clientId))
         {

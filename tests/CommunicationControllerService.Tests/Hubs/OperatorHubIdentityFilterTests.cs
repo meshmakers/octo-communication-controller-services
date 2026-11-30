@@ -113,6 +113,7 @@ internal class OperatorHubIdentityFilterTests
         await Assert.That(connected).IsFalse();
         await Assert.That(error).IsNotNull();
         await Assert.That(identity!.Refusal).IsEqualTo("not_system_tenant");
+        await Assert.That(HubConnectionRefusal.IsRefusal(error)).IsTrue();
     }
 
     /// <summary>Abuse case 1 in LogOnly: connected (no outcome changes), but marked as no operator identity.</summary>

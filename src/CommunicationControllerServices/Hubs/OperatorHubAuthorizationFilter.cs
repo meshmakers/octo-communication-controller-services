@@ -81,22 +81,37 @@ internal class OperatorHubAuthorizationFilter : IHubFilter
         }
 
         var reason = authenticated ? HubAuthorizationReason.MissingScope : HubAuthorizationReason.Unauthenticated;
-        metrics?.Record(HubAuthorizationHub.Operator, enforcing, HubAuthorizationMetrics.RefusalOutcome(enforcing),
-            reason);
-
         var reasonCode = HubAuthorizationMetrics.ToTagValue(reason);
         var caller = $"{HubConnectionPrincipal.Describe(user, context.Context.ConnectionId)}, " +
                      HubConnectionPrincipal.DescribeOrigin(context, user);
 
         if (enforcing)
         {
+            metrics?.Record(HubAuthorizationHub.Operator, true, HubAuthorizationOutcome.Refused, reason);
             Logger.Warn(
                 "Refused an operator connection to /operatorHub that does not satisfy '{PolicyName}': {Caller} " +
                 "(reason code {HubAuthorizationReason})",
                 Constants.SystemCommunicationApiPolicy, caller, reasonCode);
-            throw new HubException(
+            throw HubConnectionRefusal.Create(
                 $"Operator connection refused: the caller does not satisfy '{Constants.SystemCommunicationApiPolicy}'.");
         }
+
+        // AB#10133: a caller without the scope is never an operator identity. An enforcing identity check refuses it
+        // even while the scope gate itself only logs, so the two switches cannot combine into an open hub. The
+        // connection really is refused: one refusal line, and the counter says refused, not would_refuse.
+        if (identityGuard.IsEnforcing)
+        {
+            metrics?.Record(HubAuthorizationHub.Operator, true, HubAuthorizationOutcome.Refused, reason);
+            Logger.Warn(
+                "Refused a connection to /operatorHub that is not an operator identity ({OperatorIdentity}): {Caller} " +
+                "(reason code {HubAuthorizationReason})",
+                identity.Describe(), caller, reasonCode);
+            throw HubConnectionRefusal.Create(
+                "Operator connection refused: the caller is not an operator identity of this cluster " +
+                "(a listed client in the system tenant).");
+        }
+
+        metrics?.Record(HubAuthorizationHub.Operator, false, HubAuthorizationOutcome.WouldRefuse, reason);
 
         // LogOnly — this line IS the consumer inventory. Read it before arming Enforce anywhere.
         // The reason code is the octo.hub.authorization.reason value of the decision counter.
@@ -104,18 +119,6 @@ internal class OperatorHubAuthorizationFilter : IHubFilter
             "Operator connection to /operatorHub does not satisfy '{PolicyName}' and would be refused when " +
             "OperatorHubAuthorization:Mode is Enforce: {Caller} (reason code {HubAuthorizationReason})",
             Constants.SystemCommunicationApiPolicy, caller, reasonCode);
-
-        // AB#10133: a caller without the scope is never an operator identity. An enforcing identity check refuses it
-        // even while the scope gate itself only logs, so the two switches cannot combine into an open hub.
-        if (identityGuard.IsEnforcing)
-        {
-            Logger.Warn(
-                "Refused a connection to /operatorHub that is not an operator identity ({OperatorIdentity}): {Caller}",
-                identity.Describe(), caller);
-            throw new HubException(
-                "Operator connection refused: the caller is not an operator identity of this cluster " +
-                "(a listed client in the system tenant).");
-        }
 
         await next(context);
     }
@@ -153,7 +156,7 @@ internal class OperatorHubAuthorizationFilter : IHubFilter
             Logger.Warn(
                 "Refused a connection to /operatorHub that is not an operator identity ({OperatorIdentity}): {Caller}",
                 identity.Describe(), caller);
-            throw new HubException(
+            throw HubConnectionRefusal.Create(
                 "Operator connection refused: the caller is not an operator identity of this cluster " +
                 "(a listed client in the system tenant).");
         }

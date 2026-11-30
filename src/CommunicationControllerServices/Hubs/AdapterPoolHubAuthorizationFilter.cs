@@ -129,7 +129,7 @@ internal class AdapterPoolHubAuthorizationFilter : IHubFilter
                 "Refused a pool-member connection to /adapterPoolHub: {Reason}: {Caller} " +
                 "(reason code {HubAuthorizationReason})",
                 refusal, caller, reasonCode);
-            throw new HubException($"Adapter pool connection refused: {refusal}.");
+            throw HubConnectionRefusal.Create($"Adapter pool connection refused: {refusal}.");
         }
 
         // LogOnly — this line IS the consumer inventory. Read it before arming Enforce anywhere.

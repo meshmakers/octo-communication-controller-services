@@ -101,7 +101,7 @@ internal class HubCallbackContractTests
     public async Task OperatorConnectionManager_EverySendBindsToTheOperatorHandlers()
     {
         var recorder = new RecordingClientProxy();
-        var sut = new OperatorConnectionManager(HubContextSendingTo<OperatorHub>(recorder));
+        var sut = new OperatorConnectionManager(HubContextSendingTo<OperatorHub>(recorder), TestOperatorGuards.LogOnly());
         sut.AddOperator(ConnectionId);
         sut.RegisterDeploymentSiteForConnection(ConnectionId, TenantId, DeploymentSiteRtId);
 
@@ -130,7 +130,7 @@ internal class HubCallbackContractTests
     public async Task OperatorConnectionManager_ReplayedNotificationsBindToTheOperatorHandlers()
     {
         var recorder = new RecordingClientProxy();
-        var sut = new OperatorConnectionManager(HubContextSendingTo<OperatorHub>(recorder));
+        var sut = new OperatorConnectionManager(HubContextSendingTo<OperatorHub>(recorder), TestOperatorGuards.LogOnly());
         sut.AddOperator(ConnectionId);
 
         // No operator owns the site yet ⇒ queued (AB#4371). Undeploy and deploy share one key

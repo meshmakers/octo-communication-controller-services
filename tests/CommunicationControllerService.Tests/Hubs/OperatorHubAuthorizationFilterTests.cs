@@ -97,6 +97,7 @@ internal class OperatorHubAuthorizationFilterTests
                 .Throws<HubException>();
 
             await Assert.That(exception!.Message).Contains("AgentTokenNotAccepted");
+            await Assert.That(HubConnectionRefusal.IsRefusal(exception)).IsTrue();
             await Assert.That(connected).IsFalse();
         }
     }
@@ -154,7 +155,7 @@ internal class OperatorHubAuthorizationFilterTests
 
         var connected = false;
 
-        await Assert.That(async () => await new OperatorHubAuthorizationFilter()
+        var exception = await Assert.That(async () => await new OperatorHubAuthorizationFilter()
                 .OnConnectedAsync(context, _ =>
                 {
                     connected = true;
@@ -163,6 +164,7 @@ internal class OperatorHubAuthorizationFilterTests
             .Throws<HubException>();
 
         await Assert.That(connected).IsFalse();
+        await Assert.That(HubConnectionRefusal.IsRefusal(exception)).IsTrue();
     }
 
     /// <summary>

@@ -135,6 +135,7 @@ internal class AdapterPoolHubAuthorizationFilterTests
             var exception = await Assert.That(async () => await ConnectAsync(context)).Throws<HubException>();
 
             await Assert.That(exception!.Message).Contains("AgentTokenNotAccepted");
+            await Assert.That(HubConnectionRefusal.IsRefusal(exception)).IsTrue();
         }
     }
 
@@ -193,7 +194,9 @@ internal class AdapterPoolHubAuthorizationFilterTests
         await using var serviceProvider = BuildServiceProvider(AdapterPoolHubAuthorizationMode.Enforce);
         var (context, _) = CreateContext(serviceProvider, Anonymous());
 
-        await Assert.That(async () => await ConnectAsync(context)).Throws<HubException>();
+        var exception = await Assert.That(async () => await ConnectAsync(context)).Throws<HubException>();
+        // AB#10133: marked, so SignalR's duplicate error line is dropped (HubConnectionRefusalLogTests).
+        await Assert.That(HubConnectionRefusal.IsRefusal(exception)).IsTrue();
     }
 
     [Test]

@@ -48,6 +48,9 @@ var controllerStartTime = new ControllerStartTime(DateTime.UtcNow);
 
 // NLog: set up the logger first to catch all errors
 var nLogFactory = LogManager.Setup().RegisterNLogWeb().LoadConfigurationFromFile("nlog.config").LogFactory;
+// AB#10133: a gate's connection refusal is logged once, at Warning, by the gate - not a second time at Error by
+// SignalR's HubConnectionHandler (see HubConnectionRefusal).
+HubConnectionRefusal.InstallLogFilter(nLogFactory);
 var logger = nLogFactory.GetCurrentClassLogger();
 
 try
