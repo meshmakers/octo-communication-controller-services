@@ -56,8 +56,9 @@ public class PipelineController : ControllerBase
     /// </summary>
     /// <param name="pipelineRtEntityId">The id of the pipeline.</param>
     /// <returns></returns>
+    /// <remarks>A read: on the read-only policy, so the writer role of the write policy does not apply to it.</remarks>
     [HttpGet("status")]
-    [Authorize(Constants.TenantCommunicationApiReadWritePolicy)]
+    [Authorize(Constants.TenantCommunicationApiReadOnlyPolicy)]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(typeof(ErrorResponse),StatusCodes.Status422UnprocessableEntity)]
     [ProducesResponseType(typeof(ErrorResponse),StatusCodes.Status404NotFound)]

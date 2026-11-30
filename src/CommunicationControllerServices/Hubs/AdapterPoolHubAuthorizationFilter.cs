@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Options;
+using Meshmakers.Octo.Services.Infrastructure.Authorization;
 using Meshmakers.Octo.Services.Infrastructure.Configuration;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
@@ -161,12 +162,18 @@ internal class AdapterPoolHubAuthorizationFilter : IHubFilter
         }
 
         var authorizationService = context.ServiceProvider.GetRequiredService<IAuthorizationService>();
-        var authorized = await authorizationService.AuthorizeAsync(user, null,
+        // The HTTP context as resource: the write policy's LogOnly inventory line then names the hub path.
+        var authorized = await authorizationService.AuthorizeAsync(user, context.Context.GetHttpContext(),
             Constants.TenantCommunicationApiReadWritePolicy);
         if (!authorized.Succeeded)
         {
-            return new Verdict(HubAuthorizationReason.MissingScope,
-                $"does not satisfy '{Constants.TenantCommunicationApiReadWritePolicy}'");
+            // The policy fails for a missing scope always, for a missing writer role only when
+            // CommunicationWriteAuthorization:Mode is Enforce; the two are different work for whoever reads it.
+            return TenantRoleAuthorizationHandler.HasFullAccessScope(user)
+                ? new Verdict(HubAuthorizationReason.MissingRole,
+                    $"does not satisfy '{Constants.TenantCommunicationApiReadWritePolicy}' (no writer role)")
+                : new Verdict(HubAuthorizationReason.MissingScope,
+                    $"does not satisfy '{Constants.TenantCommunicationApiReadWritePolicy}'");
         }
 
         // Fail closed. A token that cannot be attributed to a tenant cannot be attributed to a pool

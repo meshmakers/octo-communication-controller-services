@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- AB#10096 Fix: the tenant write surface requires a role. `TenantCommunicationApiReadWritePolicy` (every tenant write
+  endpoint, and the `adapterHub` / `adapterPoolHub` gates that evaluate it) now requires scope `octo_api` **and** the
+  tenant role `CommunicationManagement` or `TenantManagement`. **Breaking once enforced:** a client or user with the
+  scope but neither role is refused with `403` code `CommunicationManagementRequired` (hubs: reason `missing_role`).
+  Staged by `CommunicationWriteAuthorization:Mode` (`OCTO_COMMUNICATIONWRITEAUTHORIZATION__MODE`): `LogOnly` is the
+  default and only logs the would-be refusals with caller and roles; `Enforce` is switched per cluster by
+  configuration. Known callers to grant or decide before `Enforce`: Studio notification subscriptions (any user) and the
+  service-account rotateSecret flow (AdminPanelManagement), meshmakers-app DataFlow/trigger deploys, legacy pipeline
+  accounts without declared roles, pool members. `GET pipeline/status` is a read and moves to the read-only policy.
+  The read endpoints are unchanged; `/operatorHub` stays scope-only until AB#10133 (`docs/hub-authorization-gates.md`).
 - AB#8452 New: a tenant created with a blueprint that needs System.Ai (e.g. `System.Ai.Starter`) gets its default
   Cloud deployment site and its Mesh Adapter deployed by the platform, so pipeline validation and deploys work without
   a manual `DeployDeploymentSite` / `DeployWorkload`. `BlueprintAppliedConsumer` calls the new

@@ -8,6 +8,7 @@ using Meshmakers.Octo.Backend.CommunicationControllerServices;
 using Meshmakers.Octo.Communication.Contracts;
 using Meshmakers.Octo.Services.Infrastructure.Authorization;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -57,7 +58,19 @@ internal class CommunicationToggleHttpTests
         var code = Regex.Replace(source, @"//.*?$", string.Empty, RegexOptions.Multiline);
 
         await Assert.That(code).Contains("AddOctoTenantRoleAuthorization()");
-        await Assert.That(code).Contains("options.AddCapabilityTogglePolicy()");
+        await Assert.That(code).Contains("options.AddCommunicationAuthorizationPolicies()");
+    }
+
+    [Test]
+    public async Task HostPolicies_IncludeTheTogglePolicy()
+    {
+        var options = new AuthorizationOptions();
+        options.AddCommunicationAuthorizationPolicies();
+
+        var policy = options.GetPolicy(Constants.TenantCommunicationCapabilityTogglePolicy);
+        await Assert.That(policy).IsNotNull();
+        await Assert.That(policy!.Requirements.OfType<TenantRoleRequirement>().Single().RoleName)
+            .IsEqualTo(CommonConstants.TenantManagementRole);
     }
 
     private static string ProgramPath([CallerFilePath] string sourceFile = "")

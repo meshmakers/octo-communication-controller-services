@@ -18,6 +18,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using NSubstitute;
 
+using Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Helper;
+
 namespace Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Hubs;
 
 /// <summary>
@@ -101,6 +103,7 @@ internal class HubAuthorizationMetricsTests
     {
         return new ServiceCollection()
             .AddLogging()
+            .AddCommunicationWriteAuthorizationForTests()
             .AddMetrics()
             .AddSingleton<HubAuthorizationMetrics>()
             .AddAuthorization(options =>
@@ -108,8 +111,7 @@ internal class HubAuthorizationMetricsTests
                 // Mirrors the registration in Program.cs one for one.
                 options.AddPolicy(Constants.SystemCommunicationApiPolicy, policy =>
                     policy.RequireClaim(InfrastructureCommon.ClaimScope, CommonConstants.OctoApiFullAccess));
-                options.AddPolicy(Constants.TenantCommunicationApiReadWritePolicy, policy =>
-                    policy.RequireClaim(InfrastructureCommon.ClaimScope, CommonConstants.OctoApiFullAccess));
+                options.AddCommunicationWritePolicy();
             })
             .Configure<AdapterHubAuthorizationOptions>(o => o.Mode = adapterMode)
             .Configure<OperatorHubAuthorizationOptions>(o => o.Mode = operatorMode)
@@ -494,12 +496,12 @@ internal class HubAuthorizationMetricsTests
     {
         await using var provider = new ServiceCollection()
             .AddLogging()
+            .AddCommunicationWriteAuthorizationForTests()
             .AddAuthorization(options =>
             {
                 options.AddPolicy(Constants.SystemCommunicationApiPolicy, policy =>
                     policy.RequireClaim(InfrastructureCommon.ClaimScope, CommonConstants.OctoApiFullAccess));
-                options.AddPolicy(Constants.TenantCommunicationApiReadWritePolicy, policy =>
-                    policy.RequireClaim(InfrastructureCommon.ClaimScope, CommonConstants.OctoApiFullAccess));
+                options.AddCommunicationWritePolicy();
             })
             .Configure<AdapterHubAuthorizationOptions>(o => o.Mode = AdapterHubAuthorizationMode.LogOnly)
             .Configure<OperatorHubAuthorizationOptions>(o => o.Mode = OperatorHubAuthorizationMode.LogOnly)
@@ -565,8 +567,8 @@ internal class HubAuthorizationMetricsTests
         await Assert.That(keys).Contains("adapterPoolHub|log_only|would_refuse|tenant_mismatch");
         await Assert.That(keys).Contains("adapterPoolHub|enforce|refused|no_tenant_claim");
         await Assert.That(keys).Contains("adapterPoolHub|enforce|allowed|authorized");
-        // Operator hub has no tenant reasons; 7 adapter + 3 operator + 5 pool reasons, both modes.
-        await Assert.That(keys.Count).IsEqualTo(30);
+        // Operator hub has no tenant reasons; 8 adapter + 3 operator + 6 pool reasons, both modes.
+        await Assert.That(keys.Count).IsEqualTo(34);
     }
 
     [Test]

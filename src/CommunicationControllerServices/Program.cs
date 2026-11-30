@@ -400,32 +400,13 @@ try
     builder.Services.AddAuthentication().AddJwtBearer();
 
 
-    builder.Services.AddAuthorization(options =>
-    {
-        options.AddCapabilityTogglePolicy();
-
-        options.AddPolicy(Constants.SystemCommunicationApiPolicy, authorizationPolicyBuilder =>
-        {
-            authorizationPolicyBuilder.RequireClaim(InfrastructureCommon.ClaimScope,
-                CommonConstants.OctoApiFullAccess);
-        });
-
-        options.AddPolicy(Constants.TenantCommunicationApiReadWritePolicy, authorizationPolicyBuilder =>
-        {
-            authorizationPolicyBuilder.RequireClaim(InfrastructureCommon.ClaimScope,
-                CommonConstants.OctoApiFullAccess);
-        });
-
-        options.AddPolicy(Constants.TenantCommunicationApiReadOnlyPolicy,
-            authorizationPolicyBuilder =>
-            {
-                authorizationPolicyBuilder.RequireClaim(InfrastructureCommon.ClaimScope,
-                    CommonConstants.OctoApiFullAccess,
-                    CommonConstants.OctoApiReadOnly);
-            });
-    });
+    // The four policies of the service (CommunicationWriteAuthorization.AddCommunicationAuthorizationPolicies): the
+    // tenant write policy requires scope octo_api plus CommunicationManagement or TenantManagement, the role half staged
+    // by CommunicationWriteAuthorization:Mode (LogOnly by default, Enforce per cluster by configuration).
+    builder.Services.AddAuthorization(options => options.AddCommunicationAuthorizationPolicies());
     // AB#7319: handler and 403 reason writer of the central tenant role policy.
     builder.Services.AddOctoTenantRoleAuthorization();
+    builder.Services.AddCommunicationWriteAuthorization(builder.Configuration);
 
     builder.Services.AddOctoApiVersioningAndDocumentation(options =>
     {
