@@ -1,0 +1,14 @@
+$schema: https://schemas.meshmakers.cloud/construction-kit-elements.schema.json
+enums:
+# AB#10171: the adapter receives the key as a number, and a mandatory enum that was never written reads as key 0. Key 0 is
+# therefore the strictest mode: a forgotten TlsMode must fail the connection, not send the password unencrypted.
+- enumId: PostgreSqlTlsMode
+  description: 'How a connection to a PostgreSQL server is protected. VerifyFull encrypts and verifies the server certificate and host name. Require encrypts but does not verify the certificate. Disable sends everything, including the sign-in, without encryption.'
+  useFlags: false
+  values:
+  - key: 0
+    name: VerifyFull
+  - key: 1
+    name: Require
+  - key: 2
+    name: Disable

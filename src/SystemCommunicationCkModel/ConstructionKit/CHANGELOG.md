@@ -1,5 +1,22 @@
 # Changelog
 
+## 4.21.0 - 2026-11-30
+
+_Required bump level: minor._
+
+### Added
+
+- Type 'PostgreSqlConfiguration-1' added _(minor — purely additive element)_
+- Enum 'PostgreSqlTlsMode-1' added _(minor — purely additive element)_
+- Attribute 'Database-1' added _(minor — purely additive element)_
+- Attribute 'PostgreSqlTlsMode-1' added _(minor — purely additive element)_
+
+Connection to an external PostgreSQL database (AB#10171, Feature AB#8674): `Host`, `Port`, `Database`, `Username`, `Password`
+(Secret, optional - a Secret is never seeded) and `TlsMode`. A pipeline attaches it via `System.Communication/Uses`; the controller
+ships it to the adapter with the password revealed, so the password does not sit in the pipeline YAML. `TlsMode` is mandatory:
+`VerifyFull` (0), `Require` (1, encrypted, certificate not verified) or `Disable` (2). The adapter receives the number; key 0 is the
+strictest mode, so a value that was never written fails closed. Additive only. No access changes, no acknowledgement, no migration.
+
 ## 4.20.0 - 2026-11-20
 
 _Required bump level: minor._

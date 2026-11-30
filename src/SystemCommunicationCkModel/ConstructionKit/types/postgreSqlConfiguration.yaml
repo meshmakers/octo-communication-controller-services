@@ -1,0 +1,22 @@
+$schema: https://schemas.meshmakers.cloud/construction-kit-elements.schema.json
+types:
+  # AB#10171: new final type, so it keeps the ckLanguage 2 default derivable: Model (the older types carry Any only because
+  # they existed before ckLanguage 2).
+  - typeId: PostgreSqlConfiguration
+    description: Configuration for connecting to an external PostgreSQL database. Pipelines attach it via Uses; the password is delivered only to the adapter.
+    derivedFromCkTypeId: ${System}/Configuration
+    isFinal: true
+    attributes:
+      - id: ${this}/Host
+        name: Host
+      - id: ${this}/Port
+        name: Port
+      - id: ${this}/Database
+        name: Database
+      - id: ${this}/Username
+        name: Username
+      - id: ${this}/Password
+        name: Password
+        isOptional: true # AB#5528: a Secret is never seeded; "not set" is a valid state
+      - id: ${this}/PostgreSqlTlsMode
+        name: TlsMode
