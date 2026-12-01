@@ -40,7 +40,8 @@ internal class AdapterService(
     IHttpContextAccessor httpContextAccessor,
     IOptions<ServiceAccountGuardOptions> serviceAccountGuardOptions,
     IWorkloadEncryptionService encryptionService,
-    TimeProvider timeProvider)
+    TimeProvider timeProvider,
+    IServiceScopeFactory serviceScopeFactory)
     : IAdapterService
 {
     private static readonly Logger Logger = LogManager.GetCurrentClassLogger();
@@ -917,6 +918,7 @@ internal class AdapterService(
         }
 
         var refreshed = new List<AdapterConfigurationDto>();
+        var pipelinesPushedAsDeployedByAdapter = new Dictionary<RtEntityId, List<OctoObjectId>>();
         foreach (var adapter in adapterTenant.AdapterById.Values.ToList())
         {
             // No live connection: nothing to push to. The adapter gets the persisted state when it
@@ -967,6 +969,10 @@ internal class AdapterService(
                     merged.Count(m => !adapter.Configuration.Pipelines.Contains(m)) +
                     adapter.Configuration.Pipelines.Count(r => !existing.Contains(r.PipelineRtEntityId)));
                 refreshed.Add(candidate);
+                pipelinesPushedAsDeployedByAdapter[adapter.AdapterRtEntityId] = merged
+                    .Where(pipeline => !adapter.Configuration.Pipelines.Contains(pipeline))
+                    .Select(pipeline => pipeline.PipelineRtEntityId.RtId)
+                    .ToList();
             }
             catch (Exception e)
             {
@@ -979,14 +985,18 @@ internal class AdapterService(
 
         if (refreshed.Count > 0)
         {
-            var pushed = await UpdateAdapterConfigurationAsync(tenantId, refreshed, isolateFailures: true);
-            if (pushed > 0)
+            var pushedConfigurations = await UpdateAdapterConfigurationAsync(tenantId, refreshed, isolateFailures: true);
+            if (pushedConfigurations.Count > 0)
             {
                 await eventService.StoreInformationEventAsync(tenantId,
-                    $"Pipeline definitions changed in the repository; refreshed configuration pushed to {pushed} adapter(s).");
+                    $"Pipeline definitions changed in the repository; refreshed configuration pushed to {pushedConfigurations.Count} adapter(s).");
+                await WithTriggerManagementAsync(triggerManagement => triggerManagement.SchedulePipelinesAsync(tenantId,
+                    pushedConfigurations
+                        .SelectMany(configuration => pipelinesPushedAsDeployedByAdapter[configuration.AdapterRtEntityId])
+                        .ToList()));
             }
 
-            return pushed;
+            return pushedConfigurations.Count;
         }
 
         return 0;
@@ -1339,6 +1349,14 @@ internal class AdapterService(
 
     public async Task DeployDataFlowAsync(string tenantId, OctoObjectId dataFlowRtId)
     {
+        var deployedPipelineRtIds = await PushDataFlowAsync(tenantId, dataFlowRtId);
+
+        await WithTriggerManagementAsync(triggerManagement =>
+            triggerManagement.SchedulePipelinesAsync(tenantId, deployedPipelineRtIds));
+    }
+
+    private async Task<IReadOnlyCollection<OctoObjectId>> PushDataFlowAsync(string tenantId, OctoObjectId dataFlowRtId)
+    {
         Logger.Info(
             "[{TenantId}] DataFlowRtId='{DataFlowRtId}' deploy pipelines to adapter",
             tenantId, dataFlowRtId);
@@ -1349,6 +1367,7 @@ internal class AdapterService(
         if (adapterCache.TryGetTenant(tenantId, out var adapterTenant))
         {
             var adapterConfigurations = new Dictionary<RtEntityId, AdapterConfigurationDto>();
+            var deployedPipelineRtIds = new List<OctoObjectId>();
             var rtDeployPipelines = await communicationRepository.GetPipelinesAsync(tenantId, dataFlowRtId);
             if (!rtDeployPipelines.Any())
             {
@@ -1391,6 +1410,7 @@ internal class AdapterService(
                     await DeployLeasedPipelineAsync(tenantId, rtAdapter.ToRtEntityId(),
                         rtDeployPipeline.ToRtEntityId(), rtDeployPipeline.PipelineDefinition, rtAdapter,
                         leasedCapabilities);
+                    deployedPipelineRtIds.Add(rtDeployPipeline.RtId);
 
                     continue;
                 }
@@ -1450,6 +1470,7 @@ internal class AdapterService(
                     adapterConfig.Pipelines.Add(
                         await CreatePipelineConfigurationAsync(tenantId, dataFlowRtId, rtAdapter.RtId,
                             rtDeployPipeline, revealSecrets: true));
+                    deployedPipelineRtIds.Add(rtDeployPipeline.RtId);
 
                     await StoreDeprecatedNodeWarningEventsAsync(tenantId, adapter.NodeDescriptors,
                         rtDeployPipeline.ToRtEntityId(),
@@ -1469,7 +1490,7 @@ internal class AdapterService(
                 await onDemandCapabilityService.RefreshWorkloadCapabilityAsync(tenantId, configuredAdapterRtEntityId);
             }
 
-            return;
+            return deployedPipelineRtIds;
         }
 
         throw AdapterServiceException.TenantNotEnabled(tenantId);
@@ -1958,7 +1979,7 @@ internal class AdapterService(
             // Re-push via the data-flow deploy path, which rebuilds config from the persisted entity and
             // honors IsDebuggingEnabled as-is (no force-enable). This makes both enable AND disable effective
             // on the running adapter -- mirroring how Refinery Studio disables debug.
-            await DeployDataFlowAsync(tenantId, dataFlow.RtId);
+            await PushDataFlowAsync(tenantId, dataFlow.RtId);
             return true;
         }
         catch (AdapterServiceException e)
@@ -2003,6 +2024,13 @@ internal class AdapterService(
                     continue;
                 }
 
+                if (rtAdapter.LifecycleMode == RtLifecycleModeEnum.Leased)
+                {
+                    await communicationRepository.SetPipelineDeploymentStateAsync(tenantId,
+                        rtUndeployPipeline.ToRtEntityId(), RtDeploymentStateEnum.Undeployed, null);
+                    continue;
+                }
+
                 if (adapterTenant.AdapterById.TryGetValue(rtAdapter.ToRtEntityId(), out var adapter))
                 {
                     // Ensure adapter configuration is created only once per adapter
@@ -2043,6 +2071,9 @@ internal class AdapterService(
             {
                 await onDemandCapabilityService.RefreshWorkloadCapabilityAsync(tenantId, configuredAdapterRtEntityId);
             }
+
+            await WithTriggerManagementAsync(triggerManagement => triggerManagement.UnschedulePipelinesAsync(tenantId,
+                pipelines.Select(pipeline => pipeline.RtId).ToList()));
 
             return;
         }
@@ -2620,11 +2651,11 @@ internal class AdapterService(
     /// When true a failing push is logged and the remaining adapters are still served (refresh path);
     /// when false the exception propagates to the caller (deploy/undeploy paths keep failing loudly).
     /// </param>
-    /// <returns>The number of adapters the configuration was pushed to.</returns>
-    private async Task<int> UpdateAdapterConfigurationAsync(string tenantId,
+    /// <returns>The configurations that were pushed to their adapters.</returns>
+    private async Task<List<AdapterConfigurationDto>> UpdateAdapterConfigurationAsync(string tenantId,
         List<AdapterConfigurationDto> adapterConfigurations, bool isolateFailures = false)
     {
-        var pushed = 0;
+        var pushedConfigurations = new List<AdapterConfigurationDto>();
         if (adapterCache.TryGetTenant(tenantId, out var adapterTenant))
         {
             foreach (var adapterConfigurationDto in adapterConfigurations)
@@ -2647,7 +2678,7 @@ internal class AdapterService(
                     await PushConfigurationAsync(tenantId, adapter, adapterConfigurationDto,
                         () => adapterHubCallbacks.AdapterConfigurationUpdatedAsync(tenantId,
                             adapterConfigurationDto));
-                    pushed++;
+                    pushedConfigurations.Add(adapterConfigurationDto);
                 }
                 catch (Exception e) when (isolateFailures)
                 {
@@ -2658,7 +2689,13 @@ internal class AdapterService(
             }
         }
 
-        return pushed;
+        return pushedConfigurations;
+    }
+
+    private async Task WithTriggerManagementAsync(Func<ITriggerManagementService, Task> triggerManagementAction)
+    {
+        using var scope = serviceScopeFactory.CreateScope();
+        await triggerManagementAction(scope.ServiceProvider.GetRequiredService<ITriggerManagementService>());
     }
 
     private static string? GeneratePipelineMessages(DeploymentResult deploymentResult,
