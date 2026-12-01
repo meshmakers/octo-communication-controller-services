@@ -100,6 +100,17 @@ internal class DeploymentSiteServiceException : Exception
             "entity in the Studio and set a chart-repository URL (e.g. 'https://charts.meshmakers.cloud').");
     }
 
+    /// <summary>
+    /// AB#10305: the workload's public hostname is owned by another tenant or reserved for another tenant's data app.
+    /// </summary>
+    internal static Exception WorkloadHostnameNotOwned(string tenantId, OctoObjectId workloadRtId,
+        string? workloadName, string reason)
+    {
+        return new DeploymentSiteServiceException(
+            $"[{tenantId}] Cannot deploy workload '{workloadName ?? workloadRtId.ToString()}': {reason}. " +
+            "A public hostname belongs to one tenant; choose another 'Hostname' or disable 'Ingress Enabled'.");
+    }
+
     internal static Exception WorkloadIngressEnabledButHostnameEmpty(string tenantId, OctoObjectId workloadRtId,
         string? workloadName)
     {

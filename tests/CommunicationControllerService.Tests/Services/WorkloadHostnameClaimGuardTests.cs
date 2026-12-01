@@ -1,0 +1,415 @@
+using Meshmakers.Octo.Backend.CommunicationControllerServices.Caches.Adapters;
+using Meshmakers.Octo.Backend.CommunicationControllerServices.Options;
+using Meshmakers.Octo.Backend.CommunicationControllerServices.Repository;
+using Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
+using Meshmakers.Octo.ConstructionKit.Contracts;
+using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.System.Communication.v4;
+using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using NSubstitute;
+using NSubstitute.ExceptionExtensions;
+
+namespace Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Services;
+
+/// <summary>
+///     AB#10305: a public hostname belongs to one tenant. The seeded OIDC client octo-data-app of tenant A trusts
+///     data-A.&lt;platform domain&gt;; if another tenant could deploy a workload serving that host, its app would receive
+///     tenant A's tokens. One test per abuse case (Tyr's conditions): cross-tenant claim, reserved-prefix claim, variant
+///     spelling, reconcile after a conflicting claim; every channel a host reaches Helm by (Hostname, publicUri and
+///     ingress hosts in ValuesYaml and Values, adapter pools); the one exemption, the platform adapter host.
+/// </summary>
+internal class WorkloadHostnameClaimGuardTests
+{
+    private const string Domain = "prod-1.octo-mesh.com";
+
+    private readonly IAdapterCache _adapterCache = Substitute.For<IAdapterCache>();
+    private readonly ICommunicationRepository _repository = Substitute.For<ICommunicationRepository>();
+    private readonly WorkloadHostnameClaimGuard _guard;
+
+    public WorkloadHostnameClaimGuardTests()
+    {
+        _adapterCache.GetEnabledTenantIds().Returns(["acme", "beta"]);
+        _repository.GetWorkloadsAsync(Arg.Any<string>()).Returns([]);
+        var options = new CommunicationControllerOptions();
+        options.Domains["default"] = Domain;
+        var optionsMonitor = Substitute.For<IOptionsMonitor<CommunicationControllerOptions>>();
+        optionsMonitor.CurrentValue.Returns(options);
+        _guard = new WorkloadHostnameClaimGuard(NullLogger<WorkloadHostnameClaimGuard>.Instance, _adapterCache,
+            _repository, new WorkloadTemplateResolver(optionsMonitor));
+    }
+
+    private static T Ingress<T>(T workload, string? hostname, RtDeploymentStateEnum state)
+        where T : RtDeployableWorkload
+    {
+        workload.RtId = OctoObjectId.GenerateNewId();
+        workload.Name = "w";
+        workload.IngressEnabled = hostname != null;
+        workload.Hostname = hostname;
+        workload.DeploymentState = state;
+        return workload;
+    }
+
+    private static RtApplication App(string? hostname, RtDeploymentStateEnum state = RtDeploymentStateEnum.Deployed) =>
+        Ingress(new RtApplication { CkTypeId = SystemCommunicationCkIds.RtCkApplicationTypeId }, hostname, state);
+
+    private static RtAdapter Adapter(string hostname, RtDeploymentStateEnum state = RtDeploymentStateEnum.Deployed) =>
+        Ingress(new RtAdapter { CkTypeId = SystemCommunicationCkIds.RtCkAdapterTypeId }, hostname, state);
+
+    private static RtAdapterPool Pool(string hostname) =>
+        Ingress(new RtAdapterPool { CkTypeId = SystemCommunicationCkIds.RtCkAdapterPoolTypeId }, hostname,
+            RtDeploymentStateEnum.Deployed);
+
+    private static T WithValue<T>(T workload, string path, string value, bool secret = false)
+        where T : RtDeployableWorkload
+    {
+        workload.Values = new AttributeRecordValueList<RtValueOverrideRecord>
+        {
+            new RtValueOverrideRecord { Path = path, Value = value, IsSecret = secret }
+        };
+        return workload;
+    }
+
+    private void Workloads(string tenantId, params RtDeployableWorkload[] workloads) =>
+        _repository.GetWorkloadsAsync(tenantId).Returns(workloads);
+
+    private Task<HostnameClaimCheck> Check(string tenantId, RtDeployableWorkload workload) =>
+        _guard.CheckAsync(tenantId, workload);
+
+    // ---- cross-tenant claim ------------------------------------------------------------------------------------------
+
+    [Test]
+    public async Task CrossTenantClaim_OnAHostAnotherTenantServes_IsRefused_WithoutNamingIt()
+    {
+        Workloads("acme", App("shop.example.test"));
+
+        var check = await Check("beta", App("shop.example.test", RtDeploymentStateEnum.Undeployed));
+
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("another tenant");
+        await Assert.That(check.Refusal).DoesNotContain("acme");
+    }
+
+    [Test]
+    [Arguments(RtDeploymentStateEnum.Error)]
+    [Arguments(RtDeploymentStateEnum.Pending)]
+    public async Task AClaimOfAnotherTenantInErrorOrPending_StillHoldsTheHost(RtDeploymentStateEnum state)
+    {
+        // A failed upgrade may still serve its release; only Undeployed and Disabled release a host.
+        Workloads("acme", App("shop.example.test", state));
+
+        await Assert.That((await Check("beta", App("shop.example.test", RtDeploymentStateEnum.Undeployed))).Refusal)
+            .IsNotNull();
+    }
+
+    [Test]
+    public async Task AnotherTenantsClaimOnAHostReservedForTheDeployingTenant_CountsForNothing()
+    {
+        // A squatter (written Deployed, or from before this check) cannot block the data app the host is reserved for.
+        Workloads("beta", App($"data-acme.{Domain}"));
+
+        await Assert.That((await Check("acme", App($"data-acme.{Domain}"))).Refusal).IsNull();
+    }
+
+    [Test]
+    public async Task AnUndeployedClaimOfAnotherTenant_HoldsNothing()
+    {
+        // No creation time decides (a tenant can write it): an entity that is not Deployed or Pending blocks nobody.
+        Workloads("acme", App("shop.example.test", RtDeploymentStateEnum.Undeployed));
+
+        await Assert.That((await Check("beta", App("shop.example.test"))).Refusal).IsNull();
+    }
+
+    [Test]
+    public async Task OwnHost_AndAFreeHost_Pass()
+    {
+        Workloads("acme", App("shop.example.test"));
+
+        await Assert.That(await Check("acme", App("shop.example.test"))).IsEqualTo(HostnameClaimCheck.Allowed);
+        await Assert.That(await Check("beta", App("other.example.test"))).IsEqualTo(HostnameClaimCheck.Allowed);
+    }
+
+    [Test]
+    public async Task Reconcile_AfterAConflictingClaim_RefusesTheDeployWhileTheOtherServesTheHost()
+    {
+        // Both claims exist (made before this check); the guard runs at every reconcile, so the Pending one of the
+        // two is refused as long as the other is Deployed.
+        var serving = App("shop.example.test");
+        var pending = App("shop.example.test", RtDeploymentStateEnum.Pending);
+        Workloads("acme", serving);
+        Workloads("beta", pending);
+
+        await Assert.That((await Check("beta", pending)).Refusal).IsNotNull();
+    }
+
+    // ---- reserved prefix ---------------------------------------------------------------------------------------------
+
+    [Test]
+    public async Task ReservedPrefix_DataHostOfAnotherTenant_IsRefusedEvenWhenNobodyServesIt()
+    {
+        // The token-theft path of AB#10305: acme's data app is still Undeployed, nothing serves the host.
+        var check = await Check("beta", App($"data-acme.{Domain}", RtDeploymentStateEnum.Undeployed));
+
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("reserved");
+    }
+
+    [Test]
+    public async Task ReservedPrefix_OwnDataHost_Passes()
+    {
+        await Assert.That((await Check("acme", App($"data-acme.{Domain}"))).Refusal).IsNull();
+        await Assert.That((await Check("acme", App("data-acme.{{domain.default}}"))).Refusal).IsNull();
+    }
+
+    [Test]
+    public async Task ReservedPrefix_OnlyUnderThePlatformDomain_ACustomerDomainIsNotReserved()
+    {
+        await Assert.That((await Check("beta", App("data-portal.customer.example"))).Refusal).IsNull();
+        await Assert.That((await Check("beta", App($"data-acme.sub.{Domain}"))).Refusal).IsNull();
+    }
+
+    // ---- variant spelling --------------------------------------------------------------------------------------------
+
+    [Test]
+    [Arguments("DATA-ACME.PROD-1.OCTO-MESH.COM")]
+    [Arguments("data-acme.prod-1.octo-mesh.com.")]
+    [Arguments(" Data-Acme.Prod-1.Octo-Mesh.Com ")]
+    public async Task VariantSpelling_OfAReservedHost_IsRefused(string hostname)
+    {
+        await Assert.That((await Check("beta", App(hostname))).Refusal).IsNotNull();
+    }
+
+    [Test]
+    [Arguments("SHOP.bücher.example")]
+    [Arguments("shop.xn--bcher-kva.example.")]
+    public async Task VariantSpelling_OfAServedHost_IsRefused(string hostname)
+    {
+        // Unicode and punycode name the same host; so do case and a trailing dot.
+        Workloads("acme", App("shop.bücher.example"));
+
+        await Assert.That((await Check("beta", App(hostname))).Refusal).IsNotNull();
+    }
+
+    [Test]
+    public async Task InvalidHostname_IsRefused()
+    {
+        await Assert.That((await Check("beta", App("bad_host!.example.test"))).Refusal).IsNotNull();
+    }
+
+    // ---- every channel a host reaches Helm by ----------------------------------------------------------------------
+
+    [Test]
+    [Arguments("publicUri", "https://data-acme.prod-1.octo-mesh.com")]
+    [Arguments("ingress.hosts[0].host", "data-acme.prod-1.octo-mesh.com")]
+    public async Task ValueOverride_SettingAReservedHost_IsRefused(string path, string value)
+    {
+        var app = WithValue(App("beta-app.example.test"), path, value);
+
+        await Assert.That((await Check("beta", app)).Refusal).IsNotNull();
+    }
+
+    [Test]
+    public async Task ValueOverride_SettingAHost_WithIngressOff_IsStillChecked()
+    {
+        var app = WithValue(App(null), "publicUri", "https://data-acme.{{domain.default}}");
+
+        await Assert.That((await Check("beta", app)).Refusal).IsNotNull();
+    }
+
+    [Test]
+    [Arguments("data-https://acme.prod-1.octo-mesh.com")]
+    [Arguments("http://beta-app.example.test")]
+    [Arguments("https://beta-app.example.test:8443")]
+    [Arguments("https://user@beta-app.example.test")]
+    [Arguments("https://beta-app.example.test/path")]
+    [Arguments("https://https://beta-app.example.test")]
+    public async Task PublicUri_NotExactlyHttpsHost_FailsClosed(string publicUri)
+    {
+        // The charts derive the Ingress host with replace "https://" "" | trimSuffix "/": "data-https://acme.<domain>"
+        // would render data-acme.<domain> while System.Uri reads the host acme.<domain>.
+        await Assert.That((await Check("beta", WithValue(App("beta-app.example.test"), "publicUri", publicUri))).Refusal)
+            .IsNotNull();
+
+        var app = App("beta-app.example.test");
+        app.ValuesYaml = $"publicUri: \"{publicUri}\"\n";
+        await Assert.That((await Check("beta", app)).Refusal).IsNotNull();
+    }
+
+    [Test]
+    [Arguments("https://beta-app.example.test")]
+    [Arguments("https://beta-app.example.test/")]
+    public async Task PublicUri_HttpsHost_IsReadAsThatHost(string publicUri)
+    {
+        await Assert.That(WorkloadHostnameClaims.HostOfPublicUri(publicUri)).IsEqualTo("beta-app.example.test");
+    }
+
+    [Test]
+    [Arguments("<<: {publicUri: \"https://data-acme.prod-1.octo-mesh.com\"}\n")]
+    [Arguments("base: &b {host: data-acme.prod-1.octo-mesh.com}\ningress:\n  hosts:\n    - *b\n")]
+    [Arguments("ingress:\n  <<: {hostname: data-acme.prod-1.octo-mesh.com}\n")]
+    public async Task ValuesYaml_WithMergeKeysOrAnchors_FailsClosed(string valuesYaml)
+    {
+        // Helm resolves merge keys and aliases; this reader does not, so they are refused.
+        var app = App(null);
+        app.ValuesYaml = valuesYaml;
+
+        await Assert.That((await Check("beta", app)).Refusal).IsNotNull();
+    }
+
+    [Test]
+    public async Task SecretValueOverride_OnAHostPath_FailsClosed()
+    {
+        var app = WithValue(App("beta-app.example.test"), "publicUri", "https://beta-app.example.test", secret: true);
+
+        await Assert.That((await Check("beta", app)).Refusal!).Contains("must not be secret");
+    }
+
+    [Test]
+    [Arguments("publicUri: https://data-acme.prod-1.octo-mesh.com\n")]
+    [Arguments("ingress:\n  enabled: true\n  hosts:\n    - host: data-acme.prod-1.octo-mesh.com\n")]
+    [Arguments("ingress:\n  hostname: data-acme.prod-1.octo-mesh.com\n")]
+    public async Task ValuesYaml_SettingAReservedHost_IsRefused(string valuesYaml)
+    {
+        var app = App(null);
+        app.ValuesYaml = valuesYaml;
+
+        await Assert.That((await Check("beta", app)).Refusal).IsNotNull();
+    }
+
+    [Test]
+    public async Task UnreadableValuesYaml_FailsClosed()
+    {
+        var app = App("beta-app.example.test");
+        app.ValuesYaml = "ingress: [ {";
+
+        await Assert.That((await Check("beta", app)).Refusal).IsNotNull();
+    }
+
+    [Test]
+    public async Task OtherTenantsHostInItsValues_CountsAsItsClaim()
+    {
+        Workloads("acme", WithValue(App(null), "publicUri", "https://shop.example.test"));
+
+        await Assert.That((await Check("beta", App("shop.example.test"))).Refusal).IsNotNull();
+    }
+
+    [Test]
+    public async Task AdapterPool_IsCheckedLikeAnyWorkload()
+    {
+        await Assert.That((await Check("beta", Pool($"data-acme.{Domain}"))).Refusal).IsNotNull();
+
+        Workloads("acme", Pool("pool.example.test"));
+        await Assert.That((await Check("beta", App("pool.example.test"))).Refusal).IsNotNull();
+    }
+
+    // ---- the one exemption: the platform adapter host --------------------------------------------------------------
+
+    [Test]
+    public async Task SharedAdapterHost_AdaptersOfSeveralTenants_Pass()
+    {
+        Workloads("acme", Adapter($"adapter.{Domain}"));
+
+        await Assert.That((await Check("beta", Adapter("adapter.{{domain.default}}"))).Refusal).IsNull();
+    }
+
+    [Test]
+    public async Task AnActiveApplicationOfAnotherTenantOnTheAdapterHost_DoesNotStopTheAdapters()
+    {
+        // A written Deployed state on an application with Hostname adapter.<domain> must not block every tenant.
+        Workloads("acme", App($"adapter.{Domain}"));
+
+        await Assert.That((await Check("beta", Adapter($"adapter.{Domain}"))).Refusal).IsNull();
+    }
+
+    [Test]
+    [Arguments("ingress.annotations.nginx\\.ingress\\.kubernetes\\.io/server-alias", "data-acme.prod-1.octo-mesh.com")]
+    [Arguments("ingress.annotations.nginx\\.ingress\\.kubernetes\\.io/server-snippet", "server_name data-acme.prod-1.octo-mesh.com;")]
+    public async Task HostAddingIngressAnnotation_InValues_FailsClosed(string path, string value)
+    {
+        await Assert.That((await Check("beta", WithValue(App("beta-app.example.test"), path, value))).Refusal).IsNotNull();
+    }
+
+    [Test]
+    [Arguments("ingress:\n  annotations:\n    nginx.ingress.kubernetes.io/server-alias: data-acme.prod-1.octo-mesh.com\n")]
+    [Arguments("ingress:\n  annotations:\n    nginx.ingress.kubernetes.io/configuration-snippet: 'more_set_headers \"x: y\";'\n")]
+    public async Task HostAddingIngressAnnotation_InValuesYaml_FailsClosed(string valuesYaml)
+    {
+        var app = App("beta-app.example.test");
+        app.ValuesYaml = valuesYaml;
+
+        await Assert.That((await Check("beta", app)).Refusal).IsNotNull();
+    }
+
+    [Test]
+    public async Task IngressSectionNestedTooDeeply_FailsClosed()
+    {
+        var app = App("beta-app.example.test");
+        app.ValuesYaml = "ingress:\n" + string.Concat(Enumerable.Range(1, 20).Select(i => new string(' ', i * 2) + "a" + i + ":\n")) +
+                         new string(' ', 42) + "host: data-acme.prod-1.octo-mesh.com\n";
+
+        await Assert.That((await Check("beta", app)).Refusal).IsNotNull();
+    }
+
+    [Test]
+    public async Task ReservationMessage_NamesNoTenant()
+    {
+        var check = await Check("beta", App($"data-acme.{Domain}"));
+
+        await Assert.That(check.Refusal!).DoesNotContain("'acme'");
+    }
+
+    [Test]
+    public async Task AnotherTenantsDedicatedAdapterHost_MayNotBeJoinedByAnAdapter()
+    {
+        Workloads("acme", Adapter("acme-adapter.example.test"));
+
+        await Assert.That((await Check("beta", Adapter("acme-adapter.example.test"))).Refusal).IsNotNull();
+    }
+
+    [Test]
+    public async Task SharedAdapterHost_AnApplicationOrAPoolMayNotJoinIt()
+    {
+        Workloads("acme", Adapter($"adapter.{Domain}"));
+
+        await Assert.That((await Check("beta", App($"adapter.{Domain}"))).Refusal).IsNotNull();
+        await Assert.That((await Check("beta", Pool($"adapter.{Domain}"))).Refusal).IsNotNull();
+    }
+
+    [Test]
+    public async Task AnAdapterMayNotJoinAnotherTenantsApplicationHost()
+    {
+        Workloads("acme", App("shop.example.test"));
+
+        await Assert.That((await Check("beta", Adapter("shop.example.test"))).Refusal).IsNotNull();
+    }
+
+    // ---- failing closed ---------------------------------------------------------------------------------------------
+
+    [Test]
+    public async Task UnreadableOtherTenant_IsUnverifiable_NotARefusal_AndNamesNobody()
+    {
+        _repository.GetWorkloadsAsync("acme").ThrowsAsync(new InvalidOperationException("down"));
+
+        var check = await Check("beta", App("shop.example.test"));
+
+        await Assert.That(check.Refusal).IsNull();
+        await Assert.That(check.Unverifiable).IsNotNull();
+        await Assert.That(check.Unverifiable!).DoesNotContain("acme");
+    }
+
+    [Test]
+    public async Task WorkloadWithoutAnyHost_ClaimsNothing()
+    {
+        await Assert.That(await Check("beta", App(null))).IsEqualTo(HostnameClaimCheck.Allowed);
+    }
+
+    [Test]
+    [Arguments("data-acme.prod-1.octo-mesh.com", "acme")]
+    [Arguments("data-.prod-1.octo-mesh.com", null)]
+    [Arguments("mydata-acme.prod-1.octo-mesh.com", null)]
+    [Arguments("data-acme.other.example", null)]
+    public async Task ReservedTenant_IsReadFromTheFirstLabelUnderAPlatformDomain(string host, string? tenant)
+    {
+        await Assert.That(WorkloadHostnameClaims.ReservedTenant(host, [Domain])).IsEqualTo(tenant);
+    }
+}

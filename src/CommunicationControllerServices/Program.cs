@@ -151,6 +151,7 @@ try
     builder.Services.AddSingleton<ISignalBridgeClient, SignalBridgeClient>();
     builder.Services.AddSingleton<ISignalChannelService, SignalChannelService>();
     builder.Services.AddSingleton<IWorkloadHostnameIndex, WorkloadHostnameIndex>();
+    builder.Services.AddSingleton<IWorkloadHostnameClaimGuard, WorkloadHostnameClaimGuard>();
     builder.Services.AddSingleton<IAdapterConnectionTracker, AdapterConnectionTracker>();
     builder.Services.AddSingleton<IPipelineSchemaValidator, PipelineSchemaValidator>();
     builder.Services.AddSingleton<IExpressionValidationService, ExpressionValidationService>();

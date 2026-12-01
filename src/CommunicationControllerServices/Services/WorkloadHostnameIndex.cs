@@ -33,7 +33,9 @@ internal sealed class WorkloadHostnameIndex(
     public bool TryResolve(string? host, string? path, [NotNullWhen(true)] out ActivatorTarget? target)
     {
         target = null;
-        if (string.IsNullOrWhiteSpace(host) || !_byHost.TryGetValue(host, out var claimants))
+        // AB#10305: keys are normalised hostnames (case, trailing dot, punycode); so is the lookup.
+        var normalized = WorkloadHostnameClaims.Normalize(host);
+        if (normalized is null || !_byHost.TryGetValue(normalized, out var claimants))
         {
             return false;
         }
@@ -75,7 +77,9 @@ internal sealed class WorkloadHostnameIndex(
 
     public async Task RefreshAsync(CancellationToken cancellationToken = default)
     {
-        var map = new Dictionary<string, List<ActivatorTarget>>(StringComparer.OrdinalIgnoreCase);
+        var map = new Dictionary<string, List<ActivatorTarget>>(StringComparer.Ordinal);
+        var claimsByHost = new Dictionary<string, List<HostnameClaim>>(StringComparer.Ordinal);
+        var platformDomains = WorkloadHostnameClaims.PlatformDomains(templateResolver);
 
         foreach (var tenantId in adapterCache.GetEnabledTenantIds())
         {
@@ -116,14 +120,35 @@ internal sealed class WorkloadHostnameIndex(
                         continue;
                     }
 
+                    // AB#10305: one key per host however it is spelled, and a host reserved for another
+                    // tenant's data app is never routed to this one.
+                    var normalizedHost = WorkloadHostnameClaims.Normalize(hostname);
+                    if (normalizedHost is null ||
+                        !WorkloadHostnameClaims.ReservedPrefixAllows(normalizedHost, tenantId, platformDomains))
+                    {
+                        logger.LogWarning(
+                            "[{TenantId}] Workload '{WorkloadName}' claims the hostname '{Hostname}', which is invalid or " +
+                            "reserved for another tenant; it will not be reachable through the activator",
+                            tenantId, workload.Name, hostname);
+                        continue;
+                    }
+
                     var target = new ActivatorTarget(tenantId, workload.RtId, workload.Name ?? string.Empty,
                         BuildAddress(tenantId, workload.RtId.ToString()));
 
-                    if (!map.TryGetValue(hostname!, out var claimants))
+                    if (!map.TryGetValue(normalizedHost, out var claimants))
                     {
                         claimants = [];
-                        map[hostname!] = claimants;
+                        map[normalizedHost] = claimants;
                     }
+
+                    if (!claimsByHost.TryGetValue(normalizedHost, out var claims))
+                    {
+                        claims = [];
+                        claimsByHost[normalizedHost] = claims;
+                    }
+
+                    claims.Add(WorkloadHostnameClaims.ClaimOf(tenantId, workload));
 
                     if (claimants.Any(c => string.Equals(c.TenantId, tenantId, StringComparison.OrdinalIgnoreCase)))
                     {
@@ -149,7 +174,52 @@ internal sealed class WorkloadHostnameIndex(
             }
         }
 
-        _byHost = map.ToFrozenDictionary(kv => kv.Key, kv => kv.Value.ToArray(), StringComparer.OrdinalIgnoreCase);
+        // AB#10305: a host claimed by several tenants is shared only on the platform adapter host
+        // (adapter.<platform domain>) and only by Adapters, one /<tenantId> path each. Otherwise it is routed to the
+        // one tenant whose workload is Deployed or Pending there, and to nobody while several are (fails closed; the
+        // deploy guard refuses such a claim, and condition 4 of AB#10305 lists the ones that predate it).
+        foreach (var (host, claims) in claimsByHost)
+        {
+            if (claims.Select(c => c.TenantId).Distinct(StringComparer.OrdinalIgnoreCase).Count() < 2)
+            {
+                continue;
+            }
+
+            // Only active claims (not Undeployed or Disabled) count, also for the adapter-host exemption: an
+            // Undeployed entity of another tenant must not take the shared adapter host away from the adapters.
+            var activeClaims = claims.Where(c => c.IsActive).ToList();
+            var active = activeClaims.Select(c => c.TenantId).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (active.Count == 0)
+            {
+                continue;
+            }
+
+            // On the platform adapter host only adapters count: other tenants' non-adapter claims there are dropped
+            // and cannot stop the adapters' routes.
+            var sharedAdapterHost = WorkloadHostnameClaims.IsSharedAdapterHost(host, platformDomains);
+            if (sharedAdapterHost)
+            {
+                var adapterTenants = activeClaims.Where(c => c.IsAdapter).Select(c => c.TenantId)
+                    .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                active = adapterTenants;
+            }
+
+            var dropped = map[host].RemoveAll(t =>
+                !active.Contains(t.TenantId, StringComparer.OrdinalIgnoreCase) ||
+                (!sharedAdapterHost && active.Count != 1));
+            if (dropped == 0)
+            {
+                continue;
+            }
+
+            logger.LogWarning(
+                "Hostname '{Hostname}' is claimed by workloads of several tenants; {Routed}, {Dropped} claim(s) are not " +
+                "routed", host,
+                sharedAdapterHost ? "only active adapters are routed"
+                : active.Count == 1 ? $"only tenant '{active[0]}' is routed" : "nobody is routed", dropped);
+        }
+
+        _byHost = map.ToFrozenDictionary(kv => kv.Key, kv => kv.Value.ToArray(), StringComparer.Ordinal);
         // Info, not Debug: this is once per refresh interval, and it is the only signal that the
         // activator can attribute anything at all. A silent index is indistinguishable from a
         // feature that is switched off.
