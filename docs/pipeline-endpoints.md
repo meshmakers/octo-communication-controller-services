@@ -102,8 +102,8 @@ Returns the debug points of one execution as a tree of `DebugPointNode` (`childr
 two JSON levels (the node object and its `children` array), so the MVC default depth of 32 broke the response at
 tree level 17 while the response was being written (HTTP 500 with a truncated body).
 
-This route alone serialises with a copy of the configured MVC JSON options (naming, converters, encoder unchanged)
-whose `MaxDepth` is `PipelineDebugController.DebugTreeMaxDepth` (256 JSON levels, about 127 tree levels). The tree
+This route alone serialises with a copy of the configured MVC JSON options (naming and converters unchanged; the
+encoder as the MVC output formatter applies it, `UnsafeRelaxedJsonEscaping` when none is configured) whose `MaxDepth` is `PipelineDebugController.DebugTreeMaxDepth` (256 JSON levels, about 127 tree levels). The tree
 is serialised into a buffer before the first byte is written: a tree that still cannot be serialised answers 500
 with a complete `ErrorResponse` and one logged error, never a truncated body. The global `AddControllers()`
 options stay at the MVC defaults for every other route.
