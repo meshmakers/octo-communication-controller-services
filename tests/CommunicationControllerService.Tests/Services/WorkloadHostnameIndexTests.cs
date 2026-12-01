@@ -377,6 +377,17 @@ internal class WorkloadHostnameIndexTests
     }
 
     [Test]
+    public async Task ASingleTenantsApplicationOnTheAdapterHost_IsNotRouted()
+    {
+        GivenTenants("acme");
+        ApplicationOf("acme", "adapter.prod-1.octo-mesh.com", RtDeploymentStateEnum.Deployed);
+
+        await _index.RefreshAsync();
+
+        await Assert.That(_index.TryResolve("adapter.prod-1.octo-mesh.com", "/acme", out _)).IsFalse();
+    }
+
+    [Test]
     public async Task DataHostReservedForAnotherTenant_IsNotRouted()
     {
         GivenTenants("acme", "beta");

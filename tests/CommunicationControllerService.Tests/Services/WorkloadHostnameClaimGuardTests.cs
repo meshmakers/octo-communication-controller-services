@@ -485,11 +485,24 @@ internal class WorkloadHostnameClaimGuardTests
 
     [Test]
     [Arguments("ingress.hosts[0].paths[0].path", "path")]
-    [Arguments("ingress.hosts[0]", "hosts")]
-    [Arguments("ingress.annotations.nginx\\.ingress\\.kubernetes\\.io/server-alias", "nginx\\.ingress\\.kubernetes\\.io/server-alias")]
-    public async Task LastPathSegment_StripsTheIndexAndHonoursEscapedDots(string path, string expected)
+    [Arguments("ingress.hosts[0]", "hosts[0]")]
+    [Arguments("ingress.extraRules.x[\\.host", "host")]
+    public async Task LastPathSegment_SplitsOnEveryDotLikeTheOperator(string path, string expected)
     {
         await Assert.That(WorkloadHostnameClaims.LastPathSegment(path)).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments("ingress: [ {")]
+    [Arguments("deep")]
+    public async Task AnotherTenantsUnreadableValuesYaml_KeepsItsHostnameClaim(string valuesYaml)
+    {
+        // Kassandra round 1 (follow-up): a typo or an oversized ValuesYaml must not make a served host look free.
+        var serving = App("shop.example.test");
+        serving.ValuesYaml = valuesYaml == "deep" ? new string('[', 100) + new string(']', 100) : valuesYaml;
+        Workloads("acme", serving);
+
+        await Assert.That((await Check("beta", App("shop.example.test"))).Refusal).IsNotNull();
     }
 
     [Test]

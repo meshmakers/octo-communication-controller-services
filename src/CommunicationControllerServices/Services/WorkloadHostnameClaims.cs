@@ -243,12 +243,14 @@ internal static class WorkloadHostnameClaims
 
         if (Resolve(workload.ValuesYaml) is { } valuesYaml)
         {
+            // Too large, too deep or not YAML: fail closed, but keep the hosts already read from Hostname and Values -
+            // another tenant's claim must not vanish because its ValuesYaml cannot be read.
             if (valuesYaml.Length > MaxValuesYamlLength || ExceedsYamlDepth(valuesYaml, MaxValuesYamlDepth))
             {
-                Fail("its ValuesYaml is too large or nested too deeply to read the hosts it sets");
-                return new WorkloadHosts([], error, setsTenantRouting);
+                Fail("its ValuesYaml is too large, nested too deeply or not readable, so the hosts it sets are unknown");
             }
-
+            else
+            {
             try
             {
                 var stream = new YamlStream();
@@ -303,6 +305,7 @@ internal static class WorkloadHostnameClaims
             {
                 Fail("its ValuesYaml cannot be read, so the hosts it sets are unknown");
             }
+            }
         }
 
         var hosts = new List<string>();
@@ -330,13 +333,14 @@ internal static class WorkloadHostnameClaims
     /// <summary>Deepest nesting of mappings and sequences the guard reads in a ValuesYaml.</summary>
     internal const int MaxValuesYamlDepth = 32;
 
-    /// <summary>The last segment of a value override path, without an index suffix (<c>hosts[0]</c> is <c>hosts</c>).</summary>
+    /// <summary>
+    ///     The last segment of a value override path, split the way the communication operator splits it (on every
+    ///     <c>.</c>, an index such as <c>hosts[0]</c> stays part of the segment).
+    /// </summary>
     internal static string LastPathSegment(string path)
     {
-        var segments = System.Text.RegularExpressions.Regex.Split(path, @"(?<!\\)\.");
-        var last = segments[^1];
-        var bracket = last.IndexOf('[');
-        return bracket >= 0 ? last[..bracket] : last;
+        var dot = path.LastIndexOf('.');
+        return dot >= 0 ? path[(dot + 1)..] : path;
     }
 
     /// <summary>
