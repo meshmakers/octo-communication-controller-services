@@ -49,7 +49,7 @@ the pass fails or is canceled, and the service ends without touching a tenant. C
 | `WorkloadLifecycleWatchdog` | yes: idle judgement after one interval | waits for the pass, then the grace |
 | `WorkloadStateMetrics` | yes: opt-in verdicts per tenant, then a grace for the reconnects | waits for the pass, then reads the opt-ins and starts its grace |
 | `PipelineServiceAccountProvisioningRetry` | no: only retries pending work | none |
-| `LeaseSchedulerBackgroundService` | no: grace period, tenant-free pool hub | none |
+| `LeaseSchedulerBackgroundService` | yes: a round re-queues lost leases and, with work queued and no member connected here, asks the pool to scale to `MinReplicas + 1` or writes the "at its ceiling" error event | waits for the pass, then its grace |
 | `WorkloadHostnameIndex` | tolerant: catches "tenant cache not up", per-tenant errors handled | none |
 | `PipelineExecutionReportProcessor`, hub authorization metrics baseline | no: fed by hub traffic / metrics only | none |
 | `CkMethodHandlerHeartbeatService`, `CkMethodHandlerSnapshotFlushService` (`AddCommunicationCkMethodHost`) | no: wait for `instance.Started` / write only changed rows | none |

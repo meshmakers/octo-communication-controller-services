@@ -198,6 +198,40 @@ internal class TenantInitializationGateTests
             () => throw new InvalidOperationException("system tenant not reachable"), CancellationToken.None);
     }
 
+    [Test]
+    public async Task LeaseScheduler_RunsNoRoundWhileThePassRuns()
+    {
+        // AB#10297: a round during the pass judges every pool with no member connected (members cannot reconnect while
+        // readiness is 503) and may resize a pool or write the "at its ceiling" event.
+        var scheduler = Substitute.For<ILeaseSchedulerService>();
+        using var service = new LeaseSchedulerBackgroundService(scheduler, Substitute.For<ILeaseSchedulerWakeSignal>(),
+            Substitute.For<IShutdownState>(), Options(), _gate);
+
+        await service.StartAsync(CancellationToken.None);
+        await Task.Delay(100);
+        await Assert.That(service.ExecuteTask!.IsCompleted).IsFalse();
+
+        await service.StopAsync(CancellationToken.None).WaitAsync(Deadline);
+
+        await Assert.That(service.ExecuteTask!.IsCompleted).IsTrue();
+        await scheduler.DidNotReceiveWithAnyArgs().RunSchedulingRoundAsync(default);
+    }
+
+    [Test]
+    public async Task LeaseScheduler_AFailedPassEndsItWithoutARound()
+    {
+        _gate.Fail();
+        var scheduler = Substitute.For<ILeaseSchedulerService>();
+        using var service = new LeaseSchedulerBackgroundService(scheduler, Substitute.For<ILeaseSchedulerWakeSignal>(),
+            Substitute.For<IShutdownState>(), Options(), _gate);
+
+        await service.StartAsync(CancellationToken.None);
+        // without the gate the loop would sit in its startup grace and then run rounds
+        await service.ExecuteTask!.WaitAsync(Deadline);
+
+        await scheduler.DidNotReceiveWithAnyArgs().RunSchedulingRoundAsync(default);
+    }
+
     private static async Task WaitUntilAsync(Func<bool> condition)
     {
         var until = DateTime.UtcNow + Deadline;

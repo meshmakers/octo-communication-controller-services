@@ -342,8 +342,9 @@ try
         })
         // AB#10297: per-tenant CK model upgrades (r3.5.90: ~10 min on test-2) must not block the Kestrel bind, or the
         // startup probe kills the pod mid-upgrade. The pass runs in the background, /healthz/ready stays 503 until it
-        // ended. Every hosted service registered after the initializer was checked (docs/startup-and-readiness.md);
-        // the one that needs the bus and the tenants (PipelineMethodHeartbeatService) awaits the pass.
+        // ended. Every hosted service registered after the initializer was checked; the ones that touch tenants or the
+        // bus, or judge anything by reconnects, wait for the pass (ITenantInitializationGate, table in
+        // docs/startup-and-readiness.md).
         .RunTenantInitializationInBackground();
 
     // AB#9578: BlueprintAppliedConsumer enables Communication for a tenant whose installed blueprint needs it.
