@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- AB#10305 Fix (security): a public workload hostname belongs to one tenant. Deploy and reconcile refuse a host that
+  another tenant's workload owns (oldest claim wins; only Adapters may share a host, the `adapter.<domain>` layout) and
+  a `data-<t>` host of any tenant but `<t>` (the host the System.Ai.Starter `octo-data-app` client trusts). Hostnames
+  are compared normalised (case, trailing dot, punycode); an unreadable tenant fails the check closed. The activator
+  routes only the owner (`docs/helm-workload-deploy.md`).
 - AB#10273 Fix: a starter tenant whose blueprint seeds an Undeployed Application on the default site (the data app of
   System.Ai.Starter 1.3.0) gets its default site and Mesh Adapter deployed again. The fresh shape of
   `StarterDeploymentService` is now: exactly one Cloud site, exactly one Adapter, and otherwise only Applications that

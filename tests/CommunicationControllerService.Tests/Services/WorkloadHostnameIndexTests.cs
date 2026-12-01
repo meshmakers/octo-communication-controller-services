@@ -276,6 +276,65 @@ internal class WorkloadHostnameIndexTests
         await Assert.That(_index.TryResolve("familyos-adapter.prod-1.octo-mesh.com", null, out var ignored6)).IsTrue();
     }
 
+    // ---- AB#10305: a hostname belongs to one tenant ------------------------------------------
+
+    private RtApplication ApplicationOf(string tenantId, string hostname, DateTime created)
+    {
+        var app = new RtApplication
+        {
+            RtId = Meshmakers.Octo.ConstructionKit.Contracts.OctoObjectId.GenerateNewId(),
+            CkTypeId = SystemCommunicationCkIds.RtCkApplicationTypeId,
+            Name = "app",
+            IngressEnabled = true,
+            Hostname = hostname,
+            RtCreationDateTime = created,
+        };
+        _repository.GetWorkloadsAsync(tenantId).Returns([app]);
+        return app;
+    }
+
+    [Test]
+    public async Task ApplicationsOfTwoTenantsOnOneHost_OnlyTheOwnerIsRouted()
+    {
+        // A conflicting claim made before the deploy check existed: whichever path the request carries, it never
+        // reaches the newer tenant's app.
+        GivenTenants("acme", "beta");
+        var owner = ApplicationOf("acme", "shop.example.test", new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc));
+        ApplicationOf("beta", "SHOP.example.test.", new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc));
+
+        await _index.RefreshAsync();
+
+        using var multiple = Assert.Multiple();
+        await Assert.That(_index.TryResolve("shop.example.test", out var target)).IsTrue();
+        await Assert.That(target!.WorkloadRtId).IsEqualTo(owner.RtId);
+        await Assert.That(_index.TryResolve("shop.example.test", "/beta", out var viaPath)).IsTrue();
+        await Assert.That(viaPath!.TenantId).IsEqualTo("acme");
+    }
+
+    [Test]
+    public async Task DataHostReservedForAnotherTenant_IsNotRouted()
+    {
+        GivenTenants("acme", "beta");
+        _repository.GetWorkloadsAsync("acme").Returns([]);
+        ApplicationOf("beta", "data-acme.example.test", new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc));
+
+        await _index.RefreshAsync();
+
+        await Assert.That(_index.TryResolve("data-acme.example.test", out _)).IsFalse();
+    }
+
+    [Test]
+    public async Task HostLookup_IsNormalised()
+    {
+        ReturnWorkloads(IngressWorkload("shop.xn--bcher-kva.example"));
+
+        await _index.RefreshAsync();
+
+        using var multiple = Assert.Multiple();
+        await Assert.That(_index.TryResolve("SHOP.bücher.example.", out var ignored1)).IsTrue();
+        await Assert.That(_index.TryResolve("shop.xn--bcher-kva.example", out var ignored2)).IsTrue();
+    }
+
     [Test]
     public async Task SameTenantTwiceOnOneHost_FirstWins()
     {

@@ -102,7 +102,7 @@ internal class ReconcileOrphanedOnlineDeploymentSitesAsyncTests : PoolServiceTes
             CommunicationEventService, manager, EncryptionService, TemplateResolver, OnDemandCapabilityService,
             ServiceAccountProvisioningService, ServiceAccountResolver, LendingScopeResolver,
             WorkloadLifecycleService, AdapterPoolMirrorProvisioningService, SecretDefaultProvisioningService,
-            ShutdownState);
+            ShutdownState, HostnameClaimGuard);
 
         var reclaimed = Site(RtCommunicationStateEnum.Online);
         var orphan = Site(RtCommunicationStateEnum.Online);

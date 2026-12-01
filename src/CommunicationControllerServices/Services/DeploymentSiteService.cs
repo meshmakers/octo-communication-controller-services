@@ -35,6 +35,7 @@ internal class DeploymentSiteService : IDeploymentSiteService
     private readonly IAdapterPoolMirrorProvisioningService _adapterPoolMirrorProvisioningService;
     private readonly ISecretDefaultProvisioningService _secretDefaultProvisioningService;
     private readonly IShutdownState _shutdownState;
+    private readonly IWorkloadHostnameClaimGuard _hostnameClaimGuard;
 
     /// <summary>
     /// Helm values path carrying the adapter's own OAuth client id (AB#5072). Must stay in lockstep
@@ -72,6 +73,7 @@ internal class DeploymentSiteService : IDeploymentSiteService
     /// <param name="secretDefaultProvisioningService">Projects an Application's SecretDefaults into the tenants it serves</param>
     /// <param name="shutdownState">Lets the offline-reconciliation sweep stop writing once the host is stopping (AB#6418)</param>
     /// <param name="timeProvider">Clock; its start reading is the proof horizon of the offline-reconciliation sweep (AB#7056)</param>
+    /// <param name="hostnameClaimGuard">Refuses a deploy whose public hostname another tenant owns or that is reserved for another tenant (AB#10305)</param>
     public DeploymentSiteService(ICommunicationRepository communicationRepository, IDeploymentSiteCache poolCache,
         ICommunicationEventService eventService,
         IOperatorConnectionManager operatorConnectionManager,
@@ -85,6 +87,7 @@ internal class DeploymentSiteService : IDeploymentSiteService
         IAdapterPoolMirrorProvisioningService adapterPoolMirrorProvisioningService,
         ISecretDefaultProvisioningService secretDefaultProvisioningService,
         IShutdownState shutdownState,
+        IWorkloadHostnameClaimGuard hostnameClaimGuard,
         TimeProvider? timeProvider = null)
     {
         _startedAt = (timeProvider ?? TimeProvider.System).GetUtcNow();
@@ -102,6 +105,7 @@ internal class DeploymentSiteService : IDeploymentSiteService
         _adapterPoolMirrorProvisioningService = adapterPoolMirrorProvisioningService;
         _secretDefaultProvisioningService = secretDefaultProvisioningService;
         _shutdownState = shutdownState;
+        _hostnameClaimGuard = hostnameClaimGuard;
     }
     
     /// <inheritdoc />
@@ -616,6 +620,20 @@ internal class DeploymentSiteService : IDeploymentSiteService
             throw DeploymentSiteServiceException.WorkloadTemplateUnknownPlaceholder(
                 tenantId, workload.RtId, workload.Name, "Hostname", workload.Hostname, unknownInHostname!);
         }
+
+        // AB#10305: a public hostname belongs to one tenant (only adapters share adapter.<domain>, one
+        // /<tenantId> path each), and data-<t>.<domain> is reserved for tenant <t>'s data app, whose OIDC client
+        // trusts that host. Checked at every deploy, explicit or reconciliation, so a conflicting claim made before
+        // this check existed is refused at its next reconcile, too.
+        var hostnameConflict = await _hostnameClaimGuard.FindConflictAsync(tenantId, workload);
+        await EnsureValidOrRecordRejectionAsync(tenantId, workload, () =>
+        {
+            if (hostnameConflict != null)
+            {
+                throw DeploymentSiteServiceException.WorkloadHostnameNotOwned(tenantId, workload.RtId, workload.Name,
+                    hostnameConflict);
+            }
+        });
 
         // AB#5537: Path is the record key of ValueOverride — the engine carries an omitted
         // SecretValue over from the stored entry with the same Path on update/replace. Two entries

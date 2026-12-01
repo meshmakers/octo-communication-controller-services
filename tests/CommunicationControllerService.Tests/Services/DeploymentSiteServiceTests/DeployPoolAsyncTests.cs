@@ -584,6 +584,26 @@ internal class DeployPoolAsyncTests : PoolServiceTestsBase
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task DeployWorkloadAsync_HostnameOfAnotherTenant_IsRefusedBeforeNotify(bool isReconciliation)
+    {
+        // AB#10305: the guard's refusal stops the deploy and the reconcile before anything reaches the operator.
+        var (_, application) = await GivenCloudPoolWithApplication(receivesClusterSecrets: false);
+        application.IngressEnabled = true;
+        application.Hostname = "data-other.prod-1.octo-mesh.com";
+        HostnameClaimGuard.FindConflictAsync(TenantId, application, Arg.Any<CancellationToken>())
+            .Returns("the hostname 'data-other.prod-1.octo-mesh.com' is reserved for the data app of tenant 'other'");
+
+        var ex = await Assert.ThrowsAsync<Exception>(async () =>
+            await DeploymentSiteService.DeployWorkloadAsync(TenantId, application.RtId, isReconciliation));
+
+        await Assert.That(ex!.Message).Contains("reserved for the data app");
+        await OperatorConnectionManager.DidNotReceiveWithAnyArgs()
+            .NotifyWorkloadDeployedAsync(Arg.Any<WorkloadDeployedDto>());
+    }
+
+    [Test]
     public async Task DeployWorkloadAsync_AdapterIngressDisabledNoHostname_DtoHostnameIsNull()
     {
         // Default values: IngressEnabled=false, Hostname is blank. Controller

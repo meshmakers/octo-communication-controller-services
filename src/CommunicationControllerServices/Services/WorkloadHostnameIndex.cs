@@ -33,7 +33,9 @@ internal sealed class WorkloadHostnameIndex(
     public bool TryResolve(string? host, string? path, [NotNullWhen(true)] out ActivatorTarget? target)
     {
         target = null;
-        if (string.IsNullOrWhiteSpace(host) || !_byHost.TryGetValue(host, out var claimants))
+        // AB#10305: keys are normalised hostnames (case, trailing dot, punycode); so is the lookup.
+        var normalized = WorkloadHostnameClaims.Normalize(host);
+        if (normalized is null || !_byHost.TryGetValue(normalized, out var claimants))
         {
             return false;
         }
@@ -75,7 +77,8 @@ internal sealed class WorkloadHostnameIndex(
 
     public async Task RefreshAsync(CancellationToken cancellationToken = default)
     {
-        var map = new Dictionary<string, List<ActivatorTarget>>(StringComparer.OrdinalIgnoreCase);
+        var map = new Dictionary<string, List<ActivatorTarget>>(StringComparer.Ordinal);
+        var claimsByHost = new Dictionary<string, List<HostnameClaim>>(StringComparer.Ordinal);
 
         foreach (var tenantId in adapterCache.GetEnabledTenantIds())
         {
@@ -116,13 +119,25 @@ internal sealed class WorkloadHostnameIndex(
                         continue;
                     }
 
+                    // AB#10305: one key per host however it is spelled, and a host reserved for another
+                    // tenant's data app is never routed to this one.
+                    var normalizedHost = WorkloadHostnameClaims.Normalize(hostname);
+                    if (normalizedHost is null || !WorkloadHostnameClaims.ReservedPrefixAllows(normalizedHost, tenantId))
+                    {
+                        logger.LogWarning(
+                            "[{TenantId}] Workload '{WorkloadName}' claims the hostname '{Hostname}', which is invalid or " +
+                            "reserved for another tenant; it will not be reachable through the activator",
+                            tenantId, workload.Name, hostname);
+                        continue;
+                    }
+
                     var target = new ActivatorTarget(tenantId, workload.RtId, workload.Name ?? string.Empty,
                         BuildAddress(tenantId, workload.RtId.ToString()));
 
-                    if (!map.TryGetValue(hostname!, out var claimants))
+                    if (!map.TryGetValue(normalizedHost, out var claimants))
                     {
                         claimants = [];
-                        map[hostname!] = claimants;
+                        map[normalizedHost] = claimants;
                     }
 
                     if (claimants.Any(c => string.Equals(c.TenantId, tenantId, StringComparison.OrdinalIgnoreCase)))
@@ -139,6 +154,13 @@ internal sealed class WorkloadHostnameIndex(
                     }
 
                     claimants.Add(target);
+                    if (!claimsByHost.TryGetValue(normalizedHost, out var claims))
+                    {
+                        claims = [];
+                        claimsByHost[normalizedHost] = claims;
+                    }
+
+                    claims.Add(WorkloadHostnameClaims.ClaimOf(tenantId, workload));
                 }
             }
             catch (Exception e)
@@ -149,7 +171,25 @@ internal sealed class WorkloadHostnameIndex(
             }
         }
 
-        _byHost = map.ToFrozenDictionary(kv => kv.Key, kv => kv.Value.ToArray(), StringComparer.OrdinalIgnoreCase);
+        // AB#10305: a host claimed by several tenants is shared only when every claim is an Adapter (the
+        // adapter.<domain> layout, one /<tenantId> path each). Otherwise only its owner - the oldest claim - is
+        // routed; the other claims are refused at deploy and reconcile by WorkloadHostnameClaimGuard.
+        foreach (var (host, claims) in claimsByHost)
+        {
+            if (claims.Select(c => c.TenantId).Distinct(StringComparer.OrdinalIgnoreCase).Count() < 2 ||
+                WorkloadHostnameClaims.Owner(claims) is not { } owner)
+            {
+                continue;
+            }
+
+            var dropped = map[host].RemoveAll(t => !string.Equals(t.TenantId, owner.TenantId,
+                StringComparison.OrdinalIgnoreCase));
+            logger.LogWarning(
+                "Hostname '{Hostname}' is claimed by workloads of several tenants; only tenant '{Owner}' is routed, " +
+                "{Dropped} claim(s) of other tenants are not", host, owner.TenantId, dropped);
+        }
+
+        _byHost = map.ToFrozenDictionary(kv => kv.Key, kv => kv.Value.ToArray(), StringComparer.Ordinal);
         // Info, not Debug: this is once per refresh interval, and it is the only signal that the
         // activator can attribute anything at all. A silent index is indistinguishable from a
         // feature that is switched off.

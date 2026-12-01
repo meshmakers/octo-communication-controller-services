@@ -46,6 +46,9 @@ internal abstract class PoolServiceTestsBase
         Substitute.For<ISecretDefaultProvisioningService>();
     /// <summary>AB#6418 — not shutting down by default.</summary>
     protected readonly IShutdownState ShutdownState = Substitute.For<IShutdownState>();
+
+    /// <summary>AB#10305 — no hostname conflict by default; the rules are covered by WorkloadHostnameClaimGuardTests.</summary>
+    protected readonly IWorkloadHostnameClaimGuard HostnameClaimGuard = Substitute.For<IWorkloadHostnameClaimGuard>();
     protected readonly IDeploymentSiteCachePublish PoolCachePublish;
     protected readonly DeploymentSiteTenant DeploymentSiteTenant;
     protected readonly DeploymentSiteService DeploymentSiteService;
@@ -116,6 +119,10 @@ internal abstract class PoolServiceTestsBase
             .GetAdapterDefaultAsync(Arg.Any<string>(), Arg.Any<OctoObjectId>())
             .Returns((RtServiceAccountConfiguration?)null);
 
+        HostnameClaimGuard
+            .FindConflictAsync(Arg.Any<string>(), Arg.Any<RtDeployableWorkload>(), Arg.Any<CancellationToken>())
+            .Returns((string?)null);
+
         DeploymentSiteService = new DeploymentSiteService(
             CommunicationRepository,
             DeploymentSiteCache,
@@ -130,7 +137,8 @@ internal abstract class PoolServiceTestsBase
             WorkloadLifecycleService,
             AdapterPoolMirrorProvisioningService,
             SecretDefaultProvisioningService,
-            ShutdownState);
+            ShutdownState,
+            HostnameClaimGuard);
     }
 
     [SuppressMessage("Non-substitutable member", "NS1004:Argument matcher used with a non-virtual member of a class.")]

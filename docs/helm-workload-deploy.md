@@ -133,6 +133,23 @@ are not overridable per workload by design. The chart's
 adapter charts itself, so the operator only needs to supply hostname +
 enabled — no chart change required.
 
+**A public hostname belongs to one tenant (AB#10305).** `WorkloadHostnameClaimGuard` runs in
+`EnsureWorkloadIsHelmDeployableAsync`, so at every deploy, explicit or reconciliation, before anything reaches the
+operator. It compares hostnames normalised (trimmed, no trailing dot, IDN as punycode, lower case) and refuses
+(`DeploymentSiteServiceException.WorkloadHostnameNotOwned`, recorded as `DeploymentState` Error):
+- a host whose first label is `data-<t>` deployed by any tenant but `<t>`: it is the host the System.Ai.Starter OIDC
+  client `octo-data-app` of tenant `<t>` trusts, claimed or not;
+- a host that a workload of another tenant claims, unless every claim on it is an Adapter (the shared
+  `adapter.<domain>` layout, one `/<tenantId>` path each, AB#5300 - the only exemption). When claims of several
+  tenants meet, the oldest claim (creation time, then tenant id) owns the host; a conflicting claim made before this
+  check existed is refused at its next deploy or reconcile;
+- a hostname that does not normalise, and any deploy while another tenant's workloads cannot be read (fails closed).
+The guard reads every enabled tenant's workloads live. The message never names the other tenant. The activator's
+`WorkloadHostnameIndex` applies the same rules to routing: normalised keys, no route for a reserved host of another
+tenant, and only the owner is routed on a host that is not a pure adapter layout. Entity writes (create and update
+of `Hostname`) go through the asset repository, which the controller does not see; deploy, reconcile and routing are
+where a hostname takes effect, so the rule is enforced there.
+
 **Workload event routing.** `NotifyWorkloadDeployedAsync` and
 `NotifyWorkloadUndeployedAsync` route only to the SignalR connection(s)
 that have registered the target `(tenantId, poolName)` via
