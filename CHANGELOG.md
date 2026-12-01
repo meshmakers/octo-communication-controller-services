@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- AB#10305 Fix (security, follow-up): a `publicUri` written as a bare host without a scheme (`accounting.example.com`,
+  as the meshmakers-app Accounting blueprint seeds it) is no longer refused. The hostname guard reads it as
+  `https://<host>` for the check only, with a warning naming tenant and workload, and applies the same rules (one
+  tenant per host, reserved `data-<t>.<platform domain>`, normalised spelling); the value handed to Helm is unchanged.
+  Another tenant's scheme-less `publicUri` now counts as its claim. Still refused: any other scheme (`http://`
+  included), userinfo, a port, a path, a query or fragment, and a value that is no valid DNS hostname.
 - AB#10305 Fix (security, follow-up): `adapter.<platform domain>` is for Adapters only, also while no adapter serves it,
   and an Adapter there may not set its own ingress path or `tenantId`. The hostname guard fails closed on an
   unresolvable placeholder or a non-text value in a host field, bounds `ValuesYaml` (64 KiB, 32 levels) before parsing

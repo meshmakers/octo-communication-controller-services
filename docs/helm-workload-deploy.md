@@ -133,12 +133,17 @@ are not overridable per workload by design. The chart's
 adapter charts itself, so the operator only needs to supply hostname +
 enabled — no chart change required.
 
-**A public hostname belongs to one tenant (AB#10305).** `WorkloadHostnameClaimGuard` runs in
+**A public hostname belongs to one tenant.** `WorkloadHostnameClaimGuard` runs in
 `EnsureWorkloadIsHelmDeployableAsync`, so at every deploy, explicit or reconciliation, before anything reaches the
 operator. It reads every public host the workload's release can serve: `Hostname` (with `IngressEnabled`), and the
 hosts its values set, `publicUri` and every key under `ingress` whose name contains "host", in `ValuesYaml` and in
 `Values` overrides (both rank above the operator's context values). `publicUri` must be exactly `https://<host>`
 (optionally a trailing slash), because the charts derive the Ingress host with `replace "https://" "" | trimSuffix "/"`.
+A bare host without a scheme (`accounting.example.com`, no path, port, userinfo, query or other scheme) is read as
+`https://<host>` for the check only - the charts render it as the same Ingress host - and goes through exactly the same
+rules below; the guard logs a warning naming tenant and workload, and the value handed to Helm stays as written
+(an app blueprint seeds such a value). Any other scheme, `http://` included,
+is refused.
 Hostnames are compared normalised (trimmed, no trailing dot, IDN as punycode, lower case). The deploy is refused
 (`DeploymentSiteServiceException.WorkloadHostnameNotOwned`) when:
 - a host is `data-<t>.<platform domain>` (a domain configured under `Domains`) and the tenant is not `<t>`: the
@@ -150,7 +155,7 @@ Hostnames are compared normalised (trimmed, no trailing dot, IDN as punycode, lo
   `adapter.<platform domain>`, which Adapters (not pools, not applications) of several tenants share, one
   `/<tenantId>` path each (AB#5300). No creation time decides (a tenant can write it): an Undeployed claim holds
   nothing, and the first tenant to deploy a free host keeps it;
-- a host does not normalise, `publicUri` is not `https://<host>`, a host-bearing override is secret, or the
+- a host does not normalise, `publicUri` is neither `https://<host>` nor a bare host, a host-bearing override is secret, or the
   `ValuesYaml` cannot be read or uses anchors, aliases or merge keys (Helm resolves them, this reader would not), or
   its `ingress` section is nested deeper than the reader follows;
 - an ingress annotation would add hosts or server configuration (`server-alias`, any `*-snippet`), in `Values` or
