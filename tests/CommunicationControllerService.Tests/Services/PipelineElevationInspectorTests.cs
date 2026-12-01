@@ -80,9 +80,62 @@ internal class PipelineElevationInspectorTests
               - type: ImportFromExcel@1
             """);
 
-        var elevated = PipelineElevationInspector.FindElevatedNodes(nodes, systemSessionWriteNodesElevated: false);
+        var elevated = PipelineElevationInspector.FindElevatedNodes(nodes, implicitElevation: false);
 
         await Assert.That(elevated).IsEmpty();
+    }
+
+    /// <summary>
+    ///     Nodes that call the MCP service with the service account's client token count as a ServiceAccount
+    ///     elevation: a client token is admitted to workloads, so such a node could rewrite one through the MCP
+    ///     generic entity tools. McpToolCall always; AnthropicAiQuery and LlmQuery when an MCP service account is
+    ///     configured and the calls are not delegated to the caller.
+    /// </summary>
+    [Test]
+    public async Task FindElevatedNodes_CountsTheServiceAccountMcpNodesAsServiceAccount()
+    {
+        var nodes = Parse(
+            """
+            transformations:
+              - type: McpToolCall@1
+                toolName: update_entity
+              - type: AnthropicAiQuery@1
+                mcpServiceAccountConfigName: ai-sa
+              - type: LlmQuery@1
+                mcpServiceAccountConfigName: ai-sa
+              - type: LlmQuery@1
+                mcpServiceAccountConfigName: ai-sa
+                identity: Caller
+              - type: AnthropicAiQuery@1
+                mcpServiceAccountConfigName: ai-sa
+                mcpDelegateToCaller: true
+              - type: AnthropicAiQuery@1
+                mcpServerUrl: https://mcp.example.com
+              - type: LlmQuery@1
+            """);
+
+        var elevated = PipelineElevationInspector.FindElevatedNodes(nodes);
+
+        await Assert.That(elevated.Select(n => n.Label)).IsEquivalentTo(new[]
+        {
+            "McpToolCall@1[0] (ServiceAccount)", "AnthropicAiQuery@1[0] (ServiceAccount)",
+            "LlmQuery@1[0] (ServiceAccount)"
+        });
+    }
+
+    [Test]
+    public async Task FindElevatedNodes_WithTheSwitchOff_LeavesTheServiceAccountMcpNodesAlone()
+    {
+        var nodes = Parse(
+            """
+            transformations:
+              - type: McpToolCall@1
+                toolName: update_entity
+              - type: LlmQuery@1
+                mcpServiceAccountConfigName: ai-sa
+            """);
+
+        await Assert.That(PipelineElevationInspector.FindElevatedNodes(nodes, implicitElevation: false)).IsEmpty();
     }
 
     [Test]

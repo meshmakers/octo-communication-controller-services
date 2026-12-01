@@ -103,11 +103,15 @@ with a node on `identity: ServiceAccount` or `System`, or an unrecognised identi
 is logged. Since System.Communication 4.22.0 the gate also counts the nodes that always write on a system session as a
 `System` elevation, whatever their `identity` says: the deprecated `ApplyChanges@1` and `ImportFromExcel@1`. A system
 session is never restricted by a type's `writeAccess`, so without this a pipeline deployed with `CommunicationManagement`
-alone could rewrite a workload or a Helm repository through such a node. `ApplyChanges@2` without an identity runs as the
-caller and is not elevated. Switches (section `ServiceAccountGuard`, both default `true`):
+alone could rewrite a workload or a Helm repository through such a node. It also counts the nodes that call the MCP
+service with the service account's client token as a `ServiceAccount` elevation: `McpToolCall@1` always, and
+`AnthropicAiQuery@1` / `LlmQuery@1` when `mcpServiceAccountConfigName` is set and the MCP calls are not delegated to the
+caller (an explicit `identity: Caller`, or `mcpDelegateToCaller: true`). A client token is admitted to workloads, so such
+a node could rewrite one through the MCP generic entity tools. `ApplyChanges@2` without an identity runs as the caller
+and is not elevated. Switches (section `ServiceAccountGuard`, both default `true`):
 `OCTO_SERVICEACCOUNTGUARD__CHECKELEVATION=false` turns the whole gate off;
-`OCTO_SERVICEACCOUNTGUARD__SYSTEMSESSIONWRITENODESELEVATED=false` only stops counting `ApplyChanges@1` and
-`ImportFromExcel@1` as elevated (the way back to the behaviour before 4.22.0, the rest of the gate stays on). Tests:
+`OCTO_SERVICEACCOUNTGUARD__IMPLICITELEVATION=false` only stops counting these nodes as elevated (the way back to the
+behaviour before 4.22.0, the rest of the gate stays on). Tests:
 `PipelineElevationInspectorTests`, `DeployPipelineElevationGateTests`.
 
 **Not guarded in `DeploymentSiteService.DeployWorkloadAsync`** (documented in place next to the lifecycle validation): that method also validates `Application`s, which execute no

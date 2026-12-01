@@ -12,13 +12,16 @@
   GraphQL, REST and the caller path of ImportRt for signed-in users and client-credentials services, blueprint seeds and
   the controller's own system sessions. The MCP generic entity tools need octo-mcp-service with the principal-kind fix
   (same work item, merged first): before it they open sessions without a principal kind and are refused too. The
-  compiled model needs engine 3.5.71 (was 3.5.67). Not covered: CK methods the
-  controller runs (also when a pipeline calls them through MCP tools) write on system sessions.
-- AB#10274 Fix (security): the deploy-time elevation gate counts `ApplyChanges@1` and `ImportFromExcel@1` as a `System`
-  elevation, because both always write on a system session, which `writeAccess` never restricts. A pipeline with such a
-  node now needs a caller holding `UserManagement` to deploy (a system-initiated deploy without a caller, such as a
-  blueprint seed, still passes). Switch: `OCTO_SERVICEACCOUNTGUARD__SYSTEMSESSIONWRITENODESELEVATED` (default `true`);
-  `false` restores the previous behaviour for these two nodes only. Migrate `ApplyChanges@1` to `ApplyChanges@2`.
+  compiled model needs engine 3.5.71 (was 3.5.67). Not covered by the block: CK methods the controller runs write on
+  system sessions.
+- AB#10274 Fix (security): the deploy-time elevation gate counts nodes that are elevated by construction.
+  `ApplyChanges@1` and `ImportFromExcel@1` always write on a system session, which `writeAccess` never restricts: a
+  `System` elevation. `McpToolCall@1`, and `AnthropicAiQuery@1` / `LlmQuery@1` with an MCP service account whose MCP
+  calls are not delegated to the caller, call the MCP service with the service account's client token, which may write
+  workloads through the generic entity tools: a `ServiceAccount` elevation. A pipeline with such a node now needs a caller
+  holding `UserManagement` to deploy (a system-initiated deploy without a caller, such as a blueprint seed, still passes).
+  Switch: `OCTO_SERVICEACCOUNTGUARD__IMPLICITELEVATION` (default `true`); `false` restores the previous behaviour for
+  these nodes only. Migrate `ApplyChanges@1` to `ApplyChanges@2`.
 - AB#10273 Fix: an Application reported `Deployed` by the operator gets `LastSuccessfulStatusAt` (and
   `ConsecutiveStatusFailures` 0), the time of the latest Deployed report (a redeploy or restore moves it forward). Until now only pipelines had it
   (AB#5618 status lines), so the time-to-first-app evaluation (octo-ai-services `ttfa_eval`) never saw a real

@@ -129,22 +129,41 @@ internal static class PipelineElevationInspector
     ];
 
     /// <summary>
+    /// The node that always calls the MCP service with the token of the pipeline's service account (a client token,
+    /// so the MCP session counts as <c>Client</c> and may write what a client may write, workloads included): a
+    /// <c>ServiceAccount</c> elevation whatever its <c>identity</c> says. Matched by name, any version.
+    /// </summary>
+    private const string McpToolCallNode = "McpToolCall";
+
+    /// <summary>
+    /// LLM nodes that open an MCP session with the service account's token when an MCP service account is configured
+    /// (<see cref="McpServiceAccountKey" />) and the node does not delegate the MCP calls to the caller (an explicit
+    /// <c>identity: Caller</c>, or <c>mcpDelegateToCaller: true</c>). Absent identity means the service account for
+    /// both. Matched by name, any version.
+    /// </summary>
+    private static readonly string[] ServiceAccountMcpLlmNodes = ["AnthropicAiQuery", "LlmQuery"];
+
+    private const string McpServiceAccountKey = "mcpServiceAccountConfigName";
+    private const string McpDelegateToCallerKey = "mcpDelegateToCaller";
+
+    /// <summary>
     /// Returns the elevated nodes among the parsed nodes, in document order: <c>ServiceAccount</c>, <c>System</c> and
     /// every unrecognised identity value (fail closed, see <see cref="FindUnrecognisedIdentityNodes" />). Only an
-    /// absent identity, <c>Caller</c> or <c>0</c> is not elevated. With <paramref name="systemSessionWriteNodesElevated" />
-    /// (the default) a node that always writes on a system session (<see cref="SystemSessionWriteNodes" />) is a
-    /// <c>System</c> elevation too.
+    /// absent identity, <c>Caller</c> or <c>0</c> is not elevated. With <paramref name="implicitElevation" /> (the
+    /// default) nodes elevated by construction count too (<see cref="ReadImplicitElevation" />): a node that always
+    /// writes on a system session is a <c>System</c> elevation, a node that calls the MCP service with the service
+    /// account's token a <c>ServiceAccount</c> elevation.
     /// </summary>
     public static IReadOnlyList<ElevatedNode> FindElevatedNodes(IReadOnlyList<PipelineNodeProperties> nodes,
-        bool systemSessionWriteNodesElevated = true)
+        bool implicitElevation = true)
     {
         var result = new List<ElevatedNode>();
         foreach (var node in nodes)
         {
             var identity = ReadElevatedIdentity(node);
-            if (identity == null && systemSessionWriteNodesElevated && IsSystemSessionWriteNode(node.NodeType))
+            if (identity == null && implicitElevation)
             {
-                identity = SystemIdentity;
+                identity = ReadImplicitElevation(node);
             }
 
             if (identity != null)
@@ -157,24 +176,31 @@ internal static class PipelineElevationInspector
     }
 
     /// <summary>
+    /// The elevation a node has by construction, whatever its <c>identity</c> says: <c>System</c> for a node that
+    /// always writes on a system session (<see cref="IsSystemSessionWriteNode" />), <c>ServiceAccount</c> for a node
+    /// that calls the MCP service with the service account's token (<see cref="CallsMcpAsServiceAccount" />), else
+    /// <c>null</c>.
+    /// </summary>
+    internal static string? ReadImplicitElevation(PipelineNodeProperties node)
+    {
+        if (IsSystemSessionWriteNode(node.NodeType))
+        {
+            return SystemIdentity;
+        }
+
+        return CallsMcpAsServiceAccount(node) ? ServiceAccountIdentity : null;
+    }
+
+    /// <summary>
     /// Whether <paramref name="nodeType" /> (<c>Name@Version</c>, as parsed) names a node that always writes on a
     /// system session (<see cref="SystemSessionWriteNodes" />).
     /// </summary>
     internal static bool IsSystemSessionWriteNode(string? nodeType)
     {
-        if (string.IsNullOrWhiteSpace(nodeType))
+        var (name, version) = SplitNodeType(nodeType);
+        if (name == null)
         {
             return false;
-        }
-
-        var trimmed = nodeType.Trim();
-        var at = trimmed.IndexOf('@');
-        var name = at < 0 ? trimmed : trimmed[..at].Trim();
-        int? version = null;
-        if (at >= 0 && int.TryParse(trimmed[(at + 1)..].Trim(), System.Globalization.NumberStyles.None,
-                System.Globalization.CultureInfo.InvariantCulture, out var parsed))
-        {
-            version = parsed;
         }
 
         foreach (var (systemName, firstSafeVersion) in SystemSessionWriteNodes)
@@ -189,6 +215,68 @@ internal static class PipelineElevationInspector
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Whether the node calls the MCP service with the pipeline's service-account token: <c>McpToolCall</c> always;
+    /// <c>AnthropicAiQuery</c> and <c>LlmQuery</c> when an MCP service account is configured (any non-blank value,
+    /// a non-text value counts as configured) and the MCP calls are not delegated to the caller.
+    /// </summary>
+    internal static bool CallsMcpAsServiceAccount(PipelineNodeProperties node)
+    {
+        var (name, _) = SplitNodeType(node.NodeType);
+        if (name == null)
+        {
+            return false;
+        }
+
+        if (string.Equals(name, McpToolCallNode, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (!ServiceAccountMcpLlmNodes.Any(n => string.Equals(name, n, StringComparison.OrdinalIgnoreCase)))
+        {
+            return false;
+        }
+
+        var serviceAccountConfigured = PropertiesNamed(node, McpServiceAccountKey)
+            .Any(v => v != null && (v is not string text || !string.IsNullOrWhiteSpace(text)));
+        if (!serviceAccountConfigured)
+        {
+            return false;
+        }
+
+        // Delegation to the caller only counts when it is stated unambiguously: an explicit identity of Caller (absent
+        // means the service account for these nodes), or mcpDelegateToCaller: true.
+        var explicitCaller = PropertiesNamed(node, IdentityKey).Any() &&
+                             ReadIdentity(node, out _) == NodeIdentity.Caller;
+        var delegateFlag = PropertiesNamed(node, McpDelegateToCallerKey).Any(v =>
+            v is true || (v is string text && string.Equals(text.Trim(), "true", StringComparison.OrdinalIgnoreCase)));
+        return !(explicitCaller || delegateFlag);
+    }
+
+    private static IEnumerable<object?> PropertiesNamed(PipelineNodeProperties node, string key) =>
+        node.Properties.Where(p => string.Equals(p.Key, key, StringComparison.OrdinalIgnoreCase)).Select(p => p.Value);
+
+    private static (string? Name, int? Version) SplitNodeType(string? nodeType)
+    {
+        if (string.IsNullOrWhiteSpace(nodeType))
+        {
+            return (null, null);
+        }
+
+        var trimmed = nodeType.Trim();
+        var at = trimmed.IndexOf('@');
+        var name = at < 0 ? trimmed : trimmed[..at].Trim();
+        int? version = null;
+        if (at >= 0 && int.TryParse(trimmed[(at + 1)..].Trim(), System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var parsed))
+        {
+            version = parsed;
+        }
+
+        return (name, version);
     }
 
     /// <summary>
