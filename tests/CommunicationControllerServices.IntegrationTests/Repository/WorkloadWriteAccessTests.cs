@@ -2,6 +2,7 @@ using FluentAssertions;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.IntegrationTests.Fixtures;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.System.Communication.v4;
+using Meshmakers.Octo.ConstructionKit.Models.System.Generated.System.v2;
 using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.Exchange;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Repositories;
@@ -125,6 +126,72 @@ public class WorkloadWriteAccessTests(CommunicationControllerFixture fixture)
             ]));
 
         ex.OperationResult.Messages.Should().Contain(m => m.MessageNumber == WriteAccessRefused);
+    }
+
+    [Theory]
+    [MemberData(nameof(PipelineSessions))]
+    public async Task PipelineSession_DeletingAnApplication_IsRefused_AndTheApplicationStays(string shape)
+    {
+        var application = await CreateAsSystemAsync(NewApplication());
+
+        var ex = await Assert.ThrowsAsync<RuntimeRepositoryException>(() => ApplyAsync(PipelineSession(shape),
+            [EntityUpdateInfo<RtApplication>.CreateDelete(application.ToRtEntityId())]));
+
+        ex.OperationResult.Messages.Should().Contain(m => m.MessageNumber == WriteAccessRefused);
+        (await ReadAsync<RtApplication>(application.RtId)).Should().NotBeNull();
+    }
+
+    /// <summary>
+    ///     An association change is a write of both ends: creating an unrestricted Pipeline with its (mandatory) Executes
+    ///     edge to a restricted Adapter is refused for a pipeline session because of the Adapter end, and allowed for a
+    ///     client. The DataFlow end (ParentChild) is unrestricted.
+    /// </summary>
+    [Theory]
+    [InlineData(RtPrincipalKind.Unknown, false)]
+    [InlineData(RtPrincipalKind.Client, true)]
+    public async Task LinkingAPipelineToAnAdapter_FollowsTheAdaptersWriteAccess(RtPrincipalKind kind, bool admitted)
+    {
+        var adapter = await CreateAsSystemAsync(await NewAdapterAsync());
+        var dataFlow = await CreateAsSystemAsync(new RtDataFlow
+        {
+            RtId = OctoObjectId.GenerateNewId(),
+            CkTypeId = SystemCommunicationCkIds.RtCkDataFlowTypeId,
+            Name = $"write-access-dataflow-{Guid.NewGuid():N}"
+        });
+        var pipeline = new RtPipeline
+        {
+            RtId = OctoObjectId.GenerateNewId(),
+            CkTypeId = SystemCommunicationCkIds.RtCkPipelineTypeId,
+            Name = $"write-access-pipeline-{Guid.NewGuid():N}",
+            Enabled = true,
+            DeploymentState = RtDeploymentStateEnum.Undeployed,
+            PipelineDefinition = "name: test"
+        };
+        var pipelineId = new RtEntityId(SystemCommunicationCkIds.RtCkPipelineTypeId, pipeline.RtId);
+        var session = kind == RtPrincipalKind.Unknown
+            ? PipelineSession("service-account")
+            : RtSecurityContext.ForUser("caller", ["CommunicationManagement"], kind);
+        List<EntityUpdateInfo<RtPipeline>> insert = [EntityUpdateInfo<RtPipeline>.CreateInsert(pipeline)];
+        List<AssociationUpdateInfo> links =
+        [
+            AssociationUpdateInfo.CreateInsert(pipelineId,
+                new RtEntityId(SystemCommunicationCkIds.RtCkDataFlowTypeId, dataFlow.RtId),
+                SystemCkIds.RtCkParentChildRoleId),
+            AssociationUpdateInfo.CreateInsert(pipelineId, adapter.ToRtEntityId(),
+                SystemCommunicationCkIds.RtCkExecutesRoleId)
+        ];
+
+        if (admitted)
+        {
+            await ApplyAsync(session, insert, links);
+            (await ReadAsync<RtPipeline>(pipeline.RtId)).Should().NotBeNull();
+        }
+        else
+        {
+            var ex = await Assert.ThrowsAsync<RuntimeRepositoryException>(() => ApplyAsync(session, insert, links));
+            ex.OperationResult.Messages.Should().Contain(m => m.MessageNumber == WriteAccessRefused);
+            (await ReadAsync<RtPipeline>(pipeline.RtId)).Should().BeNull();
+        }
     }
 
     [Theory]

@@ -61,9 +61,14 @@ System.Communication 4.16.0 is the first `ckLanguage: 2` release of the model, a
   an association change with one of them at either end counts as a write of it. Blueprint seeds (system path of the RT
   import) and the controller's own sessions (system sessions) are not restricted; GraphQL, REST and the caller path of
   ImportRt take the principal kind from the caller's token in the asset repository. A derived type may narrow the block
-  but never widen it. A node on `identity: System` runs on a system session and is gated at deploy time instead
-  (`UserManagement`, `DeployPipelineElevationGateTests`). Tests: `WorkloadWriteAccessTests` (integration, real MongoDB)
-  and `SystemCommunicationCkLanguage2Tests.WorkloadsAndHelmRepositories_AreWritableOnlyByInteractiveAndClientPrincipals`.
+  but never widen it. What the block does not cover: a node on `identity: System` and the nodes that always write on a
+  system session (`ApplyChanges@1`, `ImportFromExcel@1`) run on system sessions; the deploy-time elevation gate requires
+  `UserManagement` for them instead (`docs/pipeline-service-account-identity.md`). A pipeline that calls MCP tools
+  (`McpToolCall@1`) reaches the controller's CK methods, which write on system sessions, and is not covered by this
+  block either. The pipeline side depends on the mesh adapter opening pipeline sessions without a principal kind; a
+  change there that sets `Client` for a pipeline's service account would switch the restriction off for pipelines.
+  Tests: `WorkloadWriteAccessTests` (integration, real MongoDB) and
+  `SystemCommunicationCkLanguage2Tests.WorkloadsAndHelmRepositories_AreWritableOnlyByInteractiveAndClientPrincipals`.
 - **Engine.** The model itself needs `minEngineVersion` 3.5.1, but the compiler stamps the maximum over the model and its
   dependencies: since System.Bot's async `Dump` method the compiled model carried 3.5.67, since 4.22.0 (`writeAccess`) 3.5.71; the model is published under `ck-models/v3/` only. Keep it there:
   an explicit `authorization.dataAccess` on any method raises it to 3.5.40 (`CkEngineVersion.DataAccessMinEngineVersion`), a

@@ -44,4 +44,14 @@ internal class ServiceAccountGuardOptions
     ///     confused-deputy lint (AB#5128 part 2) is advisory and runs independently of this flag.
     /// </summary>
     public bool CheckElevation { get; set; } = true;
+
+    /// <summary>
+    ///     Whether the elevation gate (<see cref="CheckElevation" />) also counts the nodes that always write on a system
+    ///     session as a <c>System</c> elevation: the deprecated <c>ApplyChanges@1</c> and <c>ImportFromExcel@1</c>. A
+    ///     system session is never restricted by a type's <c>writeAccess</c>, so without this a pipeline deployed by a
+    ///     caller without the elevation role could rewrite a workload or a Helm repository through such a node. Default
+    ///     <c>true</c>; set <c>OCTO_SERVICEACCOUNTGUARD__SYSTEMSESSIONWRITENODESELEVATED=false</c> to deploy such pipelines
+    ///     again without the elevation role (the rest of the gate stays on).
+    /// </summary>
+    public bool SystemSessionWriteNodesElevated { get; set; } = true;
 }

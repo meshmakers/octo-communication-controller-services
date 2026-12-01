@@ -114,16 +114,39 @@ internal static class PipelineElevationInspector
     };
 
     /// <summary>
+    /// Nodes that write arbitrary entities on a system session by design, whatever their <c>identity</c> says: the
+    /// deprecated <c>ApplyChanges@1</c> (frozen as "system by decision"; <c>ApplyChanges@2</c> carries an identity) and
+    /// <c>ImportFromExcel@1</c> (construction kit types and names come from the sheet). A system session is never
+    /// restricted by a type's <c>writeAccess</c>, so such a node could rewrite a workload or a Helm repository; the
+    /// deploy gate therefore treats it as a <c>System</c> elevation. Matched by name, ignoring case; the version only
+    /// excludes <c>ApplyChanges@2</c> and later, and a missing or unreadable version counts as the system variant
+    /// (fail closed).
+    /// </summary>
+    private static readonly (string Name, int? FirstSafeVersion)[] SystemSessionWriteNodes =
+    [
+        ("ApplyChanges", 2),
+        ("ImportFromExcel", null)
+    ];
+
+    /// <summary>
     /// Returns the elevated nodes among the parsed nodes, in document order: <c>ServiceAccount</c>, <c>System</c> and
     /// every unrecognised identity value (fail closed, see <see cref="FindUnrecognisedIdentityNodes" />). Only an
-    /// absent identity, <c>Caller</c> or <c>0</c> is not elevated.
+    /// absent identity, <c>Caller</c> or <c>0</c> is not elevated. With <paramref name="systemSessionWriteNodesElevated" />
+    /// (the default) a node that always writes on a system session (<see cref="SystemSessionWriteNodes" />) is a
+    /// <c>System</c> elevation too.
     /// </summary>
-    public static IReadOnlyList<ElevatedNode> FindElevatedNodes(IReadOnlyList<PipelineNodeProperties> nodes)
+    public static IReadOnlyList<ElevatedNode> FindElevatedNodes(IReadOnlyList<PipelineNodeProperties> nodes,
+        bool systemSessionWriteNodesElevated = true)
     {
         var result = new List<ElevatedNode>();
         foreach (var node in nodes)
         {
             var identity = ReadElevatedIdentity(node);
+            if (identity == null && systemSessionWriteNodesElevated && IsSystemSessionWriteNode(node.NodeType))
+            {
+                identity = SystemIdentity;
+            }
+
             if (identity != null)
             {
                 result.Add(new ElevatedNode(node.NodeType, node.NodeIndex, identity));
@@ -131,6 +154,41 @@ internal static class PipelineElevationInspector
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="nodeType" /> (<c>Name@Version</c>, as parsed) names a node that always writes on a
+    /// system session (<see cref="SystemSessionWriteNodes" />).
+    /// </summary>
+    internal static bool IsSystemSessionWriteNode(string? nodeType)
+    {
+        if (string.IsNullOrWhiteSpace(nodeType))
+        {
+            return false;
+        }
+
+        var trimmed = nodeType.Trim();
+        var at = trimmed.IndexOf('@');
+        var name = at < 0 ? trimmed : trimmed[..at].Trim();
+        int? version = null;
+        if (at >= 0 && int.TryParse(trimmed[(at + 1)..].Trim(), System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var parsed))
+        {
+            version = parsed;
+        }
+
+        foreach (var (systemName, firstSafeVersion) in SystemSessionWriteNodes)
+        {
+            if (!string.Equals(name, systemName, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            // A version at or above the first safe one is not the system variant; anything else is (fail closed).
+            return firstSafeVersion == null || version == null || version < firstSafeVersion;
+        }
+
+        return false;
     }
 
     /// <summary>

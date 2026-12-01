@@ -2,9 +2,9 @@ $schema: https://schemas.meshmakers.cloud/construction-kit-meta.schema.json
 compatibility:
   acknowledge:
     - change: "Type:DeployableWorkload-1#Modified:writeAccess"
-      reason: "Security: workloads (Adapter, Application, AdapterPool via DeployableWorkload) are written only by Interactive and Client principals; pipeline sessions (principal kind Unknown) are refused with message 144, so a pipeline cannot rewrite a chart, values, image or ReceivesClusterSecrets. Blueprint seeds and system sessions are not restricted."
+      reason: "Security: workloads (Adapter, Application, AdapterPool via DeployableWorkload) are written only by Interactive and Client principals; pipeline sessions (principal kind Unknown) are refused with message 144, so a pipeline session cannot rewrite a chart, values, image or ReceivesClusterSecrets. Blueprint seeds and system sessions are not restricted."
     - change: "Type:HelmRepositoryConfiguration-1#Modified:writeAccess"
-      reason: "Security: the Helm repository a workload is pulled from is written only by Interactive and Client principals; pipeline sessions (principal kind Unknown) are refused with message 144, so a pipeline cannot point a workload at another chart repository. Blueprint seeds and system sessions are not restricted."
+      reason: "Security: the Helm repository a workload is pulled from is written only by Interactive and Client principals; pipeline sessions (principal kind Unknown) are refused with message 144, so a pipeline session cannot point a workload at another chart repository. Blueprint seeds and system sessions are not restricted."
 # 4.22.0 restricts who may write workloads and Helm repositories: writeAccess { principals: [Interactive, Client] } on
 # DeployableWorkload (inherited by Adapter, Application, AdapterPool) and HelmRepositoryConfiguration. A Minor with two
 # acknowledgements (SemVer row T8, valid for this release only). A pipeline session carries no principal kind and is

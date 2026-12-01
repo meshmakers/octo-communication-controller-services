@@ -1718,7 +1718,8 @@ internal class AdapterService(
 
         await ReportCallerDataDrivenTargetTenantWarningsAsync(tenantId, pipelineRtEntityId, nodes);
 
-        var elevatedNodes = PipelineElevationInspector.FindElevatedNodes(nodes);
+        var elevatedNodes = PipelineElevationInspector.FindElevatedNodes(nodes,
+            serviceAccountGuardOptions.Value.SystemSessionWriteNodesElevated);
         if (elevatedNodes.Count == 0)
         {
             return;

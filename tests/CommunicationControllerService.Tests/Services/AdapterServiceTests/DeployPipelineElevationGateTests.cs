@@ -214,10 +214,10 @@ internal class DeployPipelineElevationGateTests : AdapterServiceTestsBase
     }
 
     // ---- System.Communication 4.22.0 refuses every pipeline session that carries no principal
-    // kind when it writes a workload or a Helm repository. A node on Identity=System runs on a system session, which
-    // writeAccess never restricts by design, so the only thing between a pipeline deployed by an agent (the System
-    // Builder's deploy_pipeline, which reaches the controller as a CK method caller with the builder's roles) and a
-    // rewritten Application is this gate.
+    // kind when it writes a workload or a Helm repository. A node on Identity=System, and a node that always writes on a
+    // system session (ApplyChanges@1, ImportFromExcel@1), runs on a system session, which writeAccess never restricts by
+    // design; for a pipeline deployed by an agent (the System Builder's deploy_pipeline, which reaches the controller as a
+    // CK method caller with the builder's roles) this gate stops such a node from rewriting an Application.
 
     // The builder-shaped attack: an ApplyChanges node elevated to System that rewrites an Application's chart, values
     // and secrets flag.
@@ -260,6 +260,72 @@ internal class DeployPipelineElevationGateTests : AdapterServiceTestsBase
         await Assert.That(ex!.Message).Contains("UserManagement");
         await AdapterHubCallbacks.DidNotReceiveWithAnyArgs()
             .AdapterConfigurationUpdatedAsync(Arg.Any<string>(), Arg.Any<AdapterConfigurationDto>());
+    }
+
+    // The same attack through the deprecated ApplyChanges@1, which has no identity key and always writes on a system
+    // session.
+    private const string BuilderApplyChangesV1ApplicationWriteDefinition =
+        """
+        triggers:
+          - type: FromHttpRequest@2
+            method: Post
+            path: /rewrite-app
+        transformations:
+          - type: CreateUpdateInfo@1
+            targetPath: $.updates
+            ckTypeId: System.Communication/Application
+            rtIdPath: $.body.rtId
+            attributeUpdates:
+              - attributeName: ChartName
+                valuePath: $.body.chart
+          - type: ApplyChanges@1
+            entityUpdatesPath: $.updates
+        """;
+
+    [Test]
+    public async Task DeployPipelineAsync_ApplyChangesV1_WithoutUserManagement_IsRejectedAsSystemElevation()
+    {
+        var (adapter, _, pipeline) = ArrangeDeployablePipeline(BuilderApplyChangesV1ApplicationWriteDefinition);
+        using var caller = CommunicationMethodCaller.Begin(
+            new CkMethodPrincipal("system-builder-agent", ["CommunicationManagement"], ["octo_api"]), "token");
+
+        var ex = await Assert.ThrowsAsync<Exception>(async () =>
+            await AdapterService.DeployPipelineAsync(TenantId, adapter.ToRtEntityId(), pipeline.ToRtEntityId()));
+
+        using var _ = Assert.Multiple();
+        await Assert.That(ex!).IsTypeOf<AdapterServiceException>();
+        await Assert.That(ex!.Message).Contains("ApplyChanges@1");
+        await Assert.That(ex!.Message).Contains("System");
+        await Assert.That(ex!.Message).Contains("UserManagement");
+        await AdapterHubCallbacks.DidNotReceiveWithAnyArgs()
+            .AdapterConfigurationUpdatedAsync(Arg.Any<string>(), Arg.Any<AdapterConfigurationDto>());
+    }
+
+    [Test]
+    public async Task DeployPipelineAsync_ApplyChangesV1_WithUserManagement_Deploys()
+    {
+        var (adapter, _, pipeline) = ArrangeDeployablePipeline(BuilderApplyChangesV1ApplicationWriteDefinition);
+        using var caller = CommunicationMethodCaller.Begin(
+            new CkMethodPrincipal("method-user", ["CommunicationManagement", "UserManagement"], ["octo_api"]), "token");
+
+        await AdapterService.DeployPipelineAsync(TenantId, adapter.ToRtEntityId(), pipeline.ToRtEntityId());
+
+        await AdapterHubCallbacks.Received(1)
+            .AdapterConfigurationUpdatedAsync(TenantId, Arg.Any<AdapterConfigurationDto>());
+    }
+
+    [Test]
+    public async Task DeployPipelineAsync_ApplyChangesV1_SwitchOff_DeploysWithoutUserManagement()
+    {
+        var (adapter, _, pipeline) = ArrangeDeployablePipeline(BuilderApplyChangesV1ApplicationWriteDefinition);
+        GuardOptions.SystemSessionWriteNodesElevated = false;
+        using var caller = CommunicationMethodCaller.Begin(
+            new CkMethodPrincipal("method-user", ["CommunicationManagement"], ["octo_api"]), "token");
+
+        await AdapterService.DeployPipelineAsync(TenantId, adapter.ToRtEntityId(), pipeline.ToRtEntityId());
+
+        await AdapterHubCallbacks.Received(1)
+            .AdapterConfigurationUpdatedAsync(TenantId, Arg.Any<AdapterConfigurationDto>());
     }
 
     // ---- AB#9048 (Kassandra round 1): a deploy inside a System.Communication method handler has no HttpContext. The gate
