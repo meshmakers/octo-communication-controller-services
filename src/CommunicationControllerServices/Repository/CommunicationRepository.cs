@@ -1797,8 +1797,23 @@ internal class CommunicationRepository : ICommunicationRepository
         await SetApplicationDeploymentStateAsync(tenantId, [applicationRtEntityId], deploymentState, stateMessage);
     }
 
-    public async Task SetApplicationDeploymentStateAsync(string tenantId, ICollection<RtEntityId> applicationRtEntityIds,
-        RtDeploymentStateEnum deploymentState, string? stateMessage = null)
+    /// <inheritdoc />
+    public async Task SetApplicationDeployedFromReportAsync(string tenantId, RtEntityId applicationRtEntityId,
+        string? installedChartVersion)
+    {
+        await SetApplicationDeploymentStateAsync(tenantId, [applicationRtEntityId], RtDeploymentStateEnum.Deployed,
+            null, new DeployedChartVersionWrite(installedChartVersion));
+    }
+
+    public Task SetApplicationDeploymentStateAsync(string tenantId, ICollection<RtEntityId> applicationRtEntityIds,
+        RtDeploymentStateEnum deploymentState, string? stateMessage = null) =>
+        SetApplicationDeploymentStateAsync(tenantId, applicationRtEntityIds, deploymentState, stateMessage, null);
+
+    /// <summary>AB#10273: the DeployedChartVersion an operator report sets (its Version null clears it).</summary>
+    private sealed record DeployedChartVersionWrite(string? Version);
+
+    private async Task SetApplicationDeploymentStateAsync(string tenantId, ICollection<RtEntityId> applicationRtEntityIds,
+        RtDeploymentStateEnum deploymentState, string? stateMessage, DeployedChartVersionWrite? chartVersion)
     {
         var tenantRepository = await _systemContext.FindTenantRepositoryAsync(tenantId);
 
@@ -1814,6 +1829,13 @@ internal class CommunicationRepository : ICommunicationRepository
             };
             ApplyDeploymentErrorTracking(rtApplication, deploymentState, stateMessage);
             DeployableStatusTracking.ApplyWorkloadDeployed(rtApplication, deploymentState, DateTime.UtcNow);
+            // AB#10273: in the same update as the Deployed state and its LastSuccessfulStatusAt, so a reader never sees
+            // this report's state next to another deploy's version. Null clears a previous deploy's version (assigned
+            // null on a partial update is an explicit clear).
+            if (chartVersion != null)
+            {
+                rtApplication.DeployedChartVersion = chartVersion.Version;
+            }
 
             var entityUpdateInfoList = new List<EntityUpdateInfo<RtApplication>>();
             foreach (var applicationRtEntityId in applicationRtEntityIds)
@@ -1894,61 +1916,6 @@ internal class CommunicationRepository : ICommunicationRepository
         catch (Exception e)
         {
             throw CommunicationRepositoryException.CommonFailedSetWorkloadDeploymentWarning(tenantId, workload.RtId, e);
-        }
-    }
-
-    /// <inheritdoc />
-    public async Task SetWorkloadDeployedChartVersionAsync(string tenantId, RtDeployableWorkload workload,
-        string chartVersion)
-    {
-        var tenantRepository = await _systemContext.FindTenantRepositoryAsync(tenantId);
-
-        using var session = await tenantRepository.GetSessionAsync();
-        try
-        {
-            session.StartTransaction();
-
-            // Only this one attribute is assigned; everything else stays as persisted (partial update).
-            OperationResult operationResult = new();
-            switch (workload)
-            {
-                case RtAdapter:
-                    await tenantRepository.ApplyChangesAsync(session,
-                        [EntityUpdateInfo<RtAdapter>.CreateUpdate(
-                            new RtEntityId(SystemCommunicationCkIds.RtCkAdapterTypeId, workload.RtId),
-                            new RtAdapter { DeployedChartVersion = chartVersion })], operationResult);
-                    break;
-                case RtApplication:
-                    await tenantRepository.ApplyChangesAsync(session,
-                        [EntityUpdateInfo<RtApplication>.CreateUpdate(
-                            new RtEntityId(SystemCommunicationCkIds.RtCkApplicationTypeId, workload.RtId),
-                            new RtApplication { DeployedChartVersion = chartVersion })], operationResult);
-                    break;
-                case RtAdapterPool:
-                    await tenantRepository.ApplyChangesAsync(session,
-                        [EntityUpdateInfo<RtAdapterPool>.CreateUpdate(
-                            new RtEntityId(SystemCommunicationCkIds.RtCkAdapterPoolTypeId, workload.RtId),
-                            new RtAdapterPool { DeployedChartVersion = chartVersion })], operationResult);
-                    break;
-                default:
-                    throw new InvalidOperationException(
-                        $"Unsupported workload type '{workload.GetType().Name}' for DeployedChartVersion");
-            }
-
-            if (operationResult.HasErrors || operationResult.HasFatalErrors)
-            {
-                throw CommunicationRepositoryException.CommonOperationFailed(operationResult);
-            }
-
-            await session.CommitTransactionAsync();
-        }
-        catch (CommunicationRepositoryException)
-        {
-            throw;
-        }
-        catch (Exception e)
-        {
-            throw CommunicationRepositoryException.CommonFailedSetWorkloadDeployedChartVersion(tenantId, workload.RtId, e);
         }
     }
 

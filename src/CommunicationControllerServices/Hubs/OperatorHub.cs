@@ -543,31 +543,25 @@ public class OperatorHub : Hub, IOperatorHub
                 return;
             }
 
-            // AB#10273: the installed chart version is written BEFORE the Deployed state, so a reader that sees the
-            // Deployed state of this report (with its LastSuccessfulStatusAt) also sees the version. A failed write is
-            // logged and does not keep the state from being persisted.
-            if (installedChartVersion != null)
-            {
-                try
-                {
-                    await _communicationRepository.SetWorkloadDeployedChartVersionAsync(status.TenantId, workload,
-                        installedChartVersion);
-                }
-                catch (Exception ex)
-                {
-                    Logger.Warn(ex,
-                        "Failed to persist the installed chart version of workload '{WorkloadRtId}' (tenant '{TenantId}')",
-                        status.WorkloadRtId, status.TenantId);
-                }
-            }
-
             switch (workload)
             {
                 case RtApplication:
                     {
                         var rtEntityId = new RtEntityId(SystemCommunicationCkIds.RtCkApplicationTypeId, workloadRtId);
-                        await _communicationRepository.SetApplicationDeploymentStateAsync(
-                            status.TenantId, rtEntityId, newState, status.StatusMessage);
+                        if (status.Success)
+                        {
+                            // AB#10273: Deployed and the installed chart version of THIS report in one update; a
+                            // missing or unusable version clears the previous deploy's, so it is never reported as
+                            // this deploy's.
+                            await _communicationRepository.SetApplicationDeployedFromReportAsync(
+                                status.TenantId, rtEntityId, installedChartVersion);
+                        }
+                        else
+                        {
+                            await _communicationRepository.SetApplicationDeploymentStateAsync(
+                                status.TenantId, rtEntityId, newState, status.StatusMessage);
+                        }
+
                         break;
                     }
                 // 🔴 AB#4924 — before RtAdapter, and present at all. An adapter pool is the third

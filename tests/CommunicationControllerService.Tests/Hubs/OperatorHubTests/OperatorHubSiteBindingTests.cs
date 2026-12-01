@@ -146,7 +146,8 @@ internal class OperatorHubSiteBindingTests : IDisposable
 
         await _hub.ReportWorkloadDeploymentStatusAsync(new WorkloadDeploymentStatusDto
         {
-            TenantId = OtherTenant, WorkloadRtId = WorkloadRtId, WorkloadName = "w", Success = true
+            TenantId = OtherTenant, WorkloadRtId = WorkloadRtId, WorkloadName = "w", Success = true,
+            InstalledChartVersion = "1.0.0"
         });
         await _hub.ReportWorkloadDeploymentProgressAsync(new WorkloadDeploymentProgressDto
         {
@@ -160,6 +161,8 @@ internal class OperatorHubSiteBindingTests : IDisposable
         await _repository.DidNotReceive().SetAdapterDeploymentStateAsync(Arg.Any<string>(), Arg.Any<RtEntityId>(),
             Arg.Any<RtDeploymentStateEnum>(), Arg.Any<string?>());
         await _workloadLifecycleService.DidNotReceiveWithAnyArgs().OnScaleStatusReportedAsync(default!);
+        // AB#10273: nor its installed chart version (the gate returns before any write).
+        await _repository.DidNotReceiveWithAnyArgs().SetApplicationDeployedFromReportAsync(default!, default, default);
     }
 
     /// <summary>Abuse case 7 (regression): the owning connection's reports are still written.</summary>

@@ -25,10 +25,11 @@
   these nodes only. Migrate `ApplyChanges@1` to `ApplyChanges@2`.
 - AB#10273 New (Tyr's condition 2): the operator's report of a successful deploy carries the chart version helm
   actually installed (`WorkloadDeploymentStatusDto.InstalledChartVersion`, octo-sdk), and the controller stores it on
-  the workload as `DeployedChartVersion` (System.Communication 4.23.0), written before the `Deployed` state so a reader
-  of that state sees the version too. The value is trimmed and taken over only without whitespace or control
-  characters and up to 128 characters; a failed deploy or an older operator leaves it unchanged, and a failed write
-  does not keep the state from being persisted. MCP records it in the ActionRecord of a confirmed agent deploy.
+  the Application as `DeployedChartVersion` (System.Communication 4.23.0, MethodOnly) in the same update as the
+  `Deployed` state and its `LastSuccessfulStatusAt` (`SetApplicationDeployedFromReportAsync`), so a reader never pairs
+  this state with another deploy's version. The value is trimmed and taken over only without whitespace or control
+  characters and up to 128 characters; a successful report without a usable version (or from an older operator)
+  clears it, a failed deploy leaves it unchanged. MCP records it in the ActionRecord of a confirmed agent deploy.
 - AB#10273 Fix: an Application reported `Deployed` by the operator gets `LastSuccessfulStatusAt` (and
   `ConsecutiveStatusFailures` 0), the time of the latest Deployed report (a redeploy or restore moves it forward). Until now only pipelines had it
   (AB#5618 status lines), so the time-to-first-app evaluation (octo-ai-services `ttfa_eval`) never saw a real

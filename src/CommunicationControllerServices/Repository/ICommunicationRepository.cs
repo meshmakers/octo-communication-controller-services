@@ -559,13 +559,17 @@ public interface ICommunicationRepository
     Task SetWorkloadDeploymentWarningAsync(string tenantId, RtDeployableWorkload workload, string? warning);
 
     /// <summary>
-    /// AB#10273: writes <c>DeployedChartVersion</c> of a deployable workload (Adapter, Application or AdapterPool) -
-    /// the chart version helm installed, from the operator's report of a successful deploy. Touches nothing else.
+    /// AB#10273: the operator's report of a successful deploy of an Application: sets <c>Deployed</c> (with
+    /// <c>LastSuccessfulStatusAt</c>, as <see cref="SetApplicationDeploymentStateAsync(string, RtEntityId, RtDeploymentStateEnum, string?)" />)
+    /// and <c>DeployedChartVersion</c> to the installed chart version of that report - in one update, so a reader never
+    /// sees this state next to another deploy's version. A null version (missing, unusable, an older operator) clears
+    /// the previous deploy's version.
     /// </summary>
     /// <param name="tenantId">Tenant identifier</param>
-    /// <param name="workload">The workload; its concrete type selects the entity type</param>
-    /// <param name="chartVersion">The installed chart version (validated by the caller)</param>
-    Task SetWorkloadDeployedChartVersionAsync(string tenantId, RtDeployableWorkload workload, string chartVersion);
+    /// <param name="applicationRtEntityId">The Application</param>
+    /// <param name="installedChartVersion">The validated installed chart version, or null</param>
+    Task SetApplicationDeployedFromReportAsync(string tenantId, RtEntityId applicationRtEntityId,
+        string? installedChartVersion);
 
     /// <summary>
     /// Gets the pool of a communication adapter

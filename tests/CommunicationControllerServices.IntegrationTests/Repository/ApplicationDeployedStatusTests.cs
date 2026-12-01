@@ -21,24 +21,38 @@ namespace Meshmakers.Octo.Backend.CommunicationControllerServices.IntegrationTes
 public class ApplicationDeployedStatusTests(CommunicationControllerFixture fixture)
 {
     /// <summary>
-    /// AB#10273 (Tyr's condition 2): the chart version the operator reports as installed is stored as
-    /// DeployedChartVersion, next to (not instead of) the ChartVersion the workload asks for, and nothing else changes.
+    /// AB#10273 (Tyr's condition 2): the operator's report of a successful deploy stores Deployed, its
+    /// LastSuccessfulStatusAt and the installed chart version in ONE update, next to (not instead of) the ChartVersion
+    /// the workload asks for. A later report without a version clears it, so a reader never pairs a newer Deployed
+    /// state with an older deploy's version (Kassandra, blocking finding of set 2).
     /// </summary>
     [Fact]
-    public async Task SetWorkloadDeployedChartVersionAsync_StoresTheInstalledVersion_AndKeepsChartVersion()
+    public async Task SetApplicationDeployedFromReportAsync_StoresStateAndVersionTogether_AndAMissingVersionClearsIt()
     {
         var repository = fixture.GetService<ICommunicationRepository>();
         var app = await CreateApplicationAsync();
         try
         {
-            var workload = new RtApplication { RtId = app.RtId, CkTypeId = SystemCommunicationCkIds.RtCkApplicationTypeId };
-
-            await repository.SetWorkloadDeployedChartVersionAsync(fixture.TestTenantId, workload, "0.1.261201005");
+            var before = DateTime.UtcNow.AddSeconds(-1);
+            await repository.SetApplicationDeployedFromReportAsync(fixture.TestTenantId, app, "0.1.261201005");
 
             var stored = await ReadAsync(app);
+            stored.DeploymentState.Should().Be(RtDeploymentStateEnum.Deployed);
+            stored.LastSuccessfulStatusAt.Should().NotBeNull().And.BeOnOrAfter(before);
             stored.DeployedChartVersion.Should().Be("0.1.261201005");
             stored.ChartVersion.Should().Be("3.5.89", "the requested version is not touched");
-            stored.DeploymentState.Should().NotBe(RtDeploymentStateEnum.Deployed, "the state is written separately");
+
+            await repository.SetApplicationDeployedFromReportAsync(fixture.TestTenantId, app, null);
+
+            (await ReadAsync(app)).DeployedChartVersion.Should()
+                .BeNullOrEmpty("a report without a version must not leave the previous deploy's version");
+
+            await repository.SetApplicationDeploymentStateAsync(fixture.TestTenantId, app, RtDeploymentStateEnum.Pending);
+            await repository.SetApplicationDeployedFromReportAsync(fixture.TestTenantId, app, "0.1.261201006");
+            await repository.SetApplicationDeploymentStateAsync(fixture.TestTenantId, app, RtDeploymentStateEnum.Error,
+                "later failure");
+            (await ReadAsync(app)).DeployedChartVersion.Should()
+                .Be("0.1.261201006", "other state writes never touch the installed version");
         }
         finally
         {
@@ -76,10 +90,27 @@ public class ApplicationDeployedStatusTests(CommunicationControllerFixture fixtu
         var import = () => fixture.GetService<IImportRtModelCommand>()
             .ImportTextAsync(tenantRepository, yaml, ImportStrategy.Upsert);
 
-        await import.Should().ThrowAsync<Exception>("a MethodOnly attribute is written by no import");
+        (await import.Should().ThrowAsync<Exception>("a MethodOnly attribute is written by no import"))
+            .Which.ToString().Should().Contain("DeployedChartVersion", "the refusal names the restricted attribute");
         var app = new RtEntityId(SystemCommunicationCkIds.RtCkApplicationTypeId, rtId);
-        using var session = await tenantRepository.GetSessionAsync();
-        (await tenantRepository.GetRtEntityByRtIdAsync(session, app)).Should().BeNull("the import wrote nothing");
+        using (var session = await tenantRepository.GetSessionAsync())
+        {
+            (await tenantRepository.GetRtEntityByRtIdAsync(session, app)).Should().BeNull("the import wrote nothing");
+        }
+
+        // Positive control: the same file without that attribute imports.
+        try
+        {
+            await fixture.GetService<IImportRtModelCommand>().ImportTextAsync(tenantRepository,
+                yaml.Replace("\n      - id: System.Communication/DeployedChartVersion\n        value: 9.9.9", string.Empty),
+                ImportStrategy.Upsert);
+            using var session = await tenantRepository.GetSessionAsync();
+            (await tenantRepository.GetRtEntityByRtIdAsync(session, app)).Should().NotBeNull();
+        }
+        finally
+        {
+            await DeleteApplicationAsync(app);
+        }
     }
 
     [Fact]
