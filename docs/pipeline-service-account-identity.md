@@ -107,7 +107,9 @@ alone could rewrite a workload or a Helm repository through such a node. It also
 service with the service account's client token as a `ServiceAccount` elevation: `McpToolCall@1` always, and
 `AnthropicAiQuery@1` / `LlmQuery@1` when `mcpServiceAccountConfigName` is set and the MCP calls are not delegated to the
 caller (an explicit `identity: Caller`, or `mcpDelegateToCaller: true`). A client token is admitted to workloads, so such
-a node could rewrite one through the MCP generic entity tools. `ApplyChanges@2` without an identity runs as the caller
+a node could rewrite one through the MCP generic entity tools. `DeployPipeline@1` deploys another pipeline through
+the controller as a service account, so the nested deploy is judged by that account's roles instead of the caller's; it
+counts as a `ServiceAccount` elevation too. `ApplyChanges@2` without an identity runs as the caller
 and is not elevated. Switches (section `ServiceAccountGuard`, both default `true`):
 `OCTO_SERVICEACCOUNTGUARD__CHECKELEVATION=false` turns the whole gate off;
 `OCTO_SERVICEACCOUNTGUARD__IMPLICITELEVATION=false` only stops counting these nodes as elevated (the way back to the

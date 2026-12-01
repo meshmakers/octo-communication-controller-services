@@ -353,6 +353,27 @@ internal class DeployPipelineElevationGateTests : AdapterServiceTestsBase
             mcpToolNames: [update_entity]
         """;
 
+    private const string DeployPipelineDefinition =
+        """
+        triggers:
+          - type: FromHttpRequest@2
+            method: Post
+            path: /deploy
+        transformations:
+          - type: DeployPipeline@1
+            serviceAccountConfigName: privileged-sa
+        """;
+
+    private const string ImportFromExcelDefinition =
+        """
+        triggers:
+          - type: FromHttpRequest@2
+            method: Post
+            path: /excel
+        transformations:
+          - type: ImportFromExcel@1
+        """;
+
     private const string LlmQueryMcpDefinition =
         """
         triggers:
@@ -366,6 +387,7 @@ internal class DeployPipelineElevationGateTests : AdapterServiceTestsBase
         """;
 
     [Test]
+    [Arguments("DeployPipeline@1", DeployPipelineDefinition)]
     [Arguments("McpToolCall@1", McpToolCallDefinition)]
     [Arguments("AnthropicAiQuery@1", AnthropicAiQueryMcpDefinition)]
     [Arguments("LlmQuery@1", LlmQueryMcpDefinition)]
@@ -386,6 +408,23 @@ internal class DeployPipelineElevationGateTests : AdapterServiceTestsBase
         await Assert.That(ex!.Message).Contains("UserManagement");
         await AdapterHubCallbacks.DidNotReceiveWithAnyArgs()
             .AdapterConfigurationUpdatedAsync(Arg.Any<string>(), Arg.Any<AdapterConfigurationDto>());
+    }
+
+    [Test]
+    public async Task DeployPipelineAsync_ImportFromExcelV1_WithoutUserManagement_IsRejectedAsSystemElevation()
+    {
+        var (adapter, _, pipeline) = ArrangeDeployablePipeline(ImportFromExcelDefinition);
+        using var caller = CommunicationMethodCaller.Begin(
+            new CkMethodPrincipal("system-builder-agent", ["CommunicationManagement"], ["octo_api"]), "token");
+
+        var ex = await Assert.ThrowsAsync<Exception>(async () =>
+            await AdapterService.DeployPipelineAsync(TenantId, adapter.ToRtEntityId(), pipeline.ToRtEntityId()));
+
+        using var _ = Assert.Multiple();
+        await Assert.That(ex!).IsTypeOf<AdapterServiceException>();
+        await Assert.That(ex!.Message).Contains("ImportFromExcel@1");
+        await Assert.That(ex!.Message).Contains("System");
+        await Assert.That(ex!.Message).Contains("UserManagement");
     }
 
     [Test]

@@ -129,11 +129,13 @@ internal static class PipelineElevationInspector
     ];
 
     /// <summary>
-    /// The node that always calls the MCP service with the token of the pipeline's service account (a client token,
-    /// so the MCP session counts as <c>Client</c> and may write what a client may write, workloads included): a
-    /// <c>ServiceAccount</c> elevation whatever its <c>identity</c> says. Matched by name, any version.
+    /// Nodes that always call the platform with the token of a service account, whatever their <c>identity</c> says:
+    /// <c>McpToolCall</c> calls the MCP service (a client token, so the MCP session counts as <c>Client</c> and may
+    /// write what a client may write, workloads included); <c>DeployPipeline</c> deploys another pipeline through the
+    /// controller as that account, so the deploy gate judges the account's roles instead of the caller's. Both are a
+    /// <c>ServiceAccount</c> elevation. Matched by name, any version.
     /// </summary>
-    private const string McpToolCallNode = "McpToolCall";
+    private static readonly string[] ServiceAccountTokenNodes = ["McpToolCall", "DeployPipeline"];
 
     /// <summary>
     /// LLM nodes that open an MCP session with the service account's token when an MCP service account is configured
@@ -218,9 +220,9 @@ internal static class PipelineElevationInspector
     }
 
     /// <summary>
-    /// Whether the node calls the MCP service with the pipeline's service-account token: <c>McpToolCall</c> always;
-    /// <c>AnthropicAiQuery</c> and <c>LlmQuery</c> when an MCP service account is configured (any non-blank value,
-    /// a non-text value counts as configured) and the MCP calls are not delegated to the caller.
+    /// Whether the node calls the platform with a service-account token: <c>McpToolCall</c> and <c>DeployPipeline</c>
+    /// always; <c>AnthropicAiQuery</c> and <c>LlmQuery</c> when an MCP service account is configured (any non-blank
+    /// value, a non-text value counts as configured) and the MCP calls are not delegated to the caller.
     /// </summary>
     internal static bool CallsMcpAsServiceAccount(PipelineNodeProperties node)
     {
@@ -230,7 +232,7 @@ internal static class PipelineElevationInspector
             return false;
         }
 
-        if (string.Equals(name, McpToolCallNode, StringComparison.OrdinalIgnoreCase))
+        if (ServiceAccountTokenNodes.Any(n => string.Equals(name, n, StringComparison.OrdinalIgnoreCase)))
         {
             return true;
         }

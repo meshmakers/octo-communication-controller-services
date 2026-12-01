@@ -112,6 +112,8 @@ internal class PipelineElevationInspectorTests
               - type: AnthropicAiQuery@1
                 mcpServerUrl: https://mcp.example.com
               - type: LlmQuery@1
+              - type: DeployPipeline@1
+                pipelineRtIdPath: $.target
             """);
 
         var elevated = PipelineElevationInspector.FindElevatedNodes(nodes);
@@ -119,7 +121,7 @@ internal class PipelineElevationInspectorTests
         await Assert.That(elevated.Select(n => n.Label)).IsEquivalentTo(new[]
         {
             "McpToolCall@1[0] (ServiceAccount)", "AnthropicAiQuery@1[0] (ServiceAccount)",
-            "LlmQuery@1[0] (ServiceAccount)"
+            "LlmQuery@1[0] (ServiceAccount)", "DeployPipeline@1[0] (ServiceAccount)"
         });
     }
 

@@ -18,7 +18,8 @@
   `ApplyChanges@1` and `ImportFromExcel@1` always write on a system session, which `writeAccess` never restricts: a
   `System` elevation. `McpToolCall@1`, and `AnthropicAiQuery@1` / `LlmQuery@1` with an MCP service account whose MCP
   calls are not delegated to the caller, call the MCP service with the service account's client token, which may write
-  workloads through the generic entity tools: a `ServiceAccount` elevation. A pipeline with such a node now needs a caller
+  workloads through the generic entity tools, and `DeployPipeline@1` deploys another pipeline as a service account
+  (the nested deploy is judged by that account's roles): a `ServiceAccount` elevation. A pipeline with such a node now needs a caller
   holding `UserManagement` to deploy (a system-initiated deploy without a caller, such as a blueprint seed, still passes).
   Switch: `OCTO_SERVICEACCOUNTGUARD__IMPLICITELEVATION` (default `true`); `false` restores the previous behaviour for
   these nodes only. Migrate `ApplyChanges@1` to `ApplyChanges@2`.
