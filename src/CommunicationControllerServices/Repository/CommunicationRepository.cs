@@ -1836,6 +1836,13 @@ internal class CommunicationRepository : ICommunicationRepository
             {
                 rtApplication.DeployedChartVersion = chartVersion.Version;
             }
+            else if (deploymentState == RtDeploymentStateEnum.Deployed)
+            {
+                // A Deployed write without an operator deploy report (the reverse-sync of a re-registering operator,
+                // DeploymentSiteService) knows no installed version: clear it rather than pair a fresh
+                // LastSuccessfulStatusAt with an older deploy's version (Kassandra, set 2 round 2).
+                rtApplication.DeployedChartVersion = null;
+            }
 
             var entityUpdateInfoList = new List<EntityUpdateInfo<RtApplication>>();
             foreach (var applicationRtEntityId in applicationRtEntityIds)

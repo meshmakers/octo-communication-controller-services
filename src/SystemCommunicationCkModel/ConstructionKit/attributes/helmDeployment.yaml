@@ -13,7 +13,7 @@ attributes:
   isRuntimeState: true
 - id: DeployedChartVersion
   valueType: String
-  description: 'The chart version helm actually installed with the last successful deploy (AB#10273), as the Communication Operator reports it after helm upgrade --install (helm list). Differs from ChartVersion when ChartVersion is empty ("the newest chart of the repository") or was changed since. Written only by the communication controller from the operator report of a successful deploy (access MethodOnly on DeployableWorkload: no generic mutation, import or seed can write it); a failed deploy leaves it unchanged. Runtime state: a blueprint re-apply never resets it.'
+  description: 'The chart version helm actually installed with the last successful deploy (AB#10273), as the Communication Operator reports it after helm upgrade --install (helm list). Differs from ChartVersion when ChartVersion is empty ("the newest chart of the repository") or was changed since. Written only by the communication controller from the operator report of a successful deploy (access MethodOnly on DeployableWorkload: no generic mutation, import or seed can write it), in the same update as the Deployed state; a successful report without a usable version and a Deployed state set without a report (operator re-registration) clear it, a failed deploy leaves it unchanged. Runtime state: a blueprint re-apply never resets it.'
   isRuntimeState: true
 - id: ValuesYaml
   valueType: String

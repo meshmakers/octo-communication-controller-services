@@ -52,7 +52,12 @@ public class ApplicationDeployedStatusTests(CommunicationControllerFixture fixtu
             await repository.SetApplicationDeploymentStateAsync(fixture.TestTenantId, app, RtDeploymentStateEnum.Error,
                 "later failure");
             (await ReadAsync(app)).DeployedChartVersion.Should()
-                .Be("0.1.261201006", "other state writes never touch the installed version");
+                .Be("0.1.261201006", "Pending and Error writes never touch the installed version");
+
+            // A Deployed write without a deploy report (the reverse-sync of a re-registering operator) knows no
+            // version and clears it, so its fresh LastSuccessfulStatusAt never pairs with an older deploy's version.
+            await repository.SetApplicationDeploymentStateAsync(fixture.TestTenantId, app, RtDeploymentStateEnum.Deployed);
+            (await ReadAsync(app)).DeployedChartVersion.Should().BeNullOrEmpty();
         }
         finally
         {
