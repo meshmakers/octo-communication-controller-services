@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- AB#10305 Fix (security, follow-up): `adapter.<platform domain>` is for Adapters only, also while no adapter serves it,
+  and an Adapter there may not set its own ingress path or `tenantId`. The hostname guard fails closed on an
+  unresolvable placeholder or a non-text value in a host field, bounds `ValuesYaml` (64 KiB, 32 levels) before parsing
+  so another tenant's stored values cannot slow down or abort a deploy, and reads a `Values` host override by the last
+  path segment only (`...paths[0].path` and `pathType` are no hosts).
 - AB#10305 Fix (security): a public workload hostname belongs to one tenant. Deploy and reconcile refuse a host that
   an active (not Undeployed or Disabled) workload of another tenant serves (only Adapters share
   `adapter.<platform domain>`) and a `data-<t>.<platform domain>` host of any tenant but `<t>` (the host the

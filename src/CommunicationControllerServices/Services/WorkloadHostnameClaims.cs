@@ -21,7 +21,9 @@ internal sealed record HostnameClaim(string TenantId, OctoObjectId WorkloadRtId,
 /// <summary>The public hosts a workload's Helm release can serve, or why they cannot be read.</summary>
 /// <param name="Hosts">Normalised hosts.</param>
 /// <param name="Error">Set when a host cannot be read safely (fails closed for the deploying workload).</param>
-internal sealed record WorkloadHosts(IReadOnlyList<string> Hosts, string? Error);
+/// <param name="SetsTenantRouting">True when the values set an ingress path or the tenant id: on the shared adapter
+///     host the /&lt;tenantId&gt; path tells the tenants apart, so a workload there must not set either.</param>
+internal sealed record WorkloadHosts(IReadOnlyList<string> Hosts, string? Error, bool SetsTenantRouting = false);
 
 /// <summary>
 ///     The rules that decide which tenant may serve a public hostname (AB#10305).
@@ -128,21 +130,15 @@ internal static class WorkloadHostnameClaims
     internal static bool MayHold(HostnameClaim claim, IEnumerable<HostnameClaim> others, string normalizedHost,
         IReadOnlyList<string> platformDomains)
     {
-        var active = others.Where(o => o.IsActive).ToList();
-        if (active.Count == 0)
-        {
-            return true;
-        }
-
-        // The platform adapter host belongs to the adapters: an adapter may share it with other tenants' adapters,
-        // and another tenant's non-adapter claim there (refused at its own deploy, or a written state) counts for
-        // nothing, so it cannot stop every tenant's adapter. A non-adapter may never join it.
+        // The platform adapter host belongs to the adapters, also while it is free: an adapter may share it with other
+        // tenants' adapters, another tenant's non-adapter claim there (refused at its own deploy, or a written state)
+        // counts for nothing, and a non-adapter may never take it (AB#10305 follow-up).
         if (IsSharedAdapterHost(normalizedHost, platformDomains))
         {
             return claim.IsAdapter;
         }
 
-        return false;
+        return !others.Any(o => o.IsActive);
     }
 
     /// <summary>The claim of <paramref name="workload" /> in <paramref name="tenantId" />.</summary>
@@ -170,8 +166,17 @@ internal static class WorkloadHostnameClaims
                 return null;
             }
 
-            return resolver.TryResolve(value, context, out var resolved, out _) ? resolved : null;
+            if (resolver.TryResolve(value, context, out var resolved, out var unknown))
+            {
+                return resolved;
+            }
+
+            // Fail closed: a value whose placeholders do not resolve cannot be read for the hosts it sets.
+            Fail($"a value has the unresolvable placeholder '{unknown}', so the hosts it sets are unknown");
+            return null;
         }
+
+        var setsTenantRouting = false;
 
         if (workload.IngressEnabled && Resolve(workload.Hostname) is { } hostname)
         {
@@ -188,8 +193,15 @@ internal static class WorkloadHostnameClaims
             }
 
             var isPublicUri = string.Equals(path, "publicUri", StringComparison.OrdinalIgnoreCase);
-            var isIngressHost = path.StartsWith("ingress", StringComparison.OrdinalIgnoreCase) &&
-                                path.Contains("host", StringComparison.OrdinalIgnoreCase);
+            var isIngress = path.StartsWith("ingress", StringComparison.OrdinalIgnoreCase);
+            var lastSegment = LastPathSegment(path);
+            var isIngressHost = isIngress && lastSegment.Contains("host", StringComparison.OrdinalIgnoreCase);
+            if ((isIngress && lastSegment.Contains("path", StringComparison.OrdinalIgnoreCase)) ||
+                string.Equals(path, "tenantId", StringComparison.OrdinalIgnoreCase))
+            {
+                setsTenantRouting = true;
+            }
+
             if (!isPublicUri && !isIngressHost)
             {
                 continue;
@@ -202,7 +214,14 @@ internal static class WorkloadHostnameClaims
                 continue;
             }
 
-            var value = Resolve(valueOverride.GetAttributeValueOrDefault(nameof(RtValueOverrideRecord.Value)) as string);
+            var stored = valueOverride.GetAttributeValueOrDefault(nameof(RtValueOverrideRecord.Value));
+            if (stored != null && stored is not string)
+            {
+                Fail($"the value override '{path}' sets a public host with a value that is not text");
+                continue;
+            }
+
+            var value = Resolve(stored as string);
             if (value == null)
             {
                 continue;
@@ -224,6 +243,12 @@ internal static class WorkloadHostnameClaims
 
         if (Resolve(workload.ValuesYaml) is { } valuesYaml)
         {
+            if (valuesYaml.Length > MaxValuesYamlLength || ExceedsYamlDepth(valuesYaml, MaxValuesYamlDepth))
+            {
+                Fail("its ValuesYaml is too large or nested too deeply to read the hosts it sets");
+                return new WorkloadHosts([], error, setsTenantRouting);
+            }
+
             try
             {
                 var stream = new YamlStream();
@@ -245,6 +270,13 @@ internal static class WorkloadHostnameClaims
                     foreach (var (keyNode, valueNode) in root.Children)
                     {
                         var key = (keyNode as YamlScalarNode)?.Value ?? string.Empty;
+                        if (string.Equals(key, "tenantId", StringComparison.OrdinalIgnoreCase) ||
+                            (string.Equals(key, "ingress", StringComparison.OrdinalIgnoreCase) &&
+                             SetsIngressPath(valueNode, 0)))
+                        {
+                            setsTenantRouting = true;
+                        }
+
                         if (string.Equals(key, "publicUri", StringComparison.OrdinalIgnoreCase) &&
                             valueNode is YamlScalarNode { Value: { } uri })
                         {
@@ -267,7 +299,7 @@ internal static class WorkloadHostnameClaims
                     }
                 }
             }
-            catch (YamlException)
+            catch (Exception e) when (e is YamlException or InvalidOperationException or ArgumentException)
             {
                 Fail("its ValuesYaml cannot be read, so the hosts it sets are unknown");
             }
@@ -289,7 +321,74 @@ internal static class WorkloadHostnameClaims
             }
         }
 
-        return new WorkloadHosts(hosts, error);
+        return new WorkloadHosts(hosts, error, setsTenantRouting);
+    }
+
+    /// <summary>Longest ValuesYaml the guard reads (the guard parses every tenant's stored values at each deploy).</summary>
+    internal const int MaxValuesYamlLength = 64 * 1024;
+
+    /// <summary>Deepest nesting of mappings and sequences the guard reads in a ValuesYaml.</summary>
+    internal const int MaxValuesYamlDepth = 32;
+
+    /// <summary>The last segment of a value override path, without an index suffix (<c>hosts[0]</c> is <c>hosts</c>).</summary>
+    internal static string LastPathSegment(string path)
+    {
+        var segments = System.Text.RegularExpressions.Regex.Split(path, @"(?<!\\)\.");
+        var last = segments[^1];
+        var bracket = last.IndexOf('[');
+        return bracket >= 0 ? last[..bracket] : last;
+    }
+
+    /// <summary>
+    ///     True when the YAML nests mappings or sequences deeper than <paramref name="maxDepth" />, read from the parser's
+    ///     event stream before any node tree is built; an unreadable stream counts as too deep (fails closed).
+    /// </summary>
+    internal static bool ExceedsYamlDepth(string yaml, int maxDepth)
+    {
+        try
+        {
+            var parser = new Parser(new StringReader(yaml));
+            var depth = 0;
+            while (parser.MoveNext())
+            {
+                switch (parser.Current)
+                {
+                    case YamlDotNet.Core.Events.MappingStart or YamlDotNet.Core.Events.SequenceStart:
+                        if (++depth > maxDepth)
+                        {
+                            return true;
+                        }
+
+                        break;
+                    case YamlDotNet.Core.Events.MappingEnd or YamlDotNet.Core.Events.SequenceEnd:
+                        depth--;
+                        break;
+                }
+            }
+
+            return false;
+        }
+        catch (YamlException)
+        {
+            return true;
+        }
+    }
+
+    private static bool SetsIngressPath(YamlNode node, int depth)
+    {
+        if (depth > 16 || node is not (YamlMappingNode or YamlSequenceNode))
+        {
+            return false;
+        }
+
+        return node switch
+        {
+            YamlMappingNode mapping => mapping.Children.Any(child =>
+                (child.Key as YamlScalarNode)?.Value?.Contains("path", StringComparison.OrdinalIgnoreCase) == true ||
+                SetsIngressPath(child.Value, depth + 1)),
+            YamlSequenceNode sequence => sequence.Children.Any(child => SetsIngressPath(child, depth + 1)),
+            _ => false
+        };
     }
 
     /// <summary>
@@ -390,7 +489,7 @@ internal static class WorkloadHostnameClaims
 }
 
 /// <summary>The outcome of <see cref="IWorkloadHostnameClaimGuard.CheckAsync" />.</summary>
-/// <param name="Refusal">Set when the deploy must be refused for good (recorded as the workload's error).</param>
+/// <param name="Refusal">Set when the deploy must be refused; it is refused without changing the workload's state.</param>
 /// <param name="Unverifiable">Set when the owners cannot be read now (refused without changing the workload's state).</param>
 public sealed record HostnameClaimCheck(string? Refusal, string? Unverifiable)
 {
@@ -436,12 +535,31 @@ internal sealed class WorkloadHostnameClaimGuard(
         }
 
         var domains = WorkloadHostnameClaims.PlatformDomains(templateResolver);
+        var mine = WorkloadHostnameClaims.ClaimOf(tenantId, workload);
         foreach (var host in own.Hosts)
         {
             if (!WorkloadHostnameClaims.ReservedPrefixAllows(host, tenantId, domains))
             {
                 return new HostnameClaimCheck(
                     $"the hostname '{host}' is reserved for the data app of another tenant", null);
+            }
+
+            // The shared adapter host is told apart by the /<tenantId> path: only adapters, and only without their own
+            // ingress path or tenant id in the values, may serve it - also while no other adapter is active there.
+            if (WorkloadHostnameClaims.IsSharedAdapterHost(host, domains))
+            {
+                if (!mine.IsAdapter)
+                {
+                    return new HostnameClaimCheck($"the hostname '{host}' is the shared adapter host, for adapters only",
+                        null);
+                }
+
+                if (own.SetsTenantRouting)
+                {
+                    return new HostnameClaimCheck(
+                        $"a workload on the shared adapter host '{host}' must not set an ingress path or the tenant id in its values",
+                        null);
+                }
             }
         }
 
@@ -472,7 +590,23 @@ internal sealed class WorkloadHostnameClaimGuard(
             foreach (var other in workloads)
             {
                 var claim = WorkloadHostnameClaims.ClaimOf(otherTenantId, other);
-                foreach (var host in WorkloadHostnameClaims.HostsOf(otherTenantId, other, templateResolver).Hosts)
+                IReadOnlyList<string> otherHosts;
+                try
+                {
+                    otherHosts = WorkloadHostnameClaims.HostsOf(otherTenantId, other, templateResolver).Hosts;
+                }
+                catch (Exception e)
+                {
+                    // Another tenant's stored values must never abort this tenant's check: its hosts are unknown, so
+                    // the check cannot be completed now (fails closed, without naming the tenant to the caller).
+                    logger.LogWarning(e,
+                        "[{TenantId}] Could not read the hosts of workload '{WorkloadRtId}' of tenant '{OtherTenantId}'",
+                        tenantId, other.RtId, otherTenantId);
+                    return new HostnameClaimCheck(null,
+                        "the owners of its public hostname(s) cannot be checked right now; deploy again later");
+                }
+
+                foreach (var host in otherHosts)
                 {
                     // A claim on a host reserved for another tenant than its own counts for nothing (it is refused
                     // and never routed), so it cannot block the tenant the host is reserved for.
@@ -492,7 +626,6 @@ internal sealed class WorkloadHostnameClaimGuard(
             }
         }
 
-        var mine = WorkloadHostnameClaims.ClaimOf(tenantId, workload);
         foreach (var host in own.Hosts)
         {
             if (others.TryGetValue(host, out var claims) &&

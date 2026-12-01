@@ -596,16 +596,24 @@ internal class DeployPoolAsyncTests : PoolServiceTestsBase
             .Returns(new HostnameClaimCheck(
                 "the hostname 'data-other.prod-1.octo-mesh.com' is reserved for the data app of tenant 'other'", null));
 
+        CommunicationRepository.ClearReceivedCalls();
+
         var ex = await Assert.ThrowsAsync<Exception>(async () =>
             await DeploymentSiteService.DeployWorkloadAsync(TenantId, application.RtId, isReconciliation));
 
         await Assert.That(ex!.Message).Contains("reserved for the data app");
         await OperatorConnectionManager.DidNotReceiveWithAnyArgs()
             .NotifyWorkloadDeployedAsync(Arg.Any<WorkloadDeployedDto>());
-        // A refusal never writes Error: Error holds a host, so a refused squatter would block the real owner.
-        await CommunicationRepository.DidNotReceive().SetApplicationDeploymentStateAsync(TenantId,
-            Arg.Any<RtEntityId>(), RtDeploymentStateEnum.Error, Arg.Any<string?>());
+        // A refusal never writes a deployment state (any setter, any state): Error or Pending would make the refused
+        // claim an active one and let a refused squatter block the real owner.
+        await Assert.That(DeploymentStateWrites()).IsEmpty();
     }
+
+    private List<string> DeploymentStateWrites() =>
+        CommunicationRepository.ReceivedCalls()
+            .Select(c => c.GetMethodInfo().Name)
+            .Where(n => n.EndsWith("DeploymentStateAsync", StringComparison.Ordinal))
+            .ToList();
 
     [Test]
     public async Task DeployWorkloadAsync_HostnameOwnersUnreadable_IsRefusedWithoutMarkingTheWorkloadFailed()
@@ -619,14 +627,15 @@ internal class DeployPoolAsyncTests : PoolServiceTestsBase
         HostnameClaimGuard.CheckAsync(TenantId, application, Arg.Any<CancellationToken>())
             .Returns(new HostnameClaimCheck(null, "the owners of its public hostname(s) cannot be checked right now"));
 
+        CommunicationRepository.ClearReceivedCalls();
+
         var ex = await Assert.ThrowsAsync<Exception>(async () =>
             await DeploymentSiteService.DeployWorkloadAsync(TenantId, application.RtId, isReconciliation: true));
 
         await Assert.That(ex!.Message).Contains("cannot be checked");
         await OperatorConnectionManager.DidNotReceiveWithAnyArgs()
             .NotifyWorkloadDeployedAsync(Arg.Any<WorkloadDeployedDto>());
-        await CommunicationRepository.DidNotReceive().SetApplicationDeploymentStateAsync(TenantId,
-            Arg.Any<RtEntityId>(), RtDeploymentStateEnum.Error, Arg.Any<string?>());
+        await Assert.That(DeploymentStateWrites()).IsEmpty();
     }
 
     [Test]
