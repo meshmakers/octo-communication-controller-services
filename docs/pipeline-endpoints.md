@@ -96,6 +96,23 @@ enable/disable, offline persist-only, not-found paths),
 debug-enabled push, silence otherwise) and
 `Controllers/PipelineControllerDebugTests`.
 
+## Pipeline Debug Tree (`GET /pipelineDebug/{pipelineRtId}/{executionId}`)
+
+Returns the debug points of one execution as a tree of `DebugPointNode` (`children` per node). Every tree level is
+two JSON levels (the node object and its `children` array), so the MVC default depth of 32 broke the response at
+tree level 17 while the response was being written (HTTP 500 with a truncated body).
+
+This route alone serialises with a copy of the configured MVC JSON options (naming, converters, encoder unchanged)
+whose `MaxDepth` is `PipelineDebugController.DebugTreeMaxDepth` (256 JSON levels, about 127 tree levels). The tree
+is serialised into a buffer before the first byte is written: a tree that still cannot be serialised answers 500
+with a complete `ErrorResponse` and one logged error, never a truncated body. The global `AddControllers()`
+options stay at the MVC defaults for every other route.
+
+Clients: .NET clients that deserialise the tree with default settings stop at depth 64 (about 32 tree levels);
+the SDK returns the raw JSON string, and Studio parses in the browser.
+
+Tests: `Controllers/PipelineDebugTreeDepthHttpTests` (TestServer: 17, 100 and 200 levels, response shape).
+
 ## Execute-Pipeline Endpoint Key
 
 `FromExecutePipelineCommand@1` registers a distribution-event-hub receive endpoint whose

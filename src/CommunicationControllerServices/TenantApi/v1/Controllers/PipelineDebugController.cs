@@ -1,4 +1,6 @@
 using System.ComponentModel.DataAnnotations;
+using System.Runtime.CompilerServices;
+using System.Text.Json;
 using Asp.Versioning;
 using Duende.IdentityModel;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Repository;
@@ -8,6 +10,7 @@ using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.System.Communication.v4;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Options;
 
 namespace Meshmakers.Octo.Backend.CommunicationControllerServices.TenantApi.v1.Controllers;
 
@@ -180,13 +183,12 @@ public class PipelineDebugController : ControllerBase
             return NotFound(new ErrorResponse { ErrorMessage = "TenantId is null or empty"});
         }
 
+        IEnumerable<DebugPointNode> debugPointNodes;
         try
         {
-            var debugPointNodes = await _pipelineDebugService.GetPipelineExecutionDebugPointNodesAsync(tenantId,
+            debugPointNodes = await _pipelineDebugService.GetPipelineExecutionDebugPointNodesAsync(tenantId,
                 pipelineRtEntityId,
                 pipelineExecutionId);
-
-            return Ok(debugPointNodes);
         }
         catch (PipelineDebugInformationNotFoundException)
         {
@@ -199,7 +201,65 @@ public class PipelineDebugController : ControllerBase
             _logger.LogError(e, "Error while getting pipeline executions");
             return StatusCode(500, new ErrorResponse { ErrorMessage = e.Message});
         }
+
+        return DebugTreeResult(debugPointNodes, pipelineExecutionId);
     }
+
+    /// <summary>
+    /// Serialises the debug tree before the first byte of the response is written. Every tree level is two JSON
+    /// levels (node object and its <c>children</c> array), so the MVC default depth of 32 broke at tree level 17 in
+    /// the middle of the response (HTTP 500 with a truncated body). This response alone uses a copy of the configured
+    /// MVC JSON options with <see cref="DebugTreeMaxDepth"/>; a tree that still cannot be serialised answers 500 with
+    /// a complete <see cref="ErrorResponse"/> and one logged error.
+    /// </summary>
+    private IActionResult DebugTreeResult(IEnumerable<DebugPointNode> debugPointNodes, Guid pipelineExecutionId)
+    {
+        byte[] payload;
+        try
+        {
+            payload = JsonSerializer.SerializeToUtf8Bytes(debugPointNodes, debugPointNodes.GetType(),
+                DebugTreeSerializerOptions(MvcJsonSerializerOptions()));
+        }
+        catch (Exception e)
+        {
+            _logger.LogError(e, "Could not serialise the debug tree of pipeline execution {PipelineExecutionId}",
+                pipelineExecutionId);
+            return StatusCode(StatusCodes.Status500InternalServerError, new ErrorResponse
+            {
+                ErrorMessage = "The debug tree of this pipeline execution could not be serialised. It may be nested " +
+                               $"deeper than the supported maximum JSON depth of {DebugTreeMaxDepth}."
+            });
+        }
+
+        return File(payload, DebugTreeContentType);
+    }
+
+    /// <summary>
+    /// Maximum JSON depth of the debug tree response: 256 JSON levels, about 127 tree levels.
+    /// </summary>
+    internal const int DebugTreeMaxDepth = 256;
+
+    internal const string DebugTreeContentType = "application/json; charset=utf-8";
+
+    private static readonly ConditionalWeakTable<JsonSerializerOptions, JsonSerializerOptions> DebugTreeOptionsCache =
+        new();
+
+    /// <summary>
+    /// Copy of the MVC serializer options (naming policy, converters, encoder) with a depth of at least
+    /// <see cref="DebugTreeMaxDepth"/>. Cached per source instance so the metadata cache survives across requests.
+    /// </summary>
+    internal static JsonSerializerOptions DebugTreeSerializerOptions(JsonSerializerOptions mvcOptions) =>
+        DebugTreeOptionsCache.GetValue(mvcOptions, static source => new JsonSerializerOptions(source)
+        {
+            MaxDepth = Math.Max(DebugTreeMaxDepth, source.MaxDepth)
+        });
+
+    private static readonly JsonSerializerOptions FallbackMvcSerializerOptions =
+        new Microsoft.AspNetCore.Mvc.JsonOptions().JsonSerializerOptions;
+
+    private JsonSerializerOptions MvcJsonSerializerOptions() =>
+        HttpContext.RequestServices?.GetService<IOptions<Microsoft.AspNetCore.Mvc.JsonOptions>>()?.Value
+            .JsonSerializerOptions ?? FallbackMvcSerializerOptions;
 
     /// <summary>
     /// Returns cached pipeline executions ids of the given pipeline
