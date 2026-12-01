@@ -5,6 +5,7 @@ using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.System.Communication.v4;
 using NSubstitute;
+using NSubstitute.ExceptionExtensions;
 
 namespace Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Services.AdapterServiceTests;
 
@@ -303,6 +304,7 @@ internal class RefreshDeployedPipelinesAsyncTests : AdapterServiceTestsBase
         var refreshed = await AdapterService.RefreshDeployedPipelinesAsync("unknownTenant");
 
         await Assert.That(refreshed).IsEqualTo(0);
+        await TriggerManagementService.DidNotReceiveWithAnyArgs().UpdateScheduleAsync(default!);
     }
 
     [Test]
@@ -423,7 +425,7 @@ internal class RefreshDeployedPipelinesAsyncTests : AdapterServiceTestsBase
     }
     [Test]
     [SuppressMessage("Non-substitutable member", "NS1004:Argument matcher used with a non-virtual member of a class.")]
-    public async Task PipelinePushedAsDeployed_GetsItsCronTriggersScheduled_TheUnchangedOneDoesNot()
+    public async Task PipelinePushed_ReschedulesTheTenantsTriggers()
     {
         var rtDataFlow = RtEntityCreator.CreateDataFlow();
         var running = RtEntityCreator.CreatePipeline(OldDefinition);
@@ -431,23 +433,58 @@ internal class RefreshDeployedPipelinesAsyncTests : AdapterServiceTestsBase
         await ArrangeAdapterRunningAsync(ConnectionId, rtDataFlow, running, "adapter-json",
             RtEntityCreator.CreatePipelineFrom(running), seeded);
 
-        await AdapterService.RefreshDeployedPipelinesAsync(TenantId);
+        var refreshed = await AdapterService.RefreshDeployedPipelinesAsync(TenantId);
 
-        await TriggerManagementService.Received(1).SchedulePipelinesAsync(TenantId,
-            Arg.Is<IReadOnlyCollection<OctoObjectId>>(pipelineRtIds =>
-                pipelineRtIds.SequenceEqual(new[] { seeded.RtId })));
+        await Assert.That(refreshed).IsEqualTo(1);
+        await TriggerManagementService.Received(1).UpdateScheduleAsync(TenantId);
+        await TriggerManagementService.DidNotReceiveWithAnyArgs().SchedulePipelinesAsync(default!, default!);
     }
 
     [Test]
     [SuppressMessage("Non-substitutable member", "NS1004:Argument matcher used with a non-virtual member of a class.")]
-    public async Task NothingPushed_SchedulesNothing()
+    public async Task TriggerOnlyChange_NothingPushed_StillReschedulesTheTenantsTriggers()
     {
         var rtDataFlow = RtEntityCreator.CreateDataFlow();
         var running = RtEntityCreator.CreatePipeline(OldDefinition);
         await ArrangeAdapterRunningAsync(ConnectionId, rtDataFlow, running, "adapter-json", running);
 
-        await AdapterService.RefreshDeployedPipelinesAsync(TenantId);
+        var refreshed = await AdapterService.RefreshDeployedPipelinesAsync(TenantId);
 
-        await TriggerManagementService.DidNotReceiveWithAnyArgs().SchedulePipelinesAsync(default!, default!);
+        await Assert.That(refreshed).IsEqualTo(0);
+        await TriggerManagementService.Received(1).UpdateScheduleAsync(TenantId);
+    }
+
+    [Test]
+    [Arguments(RtLifecycleModeEnum.OnDemand)]
+    [Arguments(RtLifecycleModeEnum.Leased)]
+    [SuppressMessage("Non-substitutable member", "NS1004:Argument matcher used with a non-virtual member of a class.")]
+    public async Task AdapterWithoutLiveConnection_StillGetsItsTriggersRescheduled(RtLifecycleModeEnum lifecycleMode)
+    {
+        var rtDataFlow = RtEntityCreator.CreateDataFlow();
+        var running = RtEntityCreator.CreatePipeline(OldDefinition);
+        var rtAdapter = await ArrangeAdapterRunningAsync("", rtDataFlow, running, "adapter-json",
+            RtEntityCreator.CreatePipelineFrom(running, NewDefinition));
+        rtAdapter.LifecycleMode = lifecycleMode;
+
+        var refreshed = await AdapterService.RefreshDeployedPipelinesAsync(TenantId);
+
+        await Assert.That(refreshed).IsEqualTo(0);
+        await TriggerManagementService.Received(1).UpdateScheduleAsync(TenantId);
+    }
+
+    [Test]
+    [SuppressMessage("Non-substitutable member", "NS1004:Argument matcher used with a non-virtual member of a class.")]
+    public async Task ReschedulingFails_TheRefreshStillReturnsItsPushCount()
+    {
+        var rtDataFlow = RtEntityCreator.CreateDataFlow();
+        var running = RtEntityCreator.CreatePipeline(OldDefinition);
+        await ArrangeAdapterRunningAsync(ConnectionId, rtDataFlow, running, "adapter-json",
+            RtEntityCreator.CreatePipelineFrom(running, NewDefinition));
+        TriggerManagementService.UpdateScheduleAsync(TenantId)
+            .ThrowsAsync(new InvalidOperationException("scheduler unreachable"));
+
+        var refreshed = await AdapterService.RefreshDeployedPipelinesAsync(TenantId);
+
+        await Assert.That(refreshed).IsEqualTo(1);
     }
 }

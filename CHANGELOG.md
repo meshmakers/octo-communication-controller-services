@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- AB#10167 Fix: a blueprint update reschedules the tenant's cron triggers. The refresh of the deployed pipelines
+  ends with the full reschedule of `DeployTriggers` (`UpdateScheduleAsync`) instead of scheduling only the pipelines
+  it pushed, so a trigger changed alone (cron, a trigger added to an unchanged pipeline) gets its job and a removed
+  trigger loses it. This closes two known limitations of AB#9818: pipelines on adapters without a live connection
+  (a hibernated OnDemand adapter gets its co-wake, a Leased adapter its lease-queue job) are scheduled too, and
+  scheduling no longer stops at the first failing trigger: in `UpdateScheduleAsync` and `SchedulePipelinesAsync` a
+  failing trigger is set `Error` with its error event, the others are still scheduled, and the call throws once at the
+  end. A reschedule failure after the refresh is logged; the refresh still reports its push count
+  (`docs/blueprint-update-and-seeded-pipelines.md`).
 - AB#10274 Fix (security): System.Communication 4.22.0 restricts who may write workloads and Helm repositories.
   `DeployableWorkload` (so Adapter, Application and AdapterPool) and `HelmRepositoryConfiguration` declare
   `writeAccess: { principals: [Interactive, Client] }`. A pipeline session in the mesh adapter carries no principal kind and

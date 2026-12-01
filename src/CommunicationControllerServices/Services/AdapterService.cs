@@ -918,7 +918,6 @@ internal class AdapterService(
         }
 
         var refreshed = new List<AdapterConfigurationDto>();
-        var pipelinesPushedAsDeployedByAdapter = new Dictionary<RtEntityId, List<OctoObjectId>>();
         foreach (var adapter in adapterTenant.AdapterById.Values.ToList())
         {
             // No live connection: nothing to push to. The adapter gets the persisted state when it
@@ -969,10 +968,6 @@ internal class AdapterService(
                     merged.Count(m => !adapter.Configuration.Pipelines.Contains(m)) +
                     adapter.Configuration.Pipelines.Count(r => !existing.Contains(r.PipelineRtEntityId)));
                 refreshed.Add(candidate);
-                pipelinesPushedAsDeployedByAdapter[adapter.AdapterRtEntityId] = merged
-                    .Where(pipeline => !adapter.Configuration.Pipelines.Contains(pipeline))
-                    .Select(pipeline => pipeline.PipelineRtEntityId.RtId)
-                    .ToList();
             }
             catch (Exception e)
             {
@@ -983,6 +978,7 @@ internal class AdapterService(
             }
         }
 
+        var pushedAdapterCount = 0;
         if (refreshed.Count > 0)
         {
             var pushedConfigurations = await UpdateAdapterConfigurationAsync(tenantId, refreshed, isolateFailures: true);
@@ -990,16 +986,21 @@ internal class AdapterService(
             {
                 await eventService.StoreInformationEventAsync(tenantId,
                     $"Pipeline definitions changed in the repository; refreshed configuration pushed to {pushedConfigurations.Count} adapter(s).");
-                await WithTriggerManagementAsync(triggerManagement => triggerManagement.SchedulePipelinesAsync(tenantId,
-                    pushedConfigurations
-                        .SelectMany(configuration => pipelinesPushedAsDeployedByAdapter[configuration.AdapterRtEntityId])
-                        .ToList()));
             }
 
-            return pushedConfigurations.Count;
+            pushedAdapterCount = pushedConfigurations.Count;
         }
 
-        return 0;
+        try
+        {
+            await WithTriggerManagementAsync(triggerManagement => triggerManagement.UpdateScheduleAsync(tenantId));
+        }
+        catch (Exception e)
+        {
+            Logger.Error(e, "[{TenantId}] Rescheduling the cron triggers after the pipeline refresh failed", tenantId);
+        }
+
+        return pushedAdapterCount;
     }
 
     public async Task DeployAdapterConfigurationAsync(string tenantId, RtEntityId adapterRtEntityId)

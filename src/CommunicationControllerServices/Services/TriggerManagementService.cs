@@ -397,6 +397,7 @@ internal class TriggerManagementService(
         try
         {
             var pipelineTriggerKeyValues = await communicationRepository.GetTriggersAndPipelinesAsync(tenantId);
+            var triggerFailures = new List<Exception>();
 
             foreach (var pipelineTriggerKeyValue in pipelineTriggerKeyValues)
             {
@@ -428,13 +429,13 @@ internal class TriggerManagementService(
 
                     await ScheduleTriggerAsync(tenantId, scheduleGroup, pipelineTrigger, deployedPipelines);
                 }
-                catch (Exception)
+                catch (Exception e)
                 {
-                    await communicationRepository.SetPipelineTriggerDeploymentStateAsync(tenantId,
-                        pipelineTrigger.RtId, RtDeploymentStateEnum.Error);
-                    throw;
+                    await RecordTriggerFailureAsync(tenantId, pipelineTrigger, e, triggerFailures);
                 }
             }
+
+            ThrowIfAnyTriggerFailed(pipelineTriggerKeyValues.Count, triggerFailures);
 
             await eventService.StoreInformationEventAsync(tenantId,
                 $"Trigger schedule updated with {pipelineTriggerKeyValues.Count} trigger(s).");
@@ -557,20 +558,22 @@ internal class TriggerManagementService(
 
         try
         {
-            foreach (var (pipelineTrigger, triggeredPipelines) in await GetTriggersOfPipelinesAsync(tenantId, pipelineRtIds))
+            var triggersOfPipelines = (await GetTriggersOfPipelinesAsync(tenantId, pipelineRtIds)).ToList();
+            var triggerFailures = new List<Exception>();
+            foreach (var (pipelineTrigger, triggeredPipelines) in triggersOfPipelines)
             {
                 try
                 {
                     await ScheduleTriggerAsync(tenantId, scheduleGroup, pipelineTrigger,
                         triggeredPipelines.Where(pipeline => pipelineRtIds.Contains(pipeline.RtId)));
                 }
-                catch (Exception)
+                catch (Exception e)
                 {
-                    await communicationRepository.SetPipelineTriggerDeploymentStateAsync(tenantId,
-                        pipelineTrigger.RtId, RtDeploymentStateEnum.Error);
-                    throw;
+                    await RecordTriggerFailureAsync(tenantId, pipelineTrigger, e, triggerFailures);
                 }
             }
+
+            ThrowIfAnyTriggerFailed(triggersOfPipelines.Count, triggerFailures);
         }
         catch (Exception e)
         {
@@ -615,6 +618,27 @@ internal class TriggerManagementService(
             await eventService.StoreErrorEventAsync(tenantId,
                 $"Trigger schedule removal failed: {e.Message}");
             throw TriggerManagementServiceException.RemoveScheduleFailed(tenantId, e);
+        }
+    }
+
+    private async Task RecordTriggerFailureAsync(string tenantId, RtPipelineTrigger pipelineTrigger,
+        Exception failure, List<Exception> triggerFailures)
+    {
+        triggerFailures.Add(failure);
+        logger.LogError(failure, "[{TenantId}] Trigger '{TriggerRtId}' could not be scheduled",
+            tenantId, pipelineTrigger.RtId);
+        await eventService.StoreErrorEventAsync(tenantId,
+            $"Trigger '{pipelineTrigger.RtId}' could not be scheduled: {failure.Message}");
+        await communicationRepository.SetPipelineTriggerDeploymentStateAsync(tenantId,
+            pipelineTrigger.RtId, RtDeploymentStateEnum.Error);
+    }
+
+    private static void ThrowIfAnyTriggerFailed(int triggerCount, List<Exception> triggerFailures)
+    {
+        if (triggerFailures.Count > 0)
+        {
+            throw new AggregateException(
+                $"{triggerFailures.Count} of {triggerCount} trigger(s) could not be scheduled", triggerFailures);
         }
     }
 

@@ -62,8 +62,8 @@ internal class PipelineScheduleTests : TriggerManagementServiceTestsBase
             _deployedFlowTrigger.RtId, RtDeploymentStateEnum.Deployed);
         await CommunicationRepository.DidNotReceive().SetPipelineTriggerDeploymentStateAsync(TenantId,
             _otherFlowTrigger.RtId, Arg.Any<RtDeploymentStateEnum>());
-        await RemoveRecurringJobsCommandClient.DidNotReceiveWithAnyArgs().GetResponse<GenericCommandResponse>(
-            default!, default, default);
+        await RemoveRecurringJobsCommandClient.DidNotReceiveWithAnyArgs().GetResponseWithRetry<GenericCommandResponse>(
+            default!);
         await DistributionEventHubService.DidNotReceive().CancelScheduledRecurringSendAsync(
             Arg.Is<string>(scheduleId => scheduleId.StartsWith(_otherFlowTrigger.RtId.ToString())), Arg.Any<string>());
         await DistributionEventHubService.DidNotReceive().CancelScheduledRecurringSendAsync(
@@ -159,8 +159,8 @@ internal class PipelineScheduleTests : TriggerManagementServiceTestsBase
             _deployedFlowTrigger.RtId, RtDeploymentStateEnum.Undeployed);
         await CommunicationRepository.DidNotReceive().SetPipelineTriggerDeploymentStateAsync(TenantId,
             _otherFlowTrigger.RtId, Arg.Any<RtDeploymentStateEnum>());
-        await RemoveRecurringJobsCommandClient.DidNotReceiveWithAnyArgs().GetResponse<GenericCommandResponse>(
-            default!, default, default);
+        await RemoveRecurringJobsCommandClient.DidNotReceiveWithAnyArgs().GetResponseWithRetry<GenericCommandResponse>(
+            default!);
     }
 
     [Test]
@@ -226,5 +226,77 @@ internal class PipelineScheduleTests : TriggerManagementServiceTestsBase
                 options.ScheduleId == PipelineJobId(_deployedFlowTrigger, _otherFlowPipeline)));
         await CommunicationRepository.Received(1).SetPipelineTriggerDeploymentStateAsync(TenantId,
             _deployedFlowTrigger.RtId, RtDeploymentStateEnum.Deployed);
+    }
+
+    private void ArrangeSchedulingFailsFor(RtPipelineTrigger failingTrigger, RtPipeline failingPipeline)
+    {
+        DistributionEventHubService.ScheduleRecurringSendAsync(Arg.Any<PipelineTriggerSchedule>(), Arg.Any<string>(),
+                Arg.Is<RecurringSchedulingOptions>(options =>
+                    options.ScheduleId == PipelineJobId(failingTrigger, failingPipeline)))
+            .ThrowsAsync(new InvalidOperationException("scheduler refused the job"));
+    }
+
+    private async Task AssertOnlyTheFailingTriggerIsInErrorAsync()
+    {
+        using var _ = Assert.Multiple();
+        await DistributionEventHubService.Received(1).ScheduleRecurringSendAsync(
+            Arg.Any<PipelineTriggerSchedule>(), Arg.Any<string>(),
+            Arg.Is<RecurringSchedulingOptions>(options =>
+                options.ScheduleId == PipelineJobId(_otherFlowTrigger, _otherFlowPipeline)));
+        await CommunicationRepository.Received(1).SetPipelineTriggerDeploymentStateAsync(TenantId,
+            _otherFlowTrigger.RtId, RtDeploymentStateEnum.Deployed);
+        await CommunicationRepository.Received(1).SetPipelineTriggerDeploymentStateAsync(TenantId,
+            _deployedFlowTrigger.RtId, RtDeploymentStateEnum.Error);
+        await CommunicationRepository.DidNotReceive().SetPipelineTriggerDeploymentStateAsync(TenantId,
+            _deployedFlowTrigger.RtId, RtDeploymentStateEnum.Deployed);
+        await CommunicationEventService.Received(1).StoreErrorEventAsync(TenantId,
+            Arg.Is<string>(message => message.Contains(_deployedFlowTrigger.RtId.ToString())));
+    }
+
+    [Test]
+    public async Task UpdateScheduleAsync_OneTriggerFailing_TheOthersAreStillScheduled_ThenItThrows()
+    {
+        ArrangeTriggers((_deployedFlowTrigger, [_deployedFlowPipeline]), (_otherFlowTrigger, [_otherFlowPipeline]));
+        ArrangeSchedulingFailsFor(_deployedFlowTrigger, _deployedFlowPipeline);
+
+        await Assert.That(async () => await TriggerManagementService.UpdateScheduleAsync(TenantId))
+            .Throws<TriggerManagementServiceException>();
+
+        await AssertOnlyTheFailingTriggerIsInErrorAsync();
+    }
+
+    [Test]
+    public async Task SchedulePipelinesAsync_OneTriggerFailing_TheOthersAreStillScheduled_ThenItThrows()
+    {
+        ArrangeTriggers((_deployedFlowTrigger, [_deployedFlowPipeline]), (_otherFlowTrigger, [_otherFlowPipeline]));
+        ArrangeSchedulingFailsFor(_deployedFlowTrigger, _deployedFlowPipeline);
+
+        await Assert.That(async () => await TriggerManagementService.SchedulePipelinesAsync(TenantId,
+                [_deployedFlowPipeline.RtId, _otherFlowPipeline.RtId]))
+            .Throws<TriggerManagementServiceException>();
+
+        await AssertOnlyTheFailingTriggerIsInErrorAsync();
+    }
+
+    [Test]
+    public async Task UpdateScheduleAsync_TriggerRemovedFromTheRepository_HasNoJobLeft()
+    {
+        ArrangeTriggers((_otherFlowTrigger, [_otherFlowPipeline]));
+
+        await TriggerManagementService.UpdateScheduleAsync(TenantId);
+
+        using var _ = Assert.Multiple();
+        await RemoveRecurringJobsCommandClient.Received(1).GetResponseWithRetry<GenericCommandResponse>(
+            Arg.Is<RemoveRecurringJobsByScheduleGroupRequest>(request => request.ScheduleGroup == ScheduleGroup),
+            Arg.Any<int>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>(), Arg.Any<TimeSpan?>());
+        await DistributionEventHubService.DidNotReceive().ScheduleRecurringSendAsync(
+            Arg.Any<PipelineTriggerSchedule>(), Arg.Any<string>(),
+            Arg.Is<RecurringSchedulingOptions>(options =>
+                options.ScheduleId!.StartsWith(_deployedFlowTrigger.RtId.ToString())));
+        await DistributionEventHubService.Received(1).ScheduleRecurringSendAsync(
+            Arg.Any<PipelineTriggerSchedule>(), Arg.Any<string>(),
+            Arg.Is<RecurringSchedulingOptions>(options =>
+                options.ScheduleId == PipelineJobId(_otherFlowTrigger, _otherFlowPipeline) &&
+                options.CronExpression == _otherFlowTrigger.CronExpression));
     }
 }

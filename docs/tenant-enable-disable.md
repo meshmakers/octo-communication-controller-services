@@ -138,6 +138,8 @@ jobs, so a cron trigger that came with a blueprint read `Deployed` but never ran
 - A pipeline on a Leased adapter has no process to push to: undeploy sets it `Undeployed` in the repository, as deploy
   only persists it, and its lease jobs are cancelled like the others.
 - Only enabled triggers are touched, as in `UpdateScheduleAsync`.
+- A trigger that fails to schedule does not stop the others, in `SchedulePipelinesAsync` and `UpdateScheduleAsync`
+  alike: it is set `Error` with an error event naming it, the loop goes on, and the call throws once at the end.
 - `SetPipelineDebugging` re-pushes the data flow's configuration without scheduling: a debug toggle never touches the
   trigger schedule.
 - `PipelineTrigger.UndeployAll` pauses cron triggers until the next data-flow deploy, blueprint refresh or controller
