@@ -217,6 +217,22 @@ public sealed class CommunicationRestFacadeTests(CommunicationControllerFixture 
 
     [Theory]
     [MemberData(nameof(Endpoints))]
+    public async Task AUserTokenWithTheMappedSubjectClaim_NamesTheTokenKindUser_NotService(string endpoint, string methodId)
+    {
+        // AB#10054 abuse case: inbound claim mapping renames sub to NameIdentifier; such a user must not count as a service
+        var result = await CallAsync(endpoint, Caller(["Development"], mappedSubject: true));
+
+        StatusOf(result).Should().BeLessThan(300);
+        var record = _audit.Records.Should().ContainSingle().Subject;
+        record.MethodId.Should().Be(methodId);
+        record.Transport.Should().Be(CommunicationMethodFacade.FallbackTransport);
+        record.TokenKind.Should().Be(CkMethodAuditTokenKinds.User, "a mapped sub is still a user token");
+        _logs.All.Should().Contain("Reason=role-missing, TokenKind=user");
+        _logs.All.Should().NotContain("TokenKind=service");
+    }
+
+    [Theory]
+    [MemberData(nameof(Endpoints))]
     public async Task AServiceTokenWithTheScopeButWithoutTheRole_NamesTheTokenKindService_InTheFallbackWarnLine(
         string endpoint, string methodId)
     {
@@ -789,12 +805,16 @@ public sealed class CommunicationRestFacadeTests(CommunicationControllerFixture 
         return pipeline.RtId;
     }
 
-    private ClaimsPrincipal Caller(string[] roles, string? tenant = "", bool service = false)
+    private ClaimsPrincipal Caller(string[] roles, string? tenant = "", bool service = false, bool mappedSubject = false)
     {
-        // a service (client-credentials) token carries client_id and no sub claim
+        // a service (client-credentials) token carries client_id and no sub claim; a user token whose sub the JWT bearer
+        // handler's inbound claim mapping renamed carries ClaimTypes.NameIdentifier instead of sub
         var claims = service
             ? new List<Claim> { new("client_id", ServiceClientId), new("scope", "octo_api") }
-            : new List<Claim> { new("sub", Subject), new("scope", "octo_api"), new("name", "Facade User") };
+            : new List<Claim>
+            {
+                new(mappedSubject ? ClaimTypes.NameIdentifier : "sub", Subject), new("scope", "octo_api"), new("name", "Facade User")
+            };
         claims.AddRange(roles.Select(r => new Claim("role", r)));
         if (tenant != null)
         {

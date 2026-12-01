@@ -12,7 +12,7 @@
   `reason=selection-invalid|selection-empty`, REST 400. Without a selection both behave exactly as before; same role
   (`CommunicationManagement`). Docs: `docs/ck-method-service-handlers.md` "Trigger selection".
 - AB#10054 New: the WARN line of the REST facades' guarded direct path names the caller's token kind,
-  `TokenKind=user|service` (`service` = client-credentials token without `sub` claim), so the role-less usage by service
+  `TokenKind=user|service` (`service` = client-credentials token without `sub` claim, raw or mapped to `NameIdentifier`), so the role-less usage by service
   clients can be measured before their fallback is closed. Only the kind is logged, never the subject or client id. The Method
   audit event of the fallback carries the same kind (`CkMethodAuditRecord.TokenKind`, metadata key `tokenKind`; needs the
   octo-common-services package with AB#10054, which merges first); events of the method path are unchanged

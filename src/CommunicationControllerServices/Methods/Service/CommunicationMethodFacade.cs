@@ -287,11 +287,15 @@ internal sealed class CommunicationMethodFacade(
     /// <summary>
     ///     The kind of the caller's token for the fallback's WARN line and its audit event (AB#10054): <c>service</c> for a client-credentials token,
     ///     identified as everywhere in the platform by a missing <c>sub</c> claim (TenantAuthorizationMiddleware, label
-    ///     <c>token_kind</c> of <c>octo.tenant_auth.decisions</c>), otherwise <c>user</c>. Only the kind is logged, never the
-    ///     subject or the client id.
+    ///     <c>token_kind</c> of <c>octo.tenant_auth.decisions</c>), otherwise <c>user</c>. The subject is read from the raw
+    ///     <c>sub</c> claim and from <see cref="ClaimTypes.NameIdentifier" />, because inbound claim mapping of the JWT
+    ///     bearer handler renames <c>sub</c> to it (same check as TenantAuthorizationMiddleware). Only the kind is logged,
+    ///     never the subject or the client id.
     /// </summary>
     public static string TokenKindOf(ClaimsPrincipal user) =>
-        string.IsNullOrEmpty(user.FindFirst("sub")?.Value) ? ServiceTokenKind : UserTokenKind;
+        string.IsNullOrEmpty(user.FindFirst("sub")?.Value) && string.IsNullOrEmpty(user.FindFirst(ClaimTypes.NameIdentifier)?.Value)
+            ? ServiceTokenKind
+            : UserTokenKind;
 
     /// <summary>The fixed token of a reason in the log line and the docs.</summary>
     public static string ReasonText(CommunicationFallbackReason reason) => reason switch

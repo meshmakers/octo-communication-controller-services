@@ -180,8 +180,10 @@ internal class SelectedScheduleTests : TriggerManagementServiceTestsBase
             RtDeploymentStateEnum.Deployed);
         await CommunicationRepository.Received(1).SetPipelineTriggerDeploymentStateAsync(TenantId, _tB.RtId,
             RtDeploymentStateEnum.Deployed);
+        // the tenant-wide deploy removes the whole group; per id it only cancels the routes it does not use (AB#9818),
+        // never the pipeline route it schedules
         await DistributionEventHubService.DidNotReceive()
-            .CancelScheduledRecurringSendAsync(Arg.Any<string>(), Arg.Any<string>());
+            .CancelScheduledRecurringSendAsync(Arg.Is<string>(x => x.Contains("-pipeline-")), Arg.Any<string>());
     }
 
     [Test]
@@ -312,13 +314,18 @@ internal class SelectedScheduleTests : TriggerManagementServiceTestsBase
         var expected = candidates
             .SelectMany(p => new[] { "pipeline", "lease", "wake" }.Select(k => $"{trigger.RtId}-{k}-{p.RtId}"))
             .ToHashSet();
+        // every schedule id of the selected trigger is cancelled; a deploy cancels the unused routes (lease/wake) a second
+        // time when it schedules the trigger again (AB#9818 CancelUnusedRoutesAsync), so the count per id is not exact -
+        // but no schedule id outside the selection and no other schedule group is ever cancelled
         foreach (var scheduleId in expected)
         {
-            await DistributionEventHubService.Received(1).CancelScheduledRecurringSendAsync(scheduleId, ScheduleGroup);
+            await DistributionEventHubService.Received().CancelScheduledRecurringSendAsync(scheduleId, ScheduleGroup);
         }
 
-        await DistributionEventHubService.Received(expected.Count)
-            .CancelScheduledRecurringSendAsync(Arg.Any<string>(), Arg.Any<string>());
+        await DistributionEventHubService.DidNotReceive()
+            .CancelScheduledRecurringSendAsync(Arg.Is<string>(x => !expected.Contains(x)), Arg.Any<string>());
+        await DistributionEventHubService.DidNotReceive()
+            .CancelScheduledRecurringSendAsync(Arg.Any<string>(), Arg.Is<string>(g => g != ScheduleGroup));
     }
 
     private async Task AssertNothingScheduled() =>

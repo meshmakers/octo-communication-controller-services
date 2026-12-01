@@ -24,7 +24,7 @@ types:
     # AB#9050 (4.19.0, Feature AB#5701 F5.3): REST POST PipelineTrigger/deploy and /undeploy act on every trigger of the
     # tenant, not on one, so they are static methods. Named DeployAll / UndeployAll so that a later per-trigger Deploy-1 does
     # not collide with them. Handled by the communication controller; roles as on Adapter (types/adapter.yaml).
-    # AB#9387 (4.21.0): optional selection parameters (triggerRtIds | pipelineRtId | dataFlowRtId); a refused selection is the
+    # AB#9387 (4.22.0): optional selection parameters (triggerRtIds | pipelineRtId | dataFlowRtId); a refused selection is the
     # declared *_FAILED error with parameter reason (selection-invalid | selection-empty), a new code would be a Major (M8);
     # without a selection both methods act on every trigger of the tenant exactly as in 4.19.0.
     methods:
