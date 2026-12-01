@@ -79,6 +79,7 @@ internal sealed class WorkloadHostnameIndex(
     {
         var map = new Dictionary<string, List<ActivatorTarget>>(StringComparer.Ordinal);
         var claimsByHost = new Dictionary<string, List<HostnameClaim>>(StringComparer.Ordinal);
+        var platformDomains = WorkloadHostnameClaims.PlatformDomains(templateResolver);
 
         foreach (var tenantId in adapterCache.GetEnabledTenantIds())
         {
@@ -122,7 +123,8 @@ internal sealed class WorkloadHostnameIndex(
                     // AB#10305: one key per host however it is spelled, and a host reserved for another
                     // tenant's data app is never routed to this one.
                     var normalizedHost = WorkloadHostnameClaims.Normalize(hostname);
-                    if (normalizedHost is null || !WorkloadHostnameClaims.ReservedPrefixAllows(normalizedHost, tenantId))
+                    if (normalizedHost is null ||
+                        !WorkloadHostnameClaims.ReservedPrefixAllows(normalizedHost, tenantId, platformDomains))
                     {
                         logger.LogWarning(
                             "[{TenantId}] Workload '{WorkloadName}' claims the hostname '{Hostname}', which is invalid or " +
@@ -140,6 +142,14 @@ internal sealed class WorkloadHostnameIndex(
                         map[normalizedHost] = claimants;
                     }
 
+                    if (!claimsByHost.TryGetValue(normalizedHost, out var claims))
+                    {
+                        claims = [];
+                        claimsByHost[normalizedHost] = claims;
+                    }
+
+                    claims.Add(WorkloadHostnameClaims.ClaimOf(tenantId, workload));
+
                     if (claimants.Any(c => string.Equals(c.TenantId, tenantId, StringComparison.OrdinalIgnoreCase)))
                     {
                         // Two workloads of the SAME tenant on one host is the ambiguity the path
@@ -154,13 +164,6 @@ internal sealed class WorkloadHostnameIndex(
                     }
 
                     claimants.Add(target);
-                    if (!claimsByHost.TryGetValue(normalizedHost, out var claims))
-                    {
-                        claims = [];
-                        claimsByHost[normalizedHost] = claims;
-                    }
-
-                    claims.Add(WorkloadHostnameClaims.ClaimOf(tenantId, workload));
                 }
             }
             catch (Exception e)
@@ -171,22 +174,25 @@ internal sealed class WorkloadHostnameIndex(
             }
         }
 
-        // AB#10305: a host claimed by several tenants is shared only when every claim is an Adapter (the
-        // adapter.<domain> layout, one /<tenantId> path each). Otherwise only its owner - the oldest claim - is
-        // routed; the other claims are refused at deploy and reconcile by WorkloadHostnameClaimGuard.
+        // AB#10305: a host claimed by several tenants is shared only on the platform adapter host
+        // (adapter.<platform domain>) and only by Adapters, one /<tenantId> path each. Otherwise it is routed to the
+        // one tenant whose workload is Deployed or Pending there, and to nobody while several are (fails closed; the
+        // deploy guard refuses such a claim, and condition 4 of AB#10305 lists the ones that predate it).
         foreach (var (host, claims) in claimsByHost)
         {
             if (claims.Select(c => c.TenantId).Distinct(StringComparer.OrdinalIgnoreCase).Count() < 2 ||
-                WorkloadHostnameClaims.Owner(claims) is not { } owner)
+                (claims.All(c => c.IsAdapter) && WorkloadHostnameClaims.IsSharedAdapterHost(host, platformDomains)))
             {
                 continue;
             }
 
-            var dropped = map[host].RemoveAll(t => !string.Equals(t.TenantId, owner.TenantId,
-                StringComparison.OrdinalIgnoreCase));
+            var active = claims.Where(c => c.IsActive).Select(c => c.TenantId)
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var dropped = map[host].RemoveAll(t => active.Count != 1 ||
+                                                   !string.Equals(t.TenantId, active[0], StringComparison.OrdinalIgnoreCase));
             logger.LogWarning(
-                "Hostname '{Hostname}' is claimed by workloads of several tenants; only tenant '{Owner}' is routed, " +
-                "{Dropped} claim(s) of other tenants are not", host, owner.TenantId, dropped);
+                "Hostname '{Hostname}' is claimed by workloads of several tenants; {Routed}, {Dropped} claim(s) are not " +
+                "routed", host, active.Count == 1 ? $"only tenant '{active[0]}' is routed" : "nobody is routed", dropped);
         }
 
         _byHost = map.ToFrozenDictionary(kv => kv.Key, kv => kv.Value.ToArray(), StringComparer.Ordinal);

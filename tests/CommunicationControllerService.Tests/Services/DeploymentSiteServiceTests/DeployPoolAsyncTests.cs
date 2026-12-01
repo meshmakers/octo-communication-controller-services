@@ -592,8 +592,9 @@ internal class DeployPoolAsyncTests : PoolServiceTestsBase
         var (_, application) = await GivenCloudPoolWithApplication(receivesClusterSecrets: false);
         application.IngressEnabled = true;
         application.Hostname = "data-other.prod-1.octo-mesh.com";
-        HostnameClaimGuard.FindConflictAsync(TenantId, application, Arg.Any<CancellationToken>())
-            .Returns("the hostname 'data-other.prod-1.octo-mesh.com' is reserved for the data app of tenant 'other'");
+        HostnameClaimGuard.CheckAsync(TenantId, application, Arg.Any<CancellationToken>())
+            .Returns(new HostnameClaimCheck(
+                "the hostname 'data-other.prod-1.octo-mesh.com' is reserved for the data app of tenant 'other'", null));
 
         var ex = await Assert.ThrowsAsync<Exception>(async () =>
             await DeploymentSiteService.DeployWorkloadAsync(TenantId, application.RtId, isReconciliation));
@@ -601,6 +602,30 @@ internal class DeployPoolAsyncTests : PoolServiceTestsBase
         await Assert.That(ex!.Message).Contains("reserved for the data app");
         await OperatorConnectionManager.DidNotReceiveWithAnyArgs()
             .NotifyWorkloadDeployedAsync(Arg.Any<WorkloadDeployedDto>());
+        await CommunicationRepository.Received(1).SetApplicationDeploymentStateAsync(TenantId,
+            Arg.Any<RtEntityId>(), RtDeploymentStateEnum.Error, Arg.Is<string?>(m => m!.Contains("reserved")));
+    }
+
+    [Test]
+    public async Task DeployWorkloadAsync_HostnameOwnersUnreadable_IsRefusedWithoutMarkingTheWorkloadFailed()
+    {
+        // AB#10305: a transient read failure of another tenant fails closed but keeps the state, so a Pending
+        // workload is retried by the next reconcile instead of dropping to Error.
+        var (_, application) = await GivenCloudPoolWithApplication(receivesClusterSecrets: false);
+        application.IngressEnabled = true;
+        application.Hostname = "shop.prod-1.octo-mesh.com";
+        application.DeploymentState = RtDeploymentStateEnum.Pending;
+        HostnameClaimGuard.CheckAsync(TenantId, application, Arg.Any<CancellationToken>())
+            .Returns(new HostnameClaimCheck(null, "the owners of its public hostname(s) cannot be checked right now"));
+
+        var ex = await Assert.ThrowsAsync<Exception>(async () =>
+            await DeploymentSiteService.DeployWorkloadAsync(TenantId, application.RtId, isReconciliation: true));
+
+        await Assert.That(ex!.Message).Contains("cannot be checked");
+        await OperatorConnectionManager.DidNotReceiveWithAnyArgs()
+            .NotifyWorkloadDeployedAsync(Arg.Any<WorkloadDeployedDto>());
+        await CommunicationRepository.DidNotReceive().SetApplicationDeploymentStateAsync(TenantId,
+            Arg.Any<RtEntityId>(), RtDeploymentStateEnum.Error, Arg.Any<string?>());
     }
 
     [Test]

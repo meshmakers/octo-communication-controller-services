@@ -621,17 +621,24 @@ internal class DeploymentSiteService : IDeploymentSiteService
                 tenantId, workload.RtId, workload.Name, "Hostname", workload.Hostname, unknownInHostname!);
         }
 
-        // AB#10305: a public hostname belongs to one tenant (only adapters share adapter.<domain>, one
-        // /<tenantId> path each), and data-<t>.<domain> is reserved for tenant <t>'s data app, whose OIDC client
-        // trusts that host. Checked at every deploy, explicit or reconciliation, so a conflicting claim made before
-        // this check existed is refused at its next reconcile, too.
-        var hostnameConflict = await _hostnameClaimGuard.FindConflictAsync(tenantId, workload);
+        // AB#10305: a public hostname belongs to one tenant (only adapters share adapter.<platform domain>, one
+        // /<tenantId> path each), and data-<t>.<platform domain> is reserved for tenant <t>'s data app, whose OIDC
+        // client trusts that host. Hostname and the hosts the values set (publicUri, ingress.*host*) are checked at
+        // every deploy, explicit or reconciliation. A transient read failure refuses without marking the workload
+        // failed, so a Pending workload stays Pending for the next reconcile.
+        var hostnameCheck = await _hostnameClaimGuard.CheckAsync(tenantId, workload);
+        if (hostnameCheck.Unverifiable != null)
+        {
+            throw DeploymentSiteServiceException.WorkloadHostnameNotOwned(tenantId, workload.RtId, workload.Name,
+                hostnameCheck.Unverifiable);
+        }
+
         await EnsureValidOrRecordRejectionAsync(tenantId, workload, () =>
         {
-            if (hostnameConflict != null)
+            if (hostnameCheck.Refusal != null)
             {
                 throw DeploymentSiteServiceException.WorkloadHostnameNotOwned(tenantId, workload.RtId, workload.Name,
-                    hostnameConflict);
+                    hostnameCheck.Refusal);
             }
         });
 

@@ -120,8 +120,8 @@ internal abstract class PoolServiceTestsBase
             .Returns((RtServiceAccountConfiguration?)null);
 
         HostnameClaimGuard
-            .FindConflictAsync(Arg.Any<string>(), Arg.Any<RtDeployableWorkload>(), Arg.Any<CancellationToken>())
-            .Returns((string?)null);
+            .CheckAsync(Arg.Any<string>(), Arg.Any<RtDeployableWorkload>(), Arg.Any<CancellationToken>())
+            .Returns(HostnameClaimCheck.Allowed);
 
         DeploymentSiteService = new DeploymentSiteService(
             CommunicationRepository,

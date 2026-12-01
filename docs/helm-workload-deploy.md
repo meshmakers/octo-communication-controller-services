@@ -135,20 +135,30 @@ enabled — no chart change required.
 
 **A public hostname belongs to one tenant (AB#10305).** `WorkloadHostnameClaimGuard` runs in
 `EnsureWorkloadIsHelmDeployableAsync`, so at every deploy, explicit or reconciliation, before anything reaches the
-operator. It compares hostnames normalised (trimmed, no trailing dot, IDN as punycode, lower case) and refuses
-(`DeploymentSiteServiceException.WorkloadHostnameNotOwned`, recorded as `DeploymentState` Error):
-- a host whose first label is `data-<t>` deployed by any tenant but `<t>`: it is the host the System.Ai.Starter OIDC
-  client `octo-data-app` of tenant `<t>` trusts, claimed or not;
-- a host that a workload of another tenant claims, unless every claim on it is an Adapter (the shared
-  `adapter.<domain>` layout, one `/<tenantId>` path each, AB#5300 - the only exemption). When claims of several
-  tenants meet, the oldest claim (creation time, then tenant id) owns the host; a conflicting claim made before this
-  check existed is refused at its next deploy or reconcile;
-- a hostname that does not normalise, and any deploy while another tenant's workloads cannot be read (fails closed).
-The guard reads every enabled tenant's workloads live. The message never names the other tenant. The activator's
-`WorkloadHostnameIndex` applies the same rules to routing: normalised keys, no route for a reserved host of another
-tenant, and only the owner is routed on a host that is not a pure adapter layout. Entity writes (create and update
-of `Hostname`) go through the asset repository, which the controller does not see; deploy, reconcile and routing are
-where a hostname takes effect, so the rule is enforced there.
+operator. It reads every public host the workload's release can serve: `Hostname` (with `IngressEnabled`), and the
+hosts its values set, `publicUri` and every key under `ingress` whose name contains "host", in `ValuesYaml` and in
+`Values` overrides (both rank above the operator's context values). Hostnames are compared normalised (trimmed, no
+trailing dot, IDN as punycode, lower case). The deploy is refused (`DeploymentSiteServiceException.WorkloadHostnameNotOwned`,
+recorded as `DeploymentState` Error) when:
+- a host is `data-<t>.<platform domain>` (a domain configured under `Domains`) and the tenant is not `<t>`: the
+  System.Ai.Starter OIDC client `octo-data-app` of tenant `<t>` trusts that host, served or not. Other domains (a
+  customer's own) are not reserved;
+- a workload of another tenant that is Deployed or Pending serves the host. The only exemption is the platform adapter
+  host `adapter.<platform domain>`, which Adapters (not pools, not applications) of several tenants share, one
+  `/<tenantId>` path each (AB#5300). No creation time decides (a tenant can write it): an Undeployed claim holds
+  nothing, and the first tenant to deploy a free host keeps it;
+- a host does not normalise, a host-bearing override is secret, or the `ValuesYaml` cannot be read.
+While another tenant's workloads cannot be read the deploy is refused too, but without changing the workload's
+state, so a Pending workload stays Pending for the next reconcile. Messages never name the other tenant. The
+activator's `WorkloadHostnameIndex` applies the same rules to routing (`Hostname` only): normalised keys, no route
+for a reserved host of another tenant, and on a host several tenants claim outside the adapter host only the one
+tenant with a Deployed or Pending workload is routed, nobody while several are.
+
+Limits: entity writes (create and update of `Hostname` and values) go through the asset repository, which the
+controller does not see; deploy, reconcile and routing are where a host takes effect. A conflicting release that was
+deployed before this check existed keeps its Ingress until it is undeployed (reconcile re-dispatches only Pending
+workloads); AB#10305 lists such hosts on every cluster. A chart that renders Ingress hosts from other keys is not
+covered.
 
 **Workload event routing.** `NotifyWorkloadDeployedAsync` and
 `NotifyWorkloadUndeployedAsync` route only to the SignalR connection(s)
