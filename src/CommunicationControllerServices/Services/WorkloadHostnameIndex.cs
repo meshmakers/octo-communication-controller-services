@@ -194,8 +194,16 @@ internal sealed class WorkloadHostnameIndex(
                 continue;
             }
 
-            var sharedAdapterHost = activeClaims.All(c => c.IsAdapter) &&
-                                    WorkloadHostnameClaims.IsSharedAdapterHost(host, platformDomains);
+            // On the platform adapter host only adapters count: other tenants' non-adapter claims there are dropped
+            // and cannot stop the adapters' routes.
+            var sharedAdapterHost = WorkloadHostnameClaims.IsSharedAdapterHost(host, platformDomains);
+            if (sharedAdapterHost)
+            {
+                var adapterTenants = activeClaims.Where(c => c.IsAdapter).Select(c => c.TenantId)
+                    .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                active = adapterTenants;
+            }
+
             var dropped = map[host].RemoveAll(t =>
                 !active.Contains(t.TenantId, StringComparer.OrdinalIgnoreCase) ||
                 (!sharedAdapterHost && active.Count != 1));

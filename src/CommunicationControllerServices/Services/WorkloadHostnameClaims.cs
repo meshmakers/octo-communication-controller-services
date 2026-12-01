@@ -134,8 +134,15 @@ internal static class WorkloadHostnameClaims
             return true;
         }
 
-        return claim.IsAdapter && active.All(o => o.IsAdapter) &&
-               IsSharedAdapterHost(normalizedHost, platformDomains);
+        // The platform adapter host belongs to the adapters: an adapter may share it with other tenants' adapters,
+        // and another tenant's non-adapter claim there (refused at its own deploy, or a written state) counts for
+        // nothing, so it cannot stop every tenant's adapter. A non-adapter may never join it.
+        if (IsSharedAdapterHost(normalizedHost, platformDomains))
+        {
+            return claim.IsAdapter;
+        }
+
+        return false;
     }
 
     /// <summary>The claim of <paramref name="workload" /> in <paramref name="tenantId" />.</summary>
@@ -174,6 +181,12 @@ internal static class WorkloadHostnameClaims
         foreach (var valueOverride in workload.Values ?? Enumerable.Empty<RtValueOverrideRecord>())
         {
             var path = valueOverride.Path?.Trim() ?? string.Empty;
+            if (path.StartsWith("ingress", StringComparison.OrdinalIgnoreCase) && IsHostAddingAnnotation(path))
+            {
+                Fail($"the value override '{path}' would add hosts or server configuration to the Ingress, which is not allowed");
+                continue;
+            }
+
             var isPublicUri = string.Equals(path, "publicUri", StringComparison.OrdinalIgnoreCase);
             var isIngressHost = path.StartsWith("ingress", StringComparison.OrdinalIgnoreCase) &&
                                 path.Contains("host", StringComparison.OrdinalIgnoreCase);
@@ -246,7 +259,10 @@ internal static class WorkloadHostnameClaims
                         }
                         else if (string.Equals(key, "ingress", StringComparison.OrdinalIgnoreCase))
                         {
-                            CollectIngressHosts(valueNode, null, raw, 0);
+                            if (CollectIngressHosts(valueNode, null, raw, 0) is { } ingressError)
+                            {
+                                Fail(ingressError);
+                            }
                         }
                     }
                 }
@@ -276,11 +292,20 @@ internal static class WorkloadHostnameClaims
         return new WorkloadHosts(hosts, error);
     }
 
-    private static void CollectIngressHosts(YamlNode node, string? key, List<string> hosts, int depth)
+    /// <summary>
+    ///     True for an ingress-nginx annotation that makes the Ingress answer for further hosts or injects server
+    ///     configuration (<c>server-alias</c>, any <c>*-snippet</c>): a host there would bypass the check.
+    /// </summary>
+    internal static bool IsHostAddingAnnotation(string key) =>
+        key.Contains("server-alias", StringComparison.OrdinalIgnoreCase) ||
+        key.Contains("snippet", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Collects the hosts under <c>ingress</c>; returns why the subtree cannot be read safely, else null.</summary>
+    private static string? CollectIngressHosts(YamlNode node, string? key, List<string> hosts, int depth)
     {
         if (depth > 16)
         {
-            return;
+            return "its ValuesYaml ingress section is nested too deeply to read the hosts it sets";
         }
 
         switch (node)
@@ -292,18 +317,33 @@ internal static class WorkloadHostnameClaims
             case YamlMappingNode mapping:
                 foreach (var (childKey, childValue) in mapping.Children)
                 {
-                    CollectIngressHosts(childValue, (childKey as YamlScalarNode)?.Value, hosts, depth + 1);
+                    var name = (childKey as YamlScalarNode)?.Value;
+                    if (name != null && IsHostAddingAnnotation(name))
+                    {
+                        return $"its ValuesYaml ingress section sets '{name}', which would add hosts or server " +
+                               "configuration to the Ingress";
+                    }
+
+                    if (CollectIngressHosts(childValue, name, hosts, depth + 1) is { } error)
+                    {
+                        return error;
+                    }
                 }
 
                 break;
             case YamlSequenceNode sequence:
                 foreach (var child in sequence.Children)
                 {
-                    CollectIngressHosts(child, key, hosts, depth + 1);
+                    if (CollectIngressHosts(child, key, hosts, depth + 1) is { } error)
+                    {
+                        return error;
+                    }
                 }
 
                 break;
         }
+
+        return null;
     }
 
     /// <summary>
@@ -401,8 +441,7 @@ internal sealed class WorkloadHostnameClaimGuard(
             if (!WorkloadHostnameClaims.ReservedPrefixAllows(host, tenantId, domains))
             {
                 return new HostnameClaimCheck(
-                    $"the hostname '{host}' is reserved for the data app of tenant " +
-                    $"'{WorkloadHostnameClaims.ReservedTenant(host, domains)}'", null);
+                    $"the hostname '{host}' is reserved for the data app of another tenant", null);
             }
         }
 

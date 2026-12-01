@@ -360,6 +360,23 @@ internal class WorkloadHostnameIndexTests
     }
 
     [Test]
+    public async Task AnActiveApplicationOnTheSharedAdapterHost_DoesNotStopTheAdapters()
+    {
+        GivenTenants("acme", "beta", "gamma");
+        var acme = IngressWorkloadOf("acme", "adapter.prod-1.octo-mesh.com");
+        acme.DeploymentState = RtDeploymentStateEnum.Deployed;
+        IngressWorkloadOf("beta", "adapter.prod-1.octo-mesh.com").DeploymentState = RtDeploymentStateEnum.Deployed;
+        ApplicationOf("gamma", "adapter.prod-1.octo-mesh.com", RtDeploymentStateEnum.Deployed);
+
+        await _index.RefreshAsync();
+
+        using var multiple = Assert.Multiple();
+        await Assert.That(_index.TryResolve("adapter.prod-1.octo-mesh.com", "/acme", out var target)).IsTrue();
+        await Assert.That(target!.WorkloadRtId).IsEqualTo(acme.RtId);
+        await Assert.That(_index.TryResolve("adapter.prod-1.octo-mesh.com", "/gamma", out var ignored)).IsFalse();
+    }
+
+    [Test]
     public async Task DataHostReservedForAnotherTenant_IsNotRouted()
     {
         GivenTenants("acme", "beta");

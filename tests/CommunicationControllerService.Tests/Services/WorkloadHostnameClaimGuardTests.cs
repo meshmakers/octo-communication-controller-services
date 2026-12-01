@@ -313,6 +313,52 @@ internal class WorkloadHostnameClaimGuardTests
     }
 
     [Test]
+    public async Task AnActiveApplicationOfAnotherTenantOnTheAdapterHost_DoesNotStopTheAdapters()
+    {
+        // A written Deployed state on an application with Hostname adapter.<domain> must not block every tenant.
+        Workloads("acme", App($"adapter.{Domain}"));
+
+        await Assert.That((await Check("beta", Adapter($"adapter.{Domain}"))).Refusal).IsNull();
+    }
+
+    [Test]
+    [Arguments("ingress.annotations.nginx\\.ingress\\.kubernetes\\.io/server-alias", "data-acme.prod-1.octo-mesh.com")]
+    [Arguments("ingress.annotations.nginx\\.ingress\\.kubernetes\\.io/server-snippet", "server_name data-acme.prod-1.octo-mesh.com;")]
+    public async Task HostAddingIngressAnnotation_InValues_FailsClosed(string path, string value)
+    {
+        await Assert.That((await Check("beta", WithValue(App("beta-app.example.test"), path, value))).Refusal).IsNotNull();
+    }
+
+    [Test]
+    [Arguments("ingress:\n  annotations:\n    nginx.ingress.kubernetes.io/server-alias: data-acme.prod-1.octo-mesh.com\n")]
+    [Arguments("ingress:\n  annotations:\n    nginx.ingress.kubernetes.io/configuration-snippet: 'more_set_headers \"x: y\";'\n")]
+    public async Task HostAddingIngressAnnotation_InValuesYaml_FailsClosed(string valuesYaml)
+    {
+        var app = App("beta-app.example.test");
+        app.ValuesYaml = valuesYaml;
+
+        await Assert.That((await Check("beta", app)).Refusal).IsNotNull();
+    }
+
+    [Test]
+    public async Task IngressSectionNestedTooDeeply_FailsClosed()
+    {
+        var app = App("beta-app.example.test");
+        app.ValuesYaml = "ingress:\n" + string.Concat(Enumerable.Range(1, 20).Select(i => new string(' ', i * 2) + "a" + i + ":\n")) +
+                         new string(' ', 42) + "host: data-acme.prod-1.octo-mesh.com\n";
+
+        await Assert.That((await Check("beta", app)).Refusal).IsNotNull();
+    }
+
+    [Test]
+    public async Task ReservationMessage_NamesNoTenant()
+    {
+        var check = await Check("beta", App($"data-acme.{Domain}"));
+
+        await Assert.That(check.Refusal!).DoesNotContain("'acme'");
+    }
+
+    [Test]
     public async Task AnotherTenantsDedicatedAdapterHost_MayNotBeJoinedByAnAdapter()
     {
         Workloads("acme", Adapter("acme-adapter.example.test"));

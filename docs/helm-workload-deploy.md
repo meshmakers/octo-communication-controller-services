@@ -151,12 +151,16 @@ Hostnames are compared normalised (trimmed, no trailing dot, IDN as punycode, lo
   `/<tenantId>` path each (AB#5300). No creation time decides (a tenant can write it): an Undeployed claim holds
   nothing, and the first tenant to deploy a free host keeps it;
 - a host does not normalise, `publicUri` is not `https://<host>`, a host-bearing override is secret, or the
-  `ValuesYaml` cannot be read or uses anchors, aliases or merge keys (Helm resolves them, this reader would not);
+  `ValuesYaml` cannot be read or uses anchors, aliases or merge keys (Helm resolves them, this reader would not), or
+  its `ingress` section is nested deeper than the reader follows;
+- an ingress annotation would add hosts or server configuration (`server-alias`, any `*-snippet`), in `Values` or
+  `ValuesYaml`;
 - another tenant's workloads cannot be read right now.
 A refusal never changes the workload's state: an Error written there would make the refused claim active and let a
 refused squatter block the real owner. Messages never name the other tenant. The activator's `WorkloadHostnameIndex`
 applies the same rules to routing (`Hostname` only): normalised keys, no route for a reserved host of another tenant,
-and on a host several tenants claim only active claims count: active adapters keep sharing the adapter host, otherwise
+and on a host several tenants claim only active claims count: on the adapter host only active adapters count (another
+tenant's application there cannot stop them), otherwise
 the one tenant with an active workload is routed, nobody while several are.
 
 Limits: entity writes (create and update of `Hostname` and values) go through the asset repository, which the
@@ -168,7 +172,10 @@ marks its own entity active on another tenant's host can block that tenant's nex
 Ingress hosts from keys other than `publicUri` and `ingress.*host*`, in particular a chart from a Helm repository the
 tenant registered itself (`RepositoryUrl` comes from the tenant's own entity, no allow list). Such a chart can serve
 any host; this guard does not see it, and no control covers it today. The read-only list of shared hosts (AB#10305
-condition 4) only finds such conflicts afterwards; an allow list of Helm repositories is the open control.
+condition 4) only finds such conflicts afterwards; an allow list of Helm repositories is the open control (AB#10274).
+The reservation of `data-<t>` covers only the domains configured under `Domains`; a cluster without them reserves
+nothing. The guard reads the tenants the adapter cache has loaded, and the check and the Pending write are not atomic:
+two tenants racing for one free, non-reserved host can both pass.
 
 **Workload event routing.** `NotifyWorkloadDeployedAsync` and
 `NotifyWorkloadUndeployedAsync` route only to the SignalR connection(s)
