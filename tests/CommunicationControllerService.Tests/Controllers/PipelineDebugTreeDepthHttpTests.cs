@@ -14,7 +14,9 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ApplicationParts;
+using Microsoft.AspNetCore.Mvc.Formatters;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
@@ -95,13 +97,14 @@ internal class PipelineDebugTreeDepthHttpTests
     [Test]
     public async Task ResponseShape_IsTheMvcShape()
     {
-        // Property names and casing stay those of the MVC output formatter: camelCase, nulls written.
+        // Property names, casing and escaping stay those of the MVC output formatter: camelCase, nulls written,
+        // HTML-sensitive characters not escaped (the formatter's relaxed encoder).
         var tree = new List<DebugPointNode>
         {
             new()
             {
                 NodeId = "root", SequenceNumber = 0, Name = "root", FullPath = new NodePath("root"),
-                Description = "first",
+                Description = "a&b <c> 'd'",
                 Children =
                 [
                     new DebugPointNode
@@ -119,14 +122,15 @@ internal class PipelineDebugTreeDepthHttpTests
         await Assert.That(response.Content.Headers.ContentType!.MediaType).IsEqualTo("application/json");
         await Assert.That(response.Content.Headers.ContentType!.CharSet).IsEqualTo("utf-8");
         const string expected =
-            "[{\"nodeId\":\"root\",\"sequenceNumber\":0,\"fullPath\":\"root\",\"name\":\"root\",\"description\":\"first\"," +
+            "[{\"nodeId\":\"root\",\"sequenceNumber\":0,\"fullPath\":\"root\",\"name\":\"root\",\"description\":\"a&b <c> 'd'\"," +
             "\"children\":[{\"nodeId\":\"root/child\",\"sequenceNumber\":1,\"fullPath\":\"root/child\",\"name\":\"child\"," +
             "\"description\":null,\"children\":null}]}]";
         await Assert.That(body).IsEqualTo(expected);
 
-        // The same bytes the MVC formatter writes with the configured options for a tree it can handle.
-        var mvcOptions = host.Services.GetRequiredService<IOptions<MvcJsonOptions>>().Value.JsonSerializerOptions;
-        await Assert.That(body).IsEqualTo(JsonSerializer.Serialize(tree, mvcOptions));
+        // The same bytes the host's MVC output formatter writes (its effective options) for a tree it can handle.
+        var formatter = host.Services.GetRequiredService<IOptions<MvcOptions>>().Value.OutputFormatters
+            .OfType<SystemTextJsonOutputFormatter>().Single();
+        await Assert.That(body).IsEqualTo(JsonSerializer.Serialize(tree, formatter.SerializerOptions));
     }
 
     [Test]
@@ -138,7 +142,8 @@ internal class PipelineDebugTreeDepthHttpTests
 
         await Assert.That(tree.MaxDepth).IsEqualTo(PipelineDebugController.DebugTreeMaxDepth);
         await Assert.That(tree.PropertyNamingPolicy).IsEqualTo(mvc.PropertyNamingPolicy);
-        await Assert.That(tree.Encoder).IsEqualTo(mvc.Encoder);
+        await Assert.That(mvc.Encoder).IsNull();
+        await Assert.That(tree.Encoder).IsEqualTo(JavaScriptEncoder.UnsafeRelaxedJsonEscaping);
         await Assert.That(PipelineDebugController.DebugTreeSerializerOptions(mvc)).IsSameReferenceAs(tree);
     }
 

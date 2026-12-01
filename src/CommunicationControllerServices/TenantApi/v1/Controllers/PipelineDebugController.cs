@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using System.Runtime.CompilerServices;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using Asp.Versioning;
 using Duende.IdentityModel;
@@ -247,11 +248,15 @@ public class PipelineDebugController : ControllerBase
     /// <summary>
     /// Copy of the MVC serializer options (naming policy, converters, encoder) with a depth of at least
     /// <see cref="DebugTreeMaxDepth"/>. Cached per source instance so the metadata cache survives across requests.
+    /// Without a configured encoder the MVC output formatter writes with
+    /// <see cref="JavaScriptEncoder.UnsafeRelaxedJsonEscaping"/>; the copy does the same, so the bytes stay those of
+    /// the formatter.
     /// </summary>
     internal static JsonSerializerOptions DebugTreeSerializerOptions(JsonSerializerOptions mvcOptions) =>
         DebugTreeOptionsCache.GetValue(mvcOptions, static source => new JsonSerializerOptions(source)
         {
-            MaxDepth = Math.Max(DebugTreeMaxDepth, source.MaxDepth)
+            MaxDepth = Math.Max(DebugTreeMaxDepth, source.MaxDepth),
+            Encoder = source.Encoder ?? JavaScriptEncoder.UnsafeRelaxedJsonEscaping
         });
 
     private static readonly JsonSerializerOptions FallbackMvcSerializerOptions =
