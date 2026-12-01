@@ -137,28 +137,38 @@ enabled — no chart change required.
 `EnsureWorkloadIsHelmDeployableAsync`, so at every deploy, explicit or reconciliation, before anything reaches the
 operator. It reads every public host the workload's release can serve: `Hostname` (with `IngressEnabled`), and the
 hosts its values set, `publicUri` and every key under `ingress` whose name contains "host", in `ValuesYaml` and in
-`Values` overrides (both rank above the operator's context values). Hostnames are compared normalised (trimmed, no
-trailing dot, IDN as punycode, lower case). The deploy is refused (`DeploymentSiteServiceException.WorkloadHostnameNotOwned`,
-recorded as `DeploymentState` Error) when:
+`Values` overrides (both rank above the operator's context values). `publicUri` must be exactly `https://<host>`
+(optionally a trailing slash), because the charts derive the Ingress host with `replace "https://" "" | trimSuffix "/"`.
+Hostnames are compared normalised (trimmed, no trailing dot, IDN as punycode, lower case). The deploy is refused
+(`DeploymentSiteServiceException.WorkloadHostnameNotOwned`) when:
 - a host is `data-<t>.<platform domain>` (a domain configured under `Domains`) and the tenant is not `<t>`: the
   System.Ai.Starter OIDC client `octo-data-app` of tenant `<t>` trusts that host, served or not. Other domains (a
-  customer's own) are not reserved;
-- a workload of another tenant that is Deployed or Pending serves the host. The only exemption is the platform adapter
-  host `adapter.<platform domain>`, which Adapters (not pools, not applications) of several tenants share, one
+  customer's own) are not reserved, and another tenant's claim on a host reserved for the deploying tenant counts for
+  nothing;
+- a workload of another tenant that is not Undeployed or Disabled (`ActiveDeployment.IsActive`: Deployed, Pending, Error
+  - a failed upgrade may still serve its release) serves the host. The only exemption is the platform adapter host
+  `adapter.<platform domain>`, which Adapters (not pools, not applications) of several tenants share, one
   `/<tenantId>` path each (AB#5300). No creation time decides (a tenant can write it): an Undeployed claim holds
   nothing, and the first tenant to deploy a free host keeps it;
-- a host does not normalise, a host-bearing override is secret, or the `ValuesYaml` cannot be read.
-While another tenant's workloads cannot be read the deploy is refused too, but without changing the workload's
-state, so a Pending workload stays Pending for the next reconcile. Messages never name the other tenant. The
-activator's `WorkloadHostnameIndex` applies the same rules to routing (`Hostname` only): normalised keys, no route
-for a reserved host of another tenant, and on a host several tenants claim outside the adapter host only the one
-tenant with a Deployed or Pending workload is routed, nobody while several are.
+- a host does not normalise, `publicUri` is not `https://<host>`, a host-bearing override is secret, or the
+  `ValuesYaml` cannot be read or uses anchors, aliases or merge keys (Helm resolves them, this reader would not);
+- another tenant's workloads cannot be read right now.
+A refusal never changes the workload's state: an Error written there would make the refused claim active and let a
+refused squatter block the real owner. Messages never name the other tenant. The activator's `WorkloadHostnameIndex`
+applies the same rules to routing (`Hostname` only): normalised keys, no route for a reserved host of another tenant,
+and on a host several tenants claim only active claims count: active adapters keep sharing the adapter host, otherwise
+the one tenant with an active workload is routed, nobody while several are.
 
 Limits: entity writes (create and update of `Hostname` and values) go through the asset repository, which the
 controller does not see; deploy, reconcile and routing are where a host takes effect. A conflicting release that was
 deployed before this check existed keeps its Ingress until it is undeployed (reconcile re-dispatches only Pending
-workloads); AB#10305 lists such hosts on every cluster. A chart that renders Ingress hosts from other keys is not
-covered.
+workloads); AB#10305 lists such hosts on every cluster. `DeploymentState` is a tenant-writable attribute: a tenant that
+marks its own entity active on another tenant's host can block that tenant's next deploy and its activator route
+(denial of service, not a takeover; reserved data hosts are not affected). **Not covered at all:** a chart that renders
+Ingress hosts from keys other than `publicUri` and `ingress.*host*`, in particular a chart from a Helm repository the
+tenant registered itself (`RepositoryUrl` comes from the tenant's own entity, no allow list). Such a chart can serve
+any host; this guard does not see it, and no control covers it today. The read-only list of shared hosts (AB#10305
+condition 4) only finds such conflicts afterwards; an allow list of Helm repositories is the open control.
 
 **Workload event routing.** `NotifyWorkloadDeployedAsync` and
 `NotifyWorkloadUndeployedAsync` route only to the SignalR connection(s)

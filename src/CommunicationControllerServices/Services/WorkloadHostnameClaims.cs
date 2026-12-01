@@ -14,7 +14,8 @@ namespace Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
 /// <param name="TenantId">Tenant owning the workload.</param>
 /// <param name="WorkloadRtId">The workload.</param>
 /// <param name="IsAdapter">True for an Adapter (not a pool): only adapters may share the platform adapter host.</param>
-/// <param name="IsActive">True when the workload is Deployed or Pending: only an active claim holds a host.</param>
+/// <param name="IsActive">True for every state but Undeployed and Disabled (<see cref="ActiveDeployment.IsActive" />):
+///     Deployed, Pending and Error - a failed upgrade may still hold its release and Ingress - hold a host.</param>
 internal sealed record HostnameClaim(string TenantId, OctoObjectId WorkloadRtId, bool IsAdapter, bool IsActive);
 
 /// <summary>The public hosts a workload's Helm release can serve, or why they cannot be read.</summary>
@@ -27,15 +28,19 @@ internal sealed record WorkloadHosts(IReadOnlyList<string> Hosts, string? Error)
 ///     <list type="bullet">
 ///         <item>A host whose first label is <c>data-&lt;t&gt;</c> under a configured platform domain is reserved for
 ///             tenant <c>&lt;t&gt;</c>: it is the host the System.Ai.Starter OIDC client <c>octo-data-app</c> trusts
-///             (AB#10273). Other domains (a customer's own) are not reserved.</item>
+///             (AB#10273). Other domains (a customer's own) are not reserved, and another tenant's claim on a host
+///             reserved for the deploying tenant counts for nothing.</item>
 ///         <item>A host belongs to at most one tenant: a deploy is refused while a workload of another tenant that is
-///             Deployed or Pending serves it. The only exemption is the platform adapter host
+///             not Undeployed or Disabled serves it. The only exemption is the platform adapter host
 ///             <c>adapter.&lt;configured domain&gt;</c>, which Adapters (not pools, not applications) of several tenants
 ///             share, one <c>/&lt;tenantId&gt;</c> ingress path each (AB#5300).</item>
 ///         <item>A workload serves the host of its <c>Hostname</c> and every host its values set: <c>publicUri</c> and any
 ///             key under <c>ingress</c> whose name contains "host", in <c>ValuesYaml</c> and in <c>Values</c> overrides
-///             (both rank above the operator's context values). A secret override on such a path, or a
-///             <c>ValuesYaml</c> that cannot be read, fails closed.</item>
+///             (both rank above the operator's context values). <c>publicUri</c> must be exactly
+///             <c>https://&lt;host&gt;</c> (optionally a trailing slash): the charts derive the Ingress host by removing
+///             "https://" and a trailing "/", so anything else could name another host than it seems to. A secret
+///             override on such a path, a <c>ValuesYaml</c> that cannot be read or uses anchors, aliases or merge keys
+///             (Helm resolves them, this reader would not), fails closed.</item>
 ///     </list>
 ///     Hostnames are compared normalised: trimmed, without a trailing dot, IDN converted to ASCII (punycode), lower
 ///     case. A name that does not normalise is refused, never compared as written. No creation time decides: a tenant
@@ -136,7 +141,7 @@ internal static class WorkloadHostnameClaims
     /// <summary>The claim of <paramref name="workload" /> in <paramref name="tenantId" />.</summary>
     internal static HostnameClaim ClaimOf(string tenantId, RtDeployableWorkload workload) =>
         new(tenantId, workload.RtId, workload is RtAdapter && workload is not RtAdapterPool,
-            workload.DeploymentState is RtDeploymentStateEnum.Deployed or RtDeploymentStateEnum.Pending);
+            ActiveDeployment.IsActive(workload.DeploymentState));
 
     /// <summary>
     ///     Every public host <paramref name="workload" /> of <paramref name="tenantId" /> can serve: its
@@ -185,9 +190,22 @@ internal static class WorkloadHostnameClaims
             }
 
             var value = Resolve(valueOverride.GetAttributeValueOrDefault(nameof(RtValueOverrideRecord.Value)) as string);
-            if (value != null)
+            if (value == null)
             {
-                raw.Add(isPublicUri ? HostOfUri(value) : value);
+                continue;
+            }
+
+            if (!isPublicUri)
+            {
+                raw.Add(value);
+            }
+            else if (HostOfPublicUri(value) is { } publicHost)
+            {
+                raw.Add(publicHost);
+            }
+            else
+            {
+                Fail($"the value override 'publicUri' must be https://<host>, not '{value}'");
             }
         }
 
@@ -200,6 +218,12 @@ internal static class WorkloadHostnameClaims
                 stream.Load(reader);
                 foreach (var document in stream.Documents)
                 {
+                    if (UsesAnchorsOrMergeKeys(document.RootNode, 0))
+                    {
+                        Fail("its ValuesYaml uses YAML anchors, aliases or merge keys, so the hosts it sets are not read safely");
+                        continue;
+                    }
+
                     if (document.RootNode is not YamlMappingNode root)
                     {
                         continue;
@@ -211,7 +235,14 @@ internal static class WorkloadHostnameClaims
                         if (string.Equals(key, "publicUri", StringComparison.OrdinalIgnoreCase) &&
                             valueNode is YamlScalarNode { Value: { } uri })
                         {
-                            raw.Add(HostOfUri(uri));
+                            if (HostOfPublicUri(uri) is { } publicHost)
+                            {
+                                raw.Add(publicHost);
+                            }
+                            else
+                            {
+                                Fail($"its ValuesYaml publicUri must be https://<host>, not '{uri}'");
+                            }
                         }
                         else if (string.Equals(key, "ingress", StringComparison.OrdinalIgnoreCase))
                         {
@@ -275,10 +306,47 @@ internal static class WorkloadHostnameClaims
         }
     }
 
-    private static string HostOfUri(string value) =>
-        Uri.TryCreate(value.Trim(), UriKind.Absolute, out var uri) && !string.IsNullOrEmpty(uri.Host)
-            ? uri.Host
-            : value;
+    /// <summary>
+    ///     The host of a <c>publicUri</c> as the charts derive it (<c>replace "https://" "" | trimSuffix "/"</c>), or null
+    ///     when the value is not exactly <c>https://&lt;host&gt;</c> with an optional trailing slash.
+    /// </summary>
+    internal static string? HostOfPublicUri(string value)
+    {
+        const string scheme = "https://";
+        var text = value.Trim();
+        if (!text.StartsWith(scheme, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var host = text.Replace(scheme, string.Empty, StringComparison.Ordinal);
+        if (host.EndsWith('/'))
+        {
+            host = host[..^1];
+        }
+
+        return host.Length == 0 || host.IndexOfAny([':', '/', '@', '?', '#', ' ', '\\']) >= 0 ||
+               text.IndexOf(scheme, scheme.Length, StringComparison.Ordinal) >= 0
+            ? null
+            : host;
+    }
+
+    private static bool UsesAnchorsOrMergeKeys(YamlNode node, int depth)
+    {
+        if (depth > 64 || !node.Anchor.IsEmpty)
+        {
+            return true;
+        }
+
+        return node switch
+        {
+            YamlMappingNode mapping => mapping.Children.Any(child =>
+                child.Key is YamlScalarNode { Value: "<<" } ||
+                UsesAnchorsOrMergeKeys(child.Key, depth + 1) || UsesAnchorsOrMergeKeys(child.Value, depth + 1)),
+            YamlSequenceNode sequence => sequence.Children.Any(child => UsesAnchorsOrMergeKeys(child, depth + 1)),
+            _ => false
+        };
+    }
 }
 
 /// <summary>The outcome of <see cref="IWorkloadHostnameClaimGuard.CheckAsync" />.</summary>
@@ -367,6 +435,13 @@ internal sealed class WorkloadHostnameClaimGuard(
                 var claim = WorkloadHostnameClaims.ClaimOf(otherTenantId, other);
                 foreach (var host in WorkloadHostnameClaims.HostsOf(otherTenantId, other, templateResolver).Hosts)
                 {
+                    // A claim on a host reserved for another tenant than its own counts for nothing (it is refused
+                    // and never routed), so it cannot block the tenant the host is reserved for.
+                    if (!WorkloadHostnameClaims.ReservedPrefixAllows(host, otherTenantId, domains))
+                    {
+                        continue;
+                    }
+
                     if (!others.TryGetValue(host, out var list))
                     {
                         list = [];

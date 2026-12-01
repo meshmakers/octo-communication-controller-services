@@ -3,12 +3,13 @@
 ## Unreleased
 
 - AB#10305 Fix (security): a public workload hostname belongs to one tenant. Deploy and reconcile refuse a host that
-  a Deployed or Pending workload of another tenant serves (only Adapters share `adapter.<platform domain>`) and a
-  `data-<t>.<platform domain>` host of any tenant but `<t>` (the host the System.Ai.Starter `octo-data-app` client
-  trusts). Checked are `Hostname` and the hosts the values set (`publicUri`, `ingress.*host*` in `ValuesYaml` and
-  `Values`), adapter pools included, compared normalised (case, trailing dot, punycode). An unreadable tenant refuses
-  the deploy without marking the workload failed. The activator routes only the serving tenant
-  (`docs/helm-workload-deploy.md`).
+  an active (not Undeployed or Disabled) workload of another tenant serves (only Adapters share
+  `adapter.<platform domain>`) and a `data-<t>.<platform domain>` host of any tenant but `<t>` (the host the
+  System.Ai.Starter `octo-data-app` client trusts). Checked are `Hostname` and the hosts the values set (`publicUri`,
+  which must be `https://<host>`, and `ingress.*host*` in `ValuesYaml` and `Values`), adapter pools included, compared
+  normalised (case, trailing dot, punycode); YAML anchors, aliases and merge keys in `ValuesYaml` fail closed. A
+  refusal never changes the workload's state. The activator routes only the serving tenant. Charts from a
+  tenant-registered Helm repository are not covered (`docs/helm-workload-deploy.md`).
 - AB#10273 Fix: a starter tenant whose blueprint seeds an Undeployed Application on the default site (the data app of
   System.Ai.Starter 1.3.0) gets its default site and Mesh Adapter deployed again. The fresh shape of
   `StarterDeploymentService` is now: exactly one Cloud site, exactly one Adapter, and otherwise only Applications that

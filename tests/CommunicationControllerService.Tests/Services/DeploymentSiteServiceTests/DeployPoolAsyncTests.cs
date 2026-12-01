@@ -602,8 +602,9 @@ internal class DeployPoolAsyncTests : PoolServiceTestsBase
         await Assert.That(ex!.Message).Contains("reserved for the data app");
         await OperatorConnectionManager.DidNotReceiveWithAnyArgs()
             .NotifyWorkloadDeployedAsync(Arg.Any<WorkloadDeployedDto>());
-        await CommunicationRepository.Received(1).SetApplicationDeploymentStateAsync(TenantId,
-            Arg.Any<RtEntityId>(), RtDeploymentStateEnum.Error, Arg.Is<string?>(m => m!.Contains("reserved")));
+        // A refusal never writes Error: Error holds a host, so a refused squatter would block the real owner.
+        await CommunicationRepository.DidNotReceive().SetApplicationDeploymentStateAsync(TenantId,
+            Arg.Any<RtEntityId>(), RtDeploymentStateEnum.Error, Arg.Any<string?>());
     }
 
     [Test]

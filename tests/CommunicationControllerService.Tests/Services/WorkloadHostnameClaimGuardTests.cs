@@ -91,6 +91,27 @@ internal class WorkloadHostnameClaimGuardTests
     }
 
     [Test]
+    [Arguments(RtDeploymentStateEnum.Error)]
+    [Arguments(RtDeploymentStateEnum.Pending)]
+    public async Task AClaimOfAnotherTenantInErrorOrPending_StillHoldsTheHost(RtDeploymentStateEnum state)
+    {
+        // A failed upgrade may still serve its release; only Undeployed and Disabled release a host.
+        Workloads("acme", App("shop.example.test", state));
+
+        await Assert.That((await Check("beta", App("shop.example.test", RtDeploymentStateEnum.Undeployed))).Refusal)
+            .IsNotNull();
+    }
+
+    [Test]
+    public async Task AnotherTenantsClaimOnAHostReservedForTheDeployingTenant_CountsForNothing()
+    {
+        // A squatter (written Deployed, or from before this check) cannot block the data app the host is reserved for.
+        Workloads("beta", App($"data-acme.{Domain}"));
+
+        await Assert.That((await Check("acme", App($"data-acme.{Domain}"))).Refusal).IsNull();
+    }
+
+    [Test]
     public async Task AnUndeployedClaimOfAnotherTenant_HoldsNothing()
     {
         // No creation time decides (a tenant can write it): an entity that is not Deployed or Pending blocks nobody.
@@ -191,6 +212,46 @@ internal class WorkloadHostnameClaimGuardTests
     public async Task ValueOverride_SettingAHost_WithIngressOff_IsStillChecked()
     {
         var app = WithValue(App(null), "publicUri", "https://data-acme.{{domain.default}}");
+
+        await Assert.That((await Check("beta", app)).Refusal).IsNotNull();
+    }
+
+    [Test]
+    [Arguments("data-https://acme.prod-1.octo-mesh.com")]
+    [Arguments("http://beta-app.example.test")]
+    [Arguments("https://beta-app.example.test:8443")]
+    [Arguments("https://user@beta-app.example.test")]
+    [Arguments("https://beta-app.example.test/path")]
+    [Arguments("https://https://beta-app.example.test")]
+    public async Task PublicUri_NotExactlyHttpsHost_FailsClosed(string publicUri)
+    {
+        // The charts derive the Ingress host with replace "https://" "" | trimSuffix "/": "data-https://acme.<domain>"
+        // would render data-acme.<domain> while System.Uri reads the host acme.<domain>.
+        await Assert.That((await Check("beta", WithValue(App("beta-app.example.test"), "publicUri", publicUri))).Refusal)
+            .IsNotNull();
+
+        var app = App("beta-app.example.test");
+        app.ValuesYaml = $"publicUri: \"{publicUri}\"\n";
+        await Assert.That((await Check("beta", app)).Refusal).IsNotNull();
+    }
+
+    [Test]
+    [Arguments("https://beta-app.example.test")]
+    [Arguments("https://beta-app.example.test/")]
+    public async Task PublicUri_HttpsHost_IsReadAsThatHost(string publicUri)
+    {
+        await Assert.That(WorkloadHostnameClaims.HostOfPublicUri(publicUri)).IsEqualTo("beta-app.example.test");
+    }
+
+    [Test]
+    [Arguments("<<: {publicUri: \"https://data-acme.prod-1.octo-mesh.com\"}\n")]
+    [Arguments("base: &b {host: data-acme.prod-1.octo-mesh.com}\ningress:\n  hosts:\n    - *b\n")]
+    [Arguments("ingress:\n  <<: {hostname: data-acme.prod-1.octo-mesh.com}\n")]
+    public async Task ValuesYaml_WithMergeKeysOrAnchors_FailsClosed(string valuesYaml)
+    {
+        // Helm resolves merge keys and aliases; this reader does not, so they are refused.
+        var app = App(null);
+        app.ValuesYaml = valuesYaml;
 
         await Assert.That((await Check("beta", app)).Refusal).IsNotNull();
     }

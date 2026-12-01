@@ -624,23 +624,18 @@ internal class DeploymentSiteService : IDeploymentSiteService
         // AB#10305: a public hostname belongs to one tenant (only adapters share adapter.<platform domain>, one
         // /<tenantId> path each), and data-<t>.<platform domain> is reserved for tenant <t>'s data app, whose OIDC
         // client trusts that host. Hostname and the hosts the values set (publicUri, ingress.*host*) are checked at
-        // every deploy, explicit or reconciliation. A transient read failure refuses without marking the workload
-        // failed, so a Pending workload stays Pending for the next reconcile.
+        // every deploy, explicit or reconciliation. A refusal never changes the workload's state: an Error written
+        // here would turn the refused claim into an active one (Error holds a host, a failed upgrade may still serve
+        // it) and so let a refused squatter block the real owner. The caller gets the message; a transient read
+        // failure of another tenant keeps a Pending workload Pending for the next reconcile.
         var hostnameCheck = await _hostnameClaimGuard.CheckAsync(tenantId, workload);
-        if (hostnameCheck.Unverifiable != null)
+        if ((hostnameCheck.Refusal ?? hostnameCheck.Unverifiable) is { } hostnameReason)
         {
+            Logger.Warn("[{TenantId}] Workload '{WorkloadName}' ({WorkloadRtId}) rejected: {Reason}", tenantId,
+                workload.Name, workload.RtId, hostnameReason);
             throw DeploymentSiteServiceException.WorkloadHostnameNotOwned(tenantId, workload.RtId, workload.Name,
-                hostnameCheck.Unverifiable);
+                hostnameReason);
         }
-
-        await EnsureValidOrRecordRejectionAsync(tenantId, workload, () =>
-        {
-            if (hostnameCheck.Refusal != null)
-            {
-                throw DeploymentSiteServiceException.WorkloadHostnameNotOwned(tenantId, workload.RtId, workload.Name,
-                    hostnameCheck.Refusal);
-            }
-        });
 
         // AB#5537: Path is the record key of ValueOverride — the engine carries an omitted
         // SecretValue over from the stored entry with the same Path on update/replace. Two entries

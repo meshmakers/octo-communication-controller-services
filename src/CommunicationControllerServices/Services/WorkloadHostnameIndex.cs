@@ -180,19 +180,35 @@ internal sealed class WorkloadHostnameIndex(
         // deploy guard refuses such a claim, and condition 4 of AB#10305 lists the ones that predate it).
         foreach (var (host, claims) in claimsByHost)
         {
-            if (claims.Select(c => c.TenantId).Distinct(StringComparer.OrdinalIgnoreCase).Count() < 2 ||
-                (claims.All(c => c.IsAdapter) && WorkloadHostnameClaims.IsSharedAdapterHost(host, platformDomains)))
+            if (claims.Select(c => c.TenantId).Distinct(StringComparer.OrdinalIgnoreCase).Count() < 2)
             {
                 continue;
             }
 
-            var active = claims.Where(c => c.IsActive).Select(c => c.TenantId)
-                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            var dropped = map[host].RemoveAll(t => active.Count != 1 ||
-                                                   !string.Equals(t.TenantId, active[0], StringComparison.OrdinalIgnoreCase));
+            // Only active claims (not Undeployed or Disabled) count, also for the adapter-host exemption: an
+            // Undeployed entity of another tenant must not take the shared adapter host away from the adapters.
+            var activeClaims = claims.Where(c => c.IsActive).ToList();
+            var active = activeClaims.Select(c => c.TenantId).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (active.Count == 0)
+            {
+                continue;
+            }
+
+            var sharedAdapterHost = activeClaims.All(c => c.IsAdapter) &&
+                                    WorkloadHostnameClaims.IsSharedAdapterHost(host, platformDomains);
+            var dropped = map[host].RemoveAll(t =>
+                !active.Contains(t.TenantId, StringComparer.OrdinalIgnoreCase) ||
+                (!sharedAdapterHost && active.Count != 1));
+            if (dropped == 0)
+            {
+                continue;
+            }
+
             logger.LogWarning(
                 "Hostname '{Hostname}' is claimed by workloads of several tenants; {Routed}, {Dropped} claim(s) are not " +
-                "routed", host, active.Count == 1 ? $"only tenant '{active[0]}' is routed" : "nobody is routed", dropped);
+                "routed", host,
+                sharedAdapterHost ? "only active adapters are routed"
+                : active.Count == 1 ? $"only tenant '{active[0]}' is routed" : "nobody is routed", dropped);
         }
 
         _byHost = map.ToFrozenDictionary(kv => kv.Key, kv => kv.Value.ToArray(), StringComparer.Ordinal);
