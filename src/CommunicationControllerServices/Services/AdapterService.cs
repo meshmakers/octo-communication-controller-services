@@ -1349,6 +1349,14 @@ internal class AdapterService(
 
     public async Task DeployDataFlowAsync(string tenantId, OctoObjectId dataFlowRtId)
     {
+        var deployedPipelineRtIds = await PushDataFlowAsync(tenantId, dataFlowRtId);
+
+        await WithTriggerManagementAsync(triggerManagement =>
+            triggerManagement.SchedulePipelinesAsync(tenantId, deployedPipelineRtIds));
+    }
+
+    private async Task<IReadOnlyCollection<OctoObjectId>> PushDataFlowAsync(string tenantId, OctoObjectId dataFlowRtId)
+    {
         Logger.Info(
             "[{TenantId}] DataFlowRtId='{DataFlowRtId}' deploy pipelines to adapter",
             tenantId, dataFlowRtId);
@@ -1482,10 +1490,7 @@ internal class AdapterService(
                 await onDemandCapabilityService.RefreshWorkloadCapabilityAsync(tenantId, configuredAdapterRtEntityId);
             }
 
-            await WithTriggerManagementAsync(triggerManagement =>
-                triggerManagement.SchedulePipelinesAsync(tenantId, deployedPipelineRtIds));
-
-            return;
+            return deployedPipelineRtIds;
         }
 
         throw AdapterServiceException.TenantNotEnabled(tenantId);
@@ -1974,7 +1979,7 @@ internal class AdapterService(
             // Re-push via the data-flow deploy path, which rebuilds config from the persisted entity and
             // honors IsDebuggingEnabled as-is (no force-enable). This makes both enable AND disable effective
             // on the running adapter -- mirroring how Refinery Studio disables debug.
-            await DeployDataFlowAsync(tenantId, dataFlow.RtId);
+            await PushDataFlowAsync(tenantId, dataFlow.RtId);
             return true;
         }
         catch (AdapterServiceException e)
