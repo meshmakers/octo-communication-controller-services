@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Helper;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Caches.Adapters;
+using Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.System.Communication.v4;
@@ -490,6 +491,25 @@ internal class RefreshDeployedPipelinesAsyncTests : AdapterServiceTestsBase
         await CommunicationEventService.Received(1).StoreErrorEventAsync(TenantId,
             Arg.Is<string>(message => message.Contains("DeployTriggers")));
         await Assert.That(refreshed).IsEqualTo(1);
+    }
+
+    [Test]
+    [SuppressMessage("Non-substitutable member", "NS1004:Argument matcher used with a non-virtual member of a class.")]
+    public async Task OnlySomeTriggersFailToSchedule_NoRetryAndNoDeployTriggersEvent()
+    {
+        var rtDataFlow = RtEntityCreator.CreateDataFlow();
+        var running = RtEntityCreator.CreatePipeline(OldDefinition);
+        await ArrangeAdapterRunningAsync(ConnectionId, rtDataFlow, running, "adapter-json", running);
+        TriggerManagementService.UpdateScheduleAsync(TenantId).ThrowsAsync(
+            TriggerManagementServiceException.TriggersNotScheduled(TenantId,
+                new AggregateException(new InvalidOperationException("invalid cron expression"))));
+
+        await AdapterService.RefreshDeployedPipelinesAsync(TenantId);
+
+        using var _ = Assert.Multiple();
+        await TriggerManagementService.Received(1).UpdateScheduleAsync(TenantId);
+        await CommunicationEventService.DidNotReceive().StoreErrorEventAsync(TenantId,
+            Arg.Is<string>(message => message.Contains("DeployTriggers")));
     }
 
     [Test]

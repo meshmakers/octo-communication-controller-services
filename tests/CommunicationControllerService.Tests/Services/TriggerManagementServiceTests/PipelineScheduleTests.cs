@@ -260,10 +260,26 @@ internal class PipelineScheduleTests : TriggerManagementServiceTestsBase
         ArrangeTriggers((_deployedFlowTrigger, [_deployedFlowPipeline]), (_otherFlowTrigger, [_otherFlowPipeline]));
         ArrangeSchedulingFailsFor(_deployedFlowTrigger, _deployedFlowPipeline);
 
-        await Assert.That(async () => await TriggerManagementService.UpdateScheduleAsync(TenantId))
+        var thrown = await Assert.That(async () => await TriggerManagementService.UpdateScheduleAsync(TenantId))
             .Throws<TriggerManagementServiceException>();
 
+        await Assert.That(thrown!.SomeTriggersNotScheduled).IsTrue();
         await AssertOnlyTheFailingTriggerIsInErrorAsync();
+    }
+
+    [Test]
+    public async Task UpdateScheduleAsync_TheScheduleGroupCannotBeRemoved_IsNotReportedAsSomeTriggersFailing()
+    {
+        ArrangeTriggers((_deployedFlowTrigger, [_deployedFlowPipeline]));
+        RemoveRecurringJobsCommandClient.GetResponseWithRetry<GenericCommandResponse>(
+                Arg.Any<RemoveRecurringJobsByScheduleGroupRequest>(), Arg.Any<int>(), Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>(), Arg.Any<TimeSpan?>())
+            .ThrowsAsync(new InvalidOperationException("scheduler unreachable"));
+
+        var thrown = await Assert.That(async () => await TriggerManagementService.UpdateScheduleAsync(TenantId))
+            .Throws<TriggerManagementServiceException>();
+
+        await Assert.That(thrown!.SomeTriggersNotScheduled).IsFalse();
     }
 
     [Test]

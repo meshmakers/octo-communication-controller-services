@@ -1006,6 +1006,13 @@ internal class AdapterService(
                 await WithTriggerManagementAsync(triggerManagement => triggerManagement.UpdateScheduleAsync(tenantId));
                 return;
             }
+            catch (TriggerManagementServiceException e) when (e.SomeTriggersNotScheduled)
+            {
+                Logger.Warn(e,
+                    "[{TenantId}] Some cron triggers could not be scheduled after the pipeline refresh; they read Error",
+                    tenantId);
+                return;
+            }
             catch (Exception e) when (attempt < maximumAttempts)
             {
                 Logger.Warn(e, "[{TenantId}] Rescheduling the cron triggers after the pipeline refresh failed, retrying once",

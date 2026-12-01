@@ -435,10 +435,21 @@ internal class TriggerManagementService(
                 }
             }
 
-            ThrowIfAnyTriggerFailed(pipelineTriggerKeyValues.Count, triggerFailures);
+            if (triggerFailures.Count > 0)
+            {
+                throw TriggerManagementServiceException.TriggersNotScheduled(tenantId,
+                    CreateTriggerFailureSummary(pipelineTriggerKeyValues.Count, triggerFailures));
+            }
 
             await eventService.StoreInformationEventAsync(tenantId,
                 $"Trigger schedule updated with {pipelineTriggerKeyValues.Count} trigger(s).");
+        }
+        catch (TriggerManagementServiceException triggersNotScheduled)
+            when (triggersNotScheduled.SomeTriggersNotScheduled)
+        {
+            await eventService.StoreErrorEventAsync(tenantId,
+                $"Trigger schedule update failed: {triggersNotScheduled.InnerException?.Message}");
+            throw;
         }
         catch (Exception e)
         {
@@ -656,10 +667,12 @@ internal class TriggerManagementService(
     {
         if (triggerFailures.Count > 0)
         {
-            throw new AggregateException(
-                $"{triggerFailures.Count} of {triggerCount} trigger(s) could not be scheduled", triggerFailures);
+            throw CreateTriggerFailureSummary(triggerCount, triggerFailures);
         }
     }
+
+    private static AggregateException CreateTriggerFailureSummary(int triggerCount, List<Exception> triggerFailures) =>
+        new($"{triggerFailures.Count} of {triggerCount} trigger(s) could not be scheduled", triggerFailures);
 
     private static bool IsNotUndeployed(RtPipeline pipeline) =>
         pipeline.DeploymentState != RtDeploymentStateEnum.Undeployed;
