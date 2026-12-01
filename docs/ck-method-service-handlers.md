@@ -197,7 +197,8 @@ tenant-wide overloads exactly as before (`PipelineTriggerSelectionSupport`). On 
 tenant-wide call; an unknown member, a body without any member or a body that is no JSON object answers 400 before
 anything runs (`docs/rest-method-facades.md`, AB#5701). On the method path the same holds for the raw parameters
 (`PipelineTriggerSelectionSupport.RawSelectionRefusal`, AB#5701): the parameter record ignores unknown members, so a
-parameter other than the three (`triggerIds`) or parameters that are all `null` are refused with the declared
+parameter other than the three (`triggerIds`), a parameter named twice (case-insensitive; the host binds the last
+value) or parameters that are all `null` are refused with the declared
 `PIPELINE_TRIGGERS_DEPLOY_FAILED` / `_UNDEPLOY_FAILED`, reason `selection-invalid`, before the service is called. Only
 parameters without any member (`{}`, as the 4.19 document and the generated clients send them) act on every trigger; the
 REST facade sends `{}` for a request without a body (`NoSelectionParameters`). GraphQL already refuses an unknown field;

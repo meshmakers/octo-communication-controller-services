@@ -294,6 +294,9 @@ internal static class PipelineTriggerSelectionSupport
         "The call has a parameter other than triggerRtIds, pipelineRtId and dataFlowRtId; nothing was changed. To act on " +
         "every trigger of the tenant, call the method without parameters.";
 
+    internal const string DuplicateParameterMessage =
+        "The call names a parameter more than once (names compare case-insensitively); nothing was changed.";
+
     internal const string NoParameterMessage =
         "The call sets none of triggerRtIds, pipelineRtId and dataFlowRtId to a value; nothing was changed. To act on every " +
         "trigger of the tenant, call the method without parameters.";
@@ -302,8 +305,8 @@ internal static class PipelineTriggerSelectionSupport
     ///     AB#5701: fail-closed check of the raw parameters of <c>DeployAll-1</c> / <c>UndeployAll-1</c>, before the selection is
     ///     read. The parameter record ignores unknown members, so a misspelled parameter (<c>{"triggerIds":[...]}</c>) would
     ///     read as no selection and act on every trigger of the tenant; the GraphQL schema refuses it, other transports (bus,
-    ///     in-process, pipeline) do not. Refused: a member that is no selection parameter, and an object whose members are all
-    ///     <c>null</c>. Only parameters without any member (<c>{}</c>, empty, as the generated clients and the 4.19 document
+    ///     in-process, pipeline) do not. Refused: a member that is no selection parameter, a parameter named more than once
+    ///     (case-insensitive; the host binds the last value), and an object whose members are all <c>null</c>. Only parameters without any member (<c>{}</c>, empty, as the generated clients and the 4.19 document
     ///     send them) act on every trigger, as before. A payload that is no JSON object never gets here (the host answers
     ///     <c>METHOD_VALIDATION_FAILED</c> when it cannot read the parameter record).
     /// </summary>
@@ -332,7 +335,7 @@ internal static class PipelineTriggerSelectionSupport
                 return null;
             }
 
-            var members = 0;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var setsAMember = false;
             foreach (var member in document.RootElement.EnumerateObject())
             {
@@ -341,11 +344,17 @@ internal static class PipelineTriggerSelectionSupport
                     return UnknownParameterMessage;
                 }
 
-                members++;
+                // The host binds the last of repeated names; {"pipelineRtId":"..","pipelineRtId":null} would read as no
+                // selection, so a repeated name is refused, whatever its values.
+                if (!seen.Add(member.Name))
+                {
+                    return DuplicateParameterMessage;
+                }
+
                 setsAMember |= member.Value.ValueKind != JsonValueKind.Null;
             }
 
-            return members == 0 || setsAMember ? null : NoParameterMessage;
+            return seen.Count == 0 || setsAMember ? null : NoParameterMessage;
         }
     }
 

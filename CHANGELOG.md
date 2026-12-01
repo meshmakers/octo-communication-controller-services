@@ -3,7 +3,7 @@
 ## Unreleased
 
 - AB#5701 Fix: `PipelineTrigger.DeployAll-1` / `UndeployAll-1` fail closed on their raw parameters as REST does: an
-  unknown parameter (`triggerIds`) or parameters that are all `null` are refused (`selection-invalid`) instead of
+  unknown parameter (`triggerIds`), a repeated parameter name or parameters that are all `null` are refused (`selection-invalid`) instead of
   acting on every trigger; only `{}` is the tenant-wide call, and the REST facade sends `{}` for a request without a
   body. The REST body guard no longer reads a body that is only a byte order mark as "no body"; `triggerRtIds` with a
   `null` entry is refused with `selection-invalid` instead of a generic failure. HTTP-pipeline tests for a wrong-typed

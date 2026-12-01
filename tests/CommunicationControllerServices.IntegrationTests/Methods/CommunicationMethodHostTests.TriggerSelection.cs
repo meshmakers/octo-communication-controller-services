@@ -92,7 +92,10 @@ public sealed partial class CommunicationMethodHostTests
         { SystemCommunicationCkIds.PipelineTriggerDeployAllMethodId, """{"triggerRtIds":null,"pipelineRtId":null,"dataFlowRtId":null}""", PipelineTriggerSelectionSupport.NoParameterMessage },
         { SystemCommunicationCkIds.PipelineTriggerUndeployAllMethodId, """{"triggerRtIds":null,"pipelineRtId":null,"dataFlowRtId":null}""", PipelineTriggerSelectionSupport.NoParameterMessage },
         { SystemCommunicationCkIds.PipelineTriggerDeployAllMethodId, """{"dataFlowRtId":null}""", PipelineTriggerSelectionSupport.NoParameterMessage },
-        { SystemCommunicationCkIds.PipelineTriggerUndeployAllMethodId, """{"PIPELINERTID":null}""", PipelineTriggerSelectionSupport.NoParameterMessage }
+        { SystemCommunicationCkIds.PipelineTriggerUndeployAllMethodId, """{"PIPELINERTID":null}""", PipelineTriggerSelectionSupport.NoParameterMessage },
+        { SystemCommunicationCkIds.PipelineTriggerDeployAllMethodId, """{"pipelineRtId":"65a1f0c2e4b0a1b2c3d4e5f6","pipelineRtId":null}""", PipelineTriggerSelectionSupport.DuplicateParameterMessage },
+        { SystemCommunicationCkIds.PipelineTriggerUndeployAllMethodId, """{"triggerRtIds":["65a1f0c2e4b0a1b2c3d4e5f6"],"TRIGGERRTIDS":null}""", PipelineTriggerSelectionSupport.DuplicateParameterMessage },
+        { SystemCommunicationCkIds.PipelineTriggerUndeployAllMethodId, """{"dataFlowRtId":"65a1f0c2e4b0a1b2c3d4e5f6","dataFlowRtId":"65a1f0c2e4b0a1b2c3d4e5f7"}""", PipelineTriggerSelectionSupport.DuplicateParameterMessage }
     };
 
     [Theory]
