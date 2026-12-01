@@ -627,10 +627,29 @@ internal class TriggerManagementService(
         triggerFailures.Add(failure);
         logger.LogError(failure, "[{TenantId}] Trigger '{TriggerRtId}' could not be scheduled",
             tenantId, pipelineTrigger.RtId);
-        await eventService.StoreErrorEventAsync(tenantId,
-            $"Trigger '{pipelineTrigger.RtId}' could not be scheduled: {failure.Message}");
-        await communicationRepository.SetPipelineTriggerDeploymentStateAsync(tenantId,
-            pipelineTrigger.RtId, RtDeploymentStateEnum.Error);
+
+        try
+        {
+            await communicationRepository.SetPipelineTriggerDeploymentStateAsync(tenantId,
+                pipelineTrigger.RtId, RtDeploymentStateEnum.Error);
+        }
+        catch (Exception stateWriteFailure)
+        {
+            logger.LogError(stateWriteFailure, "[{TenantId}] Trigger '{TriggerRtId}' could not be set to Error",
+                tenantId, pipelineTrigger.RtId);
+        }
+
+        try
+        {
+            await eventService.StoreErrorEventAsync(tenantId,
+                $"Trigger '{pipelineTrigger.RtId}' could not be scheduled: {failure.Message}");
+        }
+        catch (Exception eventWriteFailure)
+        {
+            logger.LogError(eventWriteFailure,
+                "[{TenantId}] The error event of trigger '{TriggerRtId}' could not be stored",
+                tenantId, pipelineTrigger.RtId);
+        }
     }
 
     private static void ThrowIfAnyTriggerFailed(int triggerCount, List<Exception> triggerFailures)

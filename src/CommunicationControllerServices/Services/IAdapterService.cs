@@ -194,7 +194,7 @@ public interface IAdapterService
     /// without a live connection (offline, leased) are skipped — they receive the current state when they
     /// register or when the lease is granted. Afterwards the tenant's cron triggers are rescheduled
     /// (<see cref="ITriggerManagementService.UpdateScheduleAsync" />), also when nothing was pushed; a failure there is
-    /// logged and does not change the returned count.
+    /// retried once, then logged with a tenant error event naming DeployTriggers, and does not change the returned count.
     /// </remarks>
     /// <param name="tenantId">Tenant identifier</param>
     /// <returns>The number of adapters a refreshed configuration was pushed to.</returns>

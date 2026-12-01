@@ -991,16 +991,48 @@ internal class AdapterService(
             pushedAdapterCount = pushedConfigurations.Count;
         }
 
+        await RescheduleTenantTriggersAfterRefreshAsync(tenantId);
+
+        return pushedAdapterCount;
+    }
+
+    private async Task RescheduleTenantTriggersAfterRefreshAsync(string tenantId)
+    {
+        const int maximumAttempts = 2;
+        for (var attempt = 1; attempt <= maximumAttempts; attempt++)
+        {
+            try
+            {
+                await WithTriggerManagementAsync(triggerManagement => triggerManagement.UpdateScheduleAsync(tenantId));
+                return;
+            }
+            catch (Exception e) when (attempt < maximumAttempts)
+            {
+                Logger.Warn(e, "[{TenantId}] Rescheduling the cron triggers after the pipeline refresh failed, retrying once",
+                    tenantId);
+            }
+            catch (Exception e)
+            {
+                Logger.Error(e,
+                    "[{TenantId}] Rescheduling the cron triggers after the pipeline refresh failed twice; " +
+                    "the cron triggers have no jobs until DeployTriggers runs", tenantId);
+                await StoreRescheduleFailedEventAsync(tenantId);
+            }
+        }
+    }
+
+    private async Task StoreRescheduleFailedEventAsync(string tenantId)
+    {
         try
         {
-            await WithTriggerManagementAsync(triggerManagement => triggerManagement.UpdateScheduleAsync(tenantId));
+            await eventService.StoreErrorEventAsync(tenantId,
+                "Rescheduling the cron triggers after a blueprint update failed twice. " +
+                "Run DeployTriggers to restore the schedule.");
         }
         catch (Exception e)
         {
-            Logger.Error(e, "[{TenantId}] Rescheduling the cron triggers after the pipeline refresh failed", tenantId);
+            Logger.Error(e, "[{TenantId}] The error event of the failed reschedule could not be stored", tenantId);
         }
-
-        return pushedAdapterCount;
     }
 
     public async Task DeployAdapterConfigurationAsync(string tenantId, RtEntityId adapterRtEntityId)

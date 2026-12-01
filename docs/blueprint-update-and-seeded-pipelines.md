@@ -31,9 +31,19 @@ only the pipelines whose definition changed). Deliberate limits:
   full reschedule as `DeployTriggers` (see `tenant-enable-disable.md`), whether or not anything was pushed. A trigger
   changed alone (new cron, a trigger added to an unchanged pipeline) therefore gets its job, a removed trigger loses
   it, and a pipeline on an adapter without a connection is scheduled too: a hibernated OnDemand adapter with its
-  co-wake, a Leased adapter through the lease queue. Jobs are rewritten under the same ids, so an update that changes
-  nothing leaves every job as it was. Like `DeployTriggers`, it ends a pause by `PipelineTrigger.UndeployAll`.
-  A failure is logged and does not change the refresh result.
+  co-wake, a Leased adapter through the lease queue. Jobs are rewritten under the same ids and crons, so an update that
+  changes nothing ends with the same jobs as before; a tick that falls due while the schedule is rebuilt is skipped.
+- **Every blueprint apply ends a pause.** The reschedule runs on every apply, also one of an unrelated blueprint, and
+  like `DeployTriggers` it schedules every enabled trigger again: crons paused with `PipelineTrigger.UndeployAll` run
+  again after any blueprint install or update. Pause again afterwards if the pause has to hold.
+- **The rebuild runs on every controller pod and can leave the crons without jobs.** The blueprint-applied message is
+  a broadcast, so each pod removes the tenant's schedule group and registers it again. A failed reschedule is retried
+  once; when the retry fails too, it is logged as an error and the tenant gets an error event that names
+  `DeployTriggers`. Until `DeployTriggers` runs (or the controller restarts), the tenant's crons may have no jobs. The
+  refresh result (the push count) is not changed by it.
+- A tenant without triggers gets the information event "Trigger schedule updated with 0 trigger(s)" on every apply, as
+  from `DeployTriggers`; the reschedule is not skipped for it, because the trigger the update removed last still has
+  to lose its job.
 
 Tests: `Services/AdapterServiceTests/RefreshDeployedPipelinesAsyncTests`, `Consumers/BlueprintAppliedConsumerTests`.
 

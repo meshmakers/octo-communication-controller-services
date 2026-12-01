@@ -474,7 +474,7 @@ internal class RefreshDeployedPipelinesAsyncTests : AdapterServiceTestsBase
 
     [Test]
     [SuppressMessage("Non-substitutable member", "NS1004:Argument matcher used with a non-virtual member of a class.")]
-    public async Task ReschedulingFails_TheRefreshStillReturnsItsPushCount()
+    public async Task ReschedulingFailsTwice_StoresAnErrorEventNamingDeployTriggers_AndReturnsThePushCount()
     {
         var rtDataFlow = RtEntityCreator.CreateDataFlow();
         var running = RtEntityCreator.CreatePipeline(OldDefinition);
@@ -485,7 +485,29 @@ internal class RefreshDeployedPipelinesAsyncTests : AdapterServiceTestsBase
 
         var refreshed = await AdapterService.RefreshDeployedPipelinesAsync(TenantId);
 
-        await TriggerManagementService.Received(1).UpdateScheduleAsync(TenantId);
+        using var _ = Assert.Multiple();
+        await TriggerManagementService.Received(2).UpdateScheduleAsync(TenantId);
+        await CommunicationEventService.Received(1).StoreErrorEventAsync(TenantId,
+            Arg.Is<string>(message => message.Contains("DeployTriggers")));
         await Assert.That(refreshed).IsEqualTo(1);
+    }
+
+    [Test]
+    [SuppressMessage("Non-substitutable member", "NS1004:Argument matcher used with a non-virtual member of a class.")]
+    public async Task ReschedulingFailsOnce_TheRetryRebuildsTheScheduleWithoutAnErrorEvent()
+    {
+        var rtDataFlow = RtEntityCreator.CreateDataFlow();
+        var running = RtEntityCreator.CreatePipeline(OldDefinition);
+        await ArrangeAdapterRunningAsync(ConnectionId, rtDataFlow, running, "adapter-json", running);
+        TriggerManagementService.UpdateScheduleAsync(TenantId).Returns(
+            _ => Task.FromException(new InvalidOperationException("scheduler unreachable")),
+            _ => Task.CompletedTask);
+
+        await AdapterService.RefreshDeployedPipelinesAsync(TenantId);
+
+        using var _ = Assert.Multiple();
+        await TriggerManagementService.Received(2).UpdateScheduleAsync(TenantId);
+        await CommunicationEventService.DidNotReceive().StoreErrorEventAsync(TenantId,
+            Arg.Is<string>(message => message.Contains("DeployTriggers")));
     }
 }
