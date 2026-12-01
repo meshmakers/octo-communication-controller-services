@@ -54,7 +54,8 @@ internal class WorkloadStateMetricsBackgroundService(
     IOptions<CommunicationControllerOptions> options,
     IAdapterConnectionTracker connectionTracker,
     IOperatorConnectionManager operatorConnectionManager,
-    TimeProvider timeProvider)
+    TimeProvider timeProvider,
+    ITenantInitializationGate initializationGate)
     : BackgroundService
 {
     private static readonly Logger Logger = LogManager.GetCurrentClassLogger();
@@ -119,6 +120,15 @@ internal class WorkloadStateMetricsBackgroundService(
     /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        // AB#10297: the startup initialization pass runs in the background. Wait for it: the opt-in verdicts need
+        // started tenants, and the startup grace below must count from the end of the pass, when adapters and
+        // operators can reconnect (readiness is 503 while it runs), not from the process start.
+        if (!await initializationGate.WaitForTenantInitializationAsync(
+                nameof(WorkloadStateMetricsBackgroundService), stoppingToken))
+        {
+            return;
+        }
+
         var interval = TimeSpan.FromMinutes(Math.Max(1, options.Value.WorkloadStateMetricsIntervalMinutes));
 
         Logger.Info(

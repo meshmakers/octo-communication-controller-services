@@ -18,13 +18,14 @@ internal class AdapterOfflineReconciliationTests
     private readonly IAdapterService _adapterService = Substitute.For<IAdapterService>();
     private readonly IAdapterConnectionTracker _tracker = Substitute.For<IAdapterConnectionTracker>();
     private readonly FixedTimeProvider _clock = new(new DateTime(2026, 10, 10, 15, 59, 49, DateTimeKind.Utc));
+    private readonly TestTenantInitializationGate _gate = TestTenantInitializationGate.Running();
     private readonly AdapterOfflineReconciliationBackgroundService _service;
 
     public AdapterOfflineReconciliationTests()
     {
         _adapterCache.GetEnabledTenantIds().Returns(new[] { "t1", "t2" });
         _service = new AdapterOfflineReconciliationBackgroundService(_adapterCache, _adapterService, _tracker, _clock,
-            Microsoft.Extensions.Options.Options.Create(new CommunicationControllerOptions()));
+            Microsoft.Extensions.Options.Options.Create(new CommunicationControllerOptions()), _gate);
     }
 
     [After(Test)]
@@ -86,5 +87,52 @@ internal class AdapterOfflineReconciliationTests
         await _service.SweepIfSettledAsync();
 
         await _adapterService.Received(1).ReconcileOrphanedOnlineAdaptersAsync("t2");
+    }
+
+    [Test]
+    public async Task Startup_TheGraceCountsFromTheEndOfTheInitializationPass()
+    {
+        // AB#10297: a 20 minute pass (longer than three intervals). Readiness is 503 while it runs, so no adapter can
+        // reconnect; counted from the process start the first sweep would write every adapter Offline at once.
+        var waiting = _service.WaitForTenantInitializationAsync(CancellationToken.None);
+        _clock.UtcNow += TimeSpan.FromMinutes(20);
+        await Assert.That(waiting.IsCompleted).IsFalse();
+
+        _gate.Complete();
+        await Assert.That(await waiting).IsTrue();
+
+        _clock.UtcNow += TimeSpan.FromMinutes(5);
+        await _service.SweepIfSettledAsync();
+        await _adapterService.DidNotReceiveWithAnyArgs().ReconcileOrphanedOnlineAdaptersAsync(default!);
+
+        // three intervals after the end of the pass and still no adapter: judged as before
+        _clock.UtcNow += TimeSpan.FromMinutes(10);
+        await _service.SweepIfSettledAsync();
+        await _adapterService.Received(1).ReconcileOrphanedOnlineAdaptersAsync("t1");
+    }
+
+    [Test]
+    public async Task Startup_AFailedInitializationPassEndsTheServiceWithoutTouchingATenant()
+    {
+        _gate.Fail();
+
+        await _service.StartAsync(CancellationToken.None);
+        // without the gate the loop would sit in its five minute grace
+        await _service.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(10));
+
+        _adapterCache.DidNotReceive().GetEnabledTenantIds();
+        await _adapterService.DidNotReceiveWithAnyArgs().ReassertOnlineForLiveConnectionsAsync(default!);
+    }
+
+    [Test]
+    public async Task Startup_StoppingDuringTheInitializationPassEndsTheServiceWithoutTouchingATenant()
+    {
+        await _service.StartAsync(CancellationToken.None);
+        await Task.Delay(100);
+
+        await _service.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+
+        await Assert.That(_service.ExecuteTask!.IsCompleted).IsTrue();
+        _adapterCache.DidNotReceive().GetEnabledTenantIds();
     }
 }

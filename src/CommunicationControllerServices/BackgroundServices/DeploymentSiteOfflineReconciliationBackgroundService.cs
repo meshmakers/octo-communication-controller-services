@@ -42,7 +42,8 @@ internal class DeploymentSiteOfflineReconciliationBackgroundService : Background
     private readonly IOperatorConnectionManager _operatorConnectionManager;
     private readonly TimeProvider _timeProvider;
     private readonly CommunicationControllerOptions _options;
-    private readonly DateTimeOffset _startedAt;
+    private readonly ITenantInitializationGate _initializationGate;
+    private DateTimeOffset _startedAt;
 
     public DeploymentSiteOfflineReconciliationBackgroundService(
         IAdapterCache adapterCache,
@@ -50,7 +51,8 @@ internal class DeploymentSiteOfflineReconciliationBackgroundService : Background
         IShutdownState shutdownState,
         IOperatorConnectionManager operatorConnectionManager,
         TimeProvider timeProvider,
-        IOptions<CommunicationControllerOptions> options)
+        IOptions<CommunicationControllerOptions> options,
+        ITenantInitializationGate initializationGate)
     {
         _adapterCache = adapterCache;
         _deploymentSiteService = deploymentSiteService;
@@ -58,12 +60,18 @@ internal class DeploymentSiteOfflineReconciliationBackgroundService : Background
         _operatorConnectionManager = operatorConnectionManager;
         _timeProvider = timeProvider;
         _options = options.Value;
+        _initializationGate = initializationGate;
         _startedAt = timeProvider.GetUtcNow();
     }
 
     /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        if (!await WaitForTenantInitializationAsync(stoppingToken))
+        {
+            return;
+        }
+
         var interval = Interval;
 
         Logger.Info(
@@ -97,6 +105,25 @@ internal class DeploymentSiteOfflineReconciliationBackgroundService : Background
 
     private TimeSpan Interval =>
         TimeSpan.FromMinutes(Math.Max(1, _options.DeploymentSiteOfflineReconciliationIntervalMinutes));
+
+    /// <summary>
+    /// AB#10297: waits for the startup initialization pass, which runs in the background. While it runs,
+    /// <c>/healthz/ready</c> is 503 and no operator can register through the Service, so the startup grace
+    /// (<see cref="ReconciliationGrace"/>) counts from the end of the pass, not from the process start; otherwise a
+    /// pass longer than three intervals would let the first sweep write every site of the started tenants Offline
+    /// before its operator could register again. <c>false</c>: the host is stopping or the pass failed.
+    /// </summary>
+    internal async Task<bool> WaitForTenantInitializationAsync(CancellationToken stoppingToken)
+    {
+        if (!await _initializationGate.WaitForTenantInitializationAsync(
+                nameof(DeploymentSiteOfflineReconciliationBackgroundService), stoppingToken))
+        {
+            return false;
+        }
+
+        _startedAt = _timeProvider.GetUtcNow();
+        return true;
+    }
 
     /// <summary>
     /// One timer tick: sweeps once the operators have had their chance to reconnect and claim

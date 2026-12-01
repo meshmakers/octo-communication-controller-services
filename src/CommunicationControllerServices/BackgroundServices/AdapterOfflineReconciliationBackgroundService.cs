@@ -53,7 +53,8 @@ internal class AdapterOfflineReconciliationBackgroundService : BackgroundService
     private readonly IAdapterConnectionTracker _connectionTracker;
     private readonly TimeProvider _timeProvider;
     private readonly CommunicationControllerOptions _options;
-    private readonly DateTimeOffset _startedAt;
+    private readonly ITenantInitializationGate _initializationGate;
+    private DateTimeOffset _startedAt;
     private static readonly Logger Logger = LogManager.GetCurrentClassLogger();
 
     public AdapterOfflineReconciliationBackgroundService(
@@ -61,19 +62,26 @@ internal class AdapterOfflineReconciliationBackgroundService : BackgroundService
         IAdapterService adapterService,
         IAdapterConnectionTracker connectionTracker,
         TimeProvider timeProvider,
-        IOptions<CommunicationControllerOptions> options)
+        IOptions<CommunicationControllerOptions> options,
+        ITenantInitializationGate initializationGate)
     {
         _adapterCache = adapterCache;
         _adapterService = adapterService;
         _connectionTracker = connectionTracker;
         _timeProvider = timeProvider;
         _options = options.Value;
+        _initializationGate = initializationGate;
         _startedAt = timeProvider.GetUtcNow();
     }
 
     /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        if (!await WaitForTenantInitializationAsync(stoppingToken))
+        {
+            return;
+        }
+
         var interval = Interval;
 
         Logger.Info(
@@ -109,6 +117,25 @@ internal class AdapterOfflineReconciliationBackgroundService : BackgroundService
 
     private TimeSpan Interval =>
         TimeSpan.FromMinutes(Math.Max(1, _options.AdapterOfflineReconciliationIntervalMinutes));
+
+    /// <summary>
+    /// AB#10297: waits for the startup initialization pass, which runs in the background. While it runs,
+    /// <c>/healthz/ready</c> is 503 and no adapter can reconnect through the Service, so the startup grace
+    /// (<see cref="ReconciliationGrace"/>) counts from the end of the pass, not from the process start; otherwise a
+    /// pass longer than three intervals would let the first sweep write every adapter of the started tenants Offline
+    /// before any of them could reconnect. <c>false</c>: the host is stopping or the pass failed.
+    /// </summary>
+    internal async Task<bool> WaitForTenantInitializationAsync(CancellationToken stoppingToken)
+    {
+        if (!await _initializationGate.WaitForTenantInitializationAsync(
+                nameof(AdapterOfflineReconciliationBackgroundService), stoppingToken))
+        {
+            return false;
+        }
+
+        _startedAt = _timeProvider.GetUtcNow();
+        return true;
+    }
 
     /// <summary>
     /// One timer tick: sweeps once the adapters have had their chance to reconnect

@@ -1,6 +1,7 @@
 using Meshmakers.Octo.Common.DistributionEventHub.Consumers;
 using Meshmakers.Octo.Common.DistributionEventHub.Configuration;
 using Meshmakers.Octo.Services.Contracts.DistributionEventHub.Methods;
+using Meshmakers.Octo.Backend.CommunicationControllerServices.BackgroundServices;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Options;
 using Meshmakers.Octo.Services.Infrastructure.Initialization;
 using Meshmakers.Octo.Services.Methods.Authorization;
@@ -50,7 +51,7 @@ internal sealed class PipelineMethodHostInitializer(
 ///     AB#10297: the controller runs its startup initialization pass in the background
 ///     (<c>RunTenantInitializationInBackground</c>), so this hosted service starts before the tenants are set up and
 ///     before the distribution event hub runs. The loop therefore awaits
-///     <see cref="TenantInitializationState.WhenCompleted" /> before its first tick (the first reconcile is
+///     <see cref="ITenantInitializationGate.WhenCompleted" /> before its first tick (the first reconcile is
 ///     <see cref="PipelineMethodHostInitializer" />, Order 40, inside the pass). A failed or canceled pass ends the
 ///     loop: the host is stopping.
 /// </remarks>
@@ -58,7 +59,7 @@ internal sealed class PipelineMethodHeartbeatService(
     PipelineMethodHost host,
     IOptions<PipelineMethodOptions> options,
     TimeProvider timeProvider,
-    TenantInitializationState initializationState,
+    ITenantInitializationGate initializationGate,
     ILogger<PipelineMethodHeartbeatService> logger) : IHostedService, IAsyncDisposable
 {
     private readonly CancellationTokenSource _stopping = new();
@@ -97,18 +98,10 @@ internal sealed class PipelineMethodHeartbeatService(
 
     private async Task RunAsync(CancellationToken cancellationToken)
     {
-        try
+        if (!await initializationGate.WaitForTenantInitializationAsync(nameof(PipelineMethodHeartbeatService),
+                cancellationToken).ConfigureAwait(false))
         {
-            await initializationState.WhenCompleted.WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            return; // stopping, or the pass was canceled by the shutdown
-        }
-        catch (Exception e)
-        {
-            logger.LogWarning(e, "CK pipeline method handler heartbeat not started: the startup initialization failed");
-            return;
+            return; // stopping, or the pass failed or was canceled by the shutdown
         }
 
         using var timer = new PeriodicTimer(options.Value.HeartbeatInterval, timeProvider);
@@ -183,6 +176,7 @@ internal static class PipelineMethodServiceCollectionExtensions
         services.AddSingleton<PipelineMethodBusConsumer>();
         services.AddSingleton<PipelineMethodHost>();
         services.AddInitializationService<PipelineMethodHostInitializer>();
+        services.AddTenantInitializationGate();
         services.AddHostedService<PipelineMethodHeartbeatService>();
         return services;
     }

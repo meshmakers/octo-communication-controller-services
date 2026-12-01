@@ -1,6 +1,6 @@
 ---
 description: "Startup of the communication controller - background tenant initialization, liveness and readiness, which hosted services wait for the initialization pass."
-applies_to: "src/CommunicationControllerServices/Program.cs, src/CommunicationControllerServices/Methods/PipelineMethodHostServices.cs"
+applies_to: "src/CommunicationControllerServices/Program.cs, src/CommunicationControllerServices/Methods/PipelineMethodHostServices.cs, src/CommunicationControllerServices/BackgroundServices/**"
 ---
 
 # Startup and readiness (AB#10297)
@@ -34,22 +34,40 @@ with `Progress deadline exceeded`.
 
 ## Hosted services and the pass
 
-Hosted services registered after the initializer start at once now, while the pass runs. Checked on 2026-12-01:
+Hosted services registered after the initializer (`AddPipelineMethodHandler` registers it first) start at once now,
+while the pass runs. Before the change they started only after the pass, so every startup delay and grace counted from
+its end. The services that touch tenants or the bus, or that judge adapters and operators by their reconnects, wait for
+the pass with `ITenantInitializationGate` (`BackgroundServices/TenantInitializationGate.cs`, a seam over
+`TenantInitializationState.WhenCompleted`): `WaitForTenantInitializationAsync` returns `false` when the host stops or
+the pass fails or is canceled, and the service ends without touching a tenant. Checked on 2026-12-01:
 
 | Hosted service | Needs tenants / bus at start? | Handling |
 |---|---|---|
-| `PipelineMethodHeartbeatService` | yes: reconciles every 15 s, may publish on the bus | awaits `TenantInitializationState.WhenCompleted` before its first tick; a failed or canceled pass ends the loop |
-| `ExecutionCleanupBackgroundService` | no: 5 min delay, enabled tenants only | none |
-| `AdapterOfflineReconciliation`, `DeploymentSiteOfflineReconciliation`, `WorkloadLifecycleWatchdog` | no: wait one interval, then `adapterCache.GetEnabledTenantIds()` (empty until tenants started) | none |
+| `PipelineMethodHeartbeatService` | yes: reconciles every 15 s, may publish on the bus | waits for the pass before its first tick; a failed or canceled pass ends the loop |
+| `ExecutionCleanupBackgroundService` | yes: reaps stuck executions after a 5 min delay | waits for the pass, then the 5 min delay |
+| `AdapterOfflineReconciliation`, `DeploymentSiteOfflineReconciliation` | yes: write Offline for adapters and sites that did not reconnect within the grace | wait for the pass; the grace (`ReconciliationGrace`, at most three intervals) counts from its end, because nothing can reconnect while `/healthz/ready` is 503 |
+| `WorkloadLifecycleWatchdog` | yes: idle judgement after one interval | waits for the pass, then the grace |
+| `WorkloadStateMetrics` | yes: opt-in verdicts per tenant, then a grace for the reconnects | waits for the pass, then reads the opt-ins and starts its grace |
 | `PipelineServiceAccountProvisioningRetry` | no: only retries pending work | none |
 | `LeaseSchedulerBackgroundService` | no: grace period, tenant-free pool hub | none |
-| `WorkloadStateMetrics`, `WorkloadHostnameIndex` | tolerant: catch "tenant cache not up", per-tenant errors handled | none |
+| `WorkloadHostnameIndex` | tolerant: catches "tenant cache not up", per-tenant errors handled | none |
 | `PipelineExecutionReportProcessor`, hub authorization metrics baseline | no: fed by hub traffic / metrics only | none |
 | `CkMethodHandlerHeartbeatService`, `CkMethodHandlerSnapshotFlushService` (`AddCommunicationCkMethodHost`) | no: wait for `instance.Started` / write only changed rows | none |
 | `AuditEventAggregationFlushService` (`AddOctoNotification`), `HealthCheckPublisherHostedService` | no: act at stop / publish health only | none |
 
-A new hosted service that touches tenants, the CK cache or the bus awaits `TenantInitializationState.WhenCompleted`
-(inject `TenantInitializationState`). Tests: `PipelineMethodHostTests.TheHeartbeatDoesNotReconcileWhileTheStartupInitializationPassRuns`,
+`ApplicationStarted` callbacks fire at the Kestrel bind as well, during the pass. The system event "Communication
+Controller Services started." is therefore written after the pass (`ServiceStartedEvent`), and not at all when the
+pass fails or the host stops first.
+
+A shutdown during the pass stops the heartbeat first (reverse registration order); its withdrawal marks the method
+handler instance withdrawn, so the startup reconcile of `PipelineMethodHostInitializer` (Order 40, still inside the
+pass) connects and announces nothing afterwards.
+
+A new hosted service that touches tenants, the CK cache or the bus, or judges anything by reconnects, injects
+`ITenantInitializationGate` and calls `WaitForTenantInitializationAsync` before its first work; so does a new
+`ApplicationStarted` callback. Tests: `TenantInitializationGateTests`, the `Startup_*` tests of
+`AdapterOfflineReconciliationTests` and `DeploymentSiteOfflineReconciliationTests`, `PipelineMethodHostTests`
+(`TheHeartbeat*`, `AFailedStartupInitializationPass*`, `AStartupReconcileAfterTheShutdownWithdrawal*`),
 `PipelineMethodWiringTests.Program_RunsTheTenantInitializationInTheBackground`.
 
 ## Monitoring

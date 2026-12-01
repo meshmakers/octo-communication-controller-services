@@ -49,7 +49,8 @@ internal class WorkloadLifecycleWatchdogTests
             _workloadLifecycleService,
             _eventService,
             _onDemandCapabilityService,
-            Microsoft.Extensions.Options.Options.Create(new CommunicationControllerOptions()));
+            Microsoft.Extensions.Options.Options.Create(new CommunicationControllerOptions()),
+            TestTenantInitializationGate.Completed());
     }
 
     [After(Test)]
