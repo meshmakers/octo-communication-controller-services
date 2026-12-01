@@ -13,6 +13,7 @@ using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.Syst
 using Meshmakers.Octo.Communication.Contracts;
 using Meshmakers.Octo.Runtime.Contracts;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using System.Security.Claims;
 using NSubstitute;
@@ -36,6 +37,7 @@ internal abstract class AdapterServiceTestsBase
     protected readonly AdapterConnectionTracker AdapterConnectionTracker;
     protected readonly FixedTimeProvider Clock = new(DateTime.UtcNow);
     protected readonly IWorkloadLifecycleService WorkloadLifecycleService = Substitute.For<IWorkloadLifecycleService>();
+    protected readonly ITriggerManagementService TriggerManagementService = Substitute.For<ITriggerManagementService>();
     // Real capability service (AB#4984) on top of the substituted repository/cache so the
     // OnDemand deploy gates run the real trigger classification against real YAML.
     protected readonly IWorkloadOnDemandCapabilityService OnDemandCapabilityService;
@@ -170,7 +172,8 @@ internal abstract class AdapterServiceTestsBase
             // projection runs ConfigurationSecretSerializer exactly as in production.
             EncryptionService,
             // AB#5618: status reports are stamped with the controller clock; fixed so tests can assert it.
-            Clock);
+            Clock,
+            CreateServiceScopeFactory());
         AdapterTenant = realAdapterCache?.AddOrUpdateTenant(TenantId) ?? new AdapterTenant(AdapterCachePublish, TenantId);
 
         // AB#5128: NSubstitute recursively auto-mocks HttpContext (non-null) by default, which
@@ -187,6 +190,14 @@ internal abstract class AdapterServiceTestsBase
         InitIdentityClientReader();
         InitSignalChannels();
         SimulateAdapterDeploymentCallback();
+    }
+
+    private IServiceScopeFactory CreateServiceScopeFactory()
+    {
+        var serviceScopeFactory = Substitute.For<IServiceScopeFactory>();
+        serviceScopeFactory.CreateScope().ServiceProvider.GetService(typeof(ITriggerManagementService))
+            .Returns(TriggerManagementService);
+        return serviceScopeFactory;
     }
 
     /// <summary>
