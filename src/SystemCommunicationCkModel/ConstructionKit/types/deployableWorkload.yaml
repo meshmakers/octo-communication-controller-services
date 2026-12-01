@@ -5,6 +5,13 @@ types:
   description: 'Abstract base type for workloads that the Communication Operator deploys to Kubernetes via Helm. Carries the chart reference, base values.yaml, and structured value overrides shared by Adapter and Application.'
   isAbstract: true
   derivedFromCkTypeId: ${this}/DeployableEntity
+  # Security (4.22.0): only signed-in users (Studio, octo-cli interactive) and client-credentials services (octo-cli,
+  # CI) write workloads through GraphQL, REST and the caller path of ImportRt. A pipeline session carries no principal
+  # kind (Unknown) and is refused with message 144, so a pipeline cannot rewrite a workload's chart, values, image or
+  # ReceivesClusterSecrets. Inherited by Adapter, Application and AdapterPool. Blueprint seeds and system sessions
+  # (the controller itself) are not restricted.
+  writeAccess:
+    principals: [ Interactive, Client ]
   attributes:
     - id: ${this}/ChartName
       name: ChartName

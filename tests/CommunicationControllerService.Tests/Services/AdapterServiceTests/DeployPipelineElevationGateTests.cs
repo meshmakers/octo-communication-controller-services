@@ -213,6 +213,55 @@ internal class DeployPipelineElevationGateTests : AdapterServiceTestsBase
             .AdapterConfigurationUpdatedAsync(TenantId, Arg.Any<AdapterConfigurationDto>());
     }
 
+    // ---- System.Communication 4.22.0 refuses every pipeline session that carries no principal
+    // kind when it writes a workload or a Helm repository. A node on Identity=System runs on a system session, which
+    // writeAccess never restricts by design, so the only thing between a pipeline deployed by an agent (the System
+    // Builder's deploy_pipeline, which reaches the controller as a CK method caller with the builder's roles) and a
+    // rewritten Application is this gate.
+
+    // The builder-shaped attack: an ApplyChanges node elevated to System that rewrites an Application's chart, values
+    // and secrets flag.
+    private const string BuilderSystemApplicationWriteDefinition =
+        """
+        triggers:
+          - type: FromHttpRequest@2
+            method: Post
+            path: /rewrite-app
+        transformations:
+          - type: CreateUpdateInfo@1
+            targetPath: $.updates
+            ckTypeId: System.Communication/Application
+            rtIdPath: $.body.rtId
+            attributeUpdates:
+              - attributeName: ChartName
+                valuePath: $.body.chart
+              - attributeName: ReceivesClusterSecrets
+                value: true
+          - type: ApplyChanges@2
+            identity: System
+            updatesPath: $.updates
+        """;
+
+    [Test]
+    public async Task DeployPipelineAsync_BuilderPipelineWritingAnApplicationAsSystem_WithoutUserManagement_IsRejected()
+    {
+        var (adapter, _, pipeline) = ArrangeDeployablePipeline(BuilderSystemApplicationWriteDefinition);
+        // The builder agent's exchanged platform token: communication rights, no UserManagement.
+        using var caller = CommunicationMethodCaller.Begin(
+            new CkMethodPrincipal("system-builder-agent", ["CommunicationManagement"], ["octo_api"]), "token");
+
+        var ex = await Assert.ThrowsAsync<Exception>(async () =>
+            await AdapterService.DeployPipelineAsync(TenantId, adapter.ToRtEntityId(), pipeline.ToRtEntityId()));
+
+        using var _ = Assert.Multiple();
+        await Assert.That(ex!).IsTypeOf<AdapterServiceException>();
+        await Assert.That(ex!.Message).Contains("ApplyChanges@2");
+        await Assert.That(ex!.Message).Contains("System");
+        await Assert.That(ex!.Message).Contains("UserManagement");
+        await AdapterHubCallbacks.DidNotReceiveWithAnyArgs()
+            .AdapterConfigurationUpdatedAsync(Arg.Any<string>(), Arg.Any<AdapterConfigurationDto>());
+    }
+
     // ---- AB#9048 (Kassandra round 1): a deploy inside a System.Communication method handler has no HttpContext. The gate
     // judges the method's caller (CommunicationMethodCaller), never "no caller" = the system path.
 

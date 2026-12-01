@@ -4,6 +4,10 @@ types:
     derivable: Any
     derivedFromCkTypeId: ${System}/Configuration
     isFinal: true
+    # Security (4.22.0): the chart repository a workload is pulled from; same principal set as DeployableWorkload, so a
+    # pipeline session cannot point a workload at another repository (message 144).
+    writeAccess:
+      principals: [ Interactive, Client ]
     description: 'Configuration of a Helm chart repository (HTTP, typically GitHub Pages — public or private). Referenced by DeployableWorkload entities so the Communication Operator knows where to pull the chart from. Tenant-scoped.'
     attributes:
       - id: ${this}/RepositoryUrl

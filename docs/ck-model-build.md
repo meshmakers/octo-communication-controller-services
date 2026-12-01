@@ -54,8 +54,18 @@ System.Communication 4.16.0 is the first `ckLanguage: 2` release of the model, a
   generic GraphQL update, and a `ReadOnly`/`MethodOnly` on an attribute that is not `securitySensitive` in every published
   4.x version is a MAJOR (row T7). The T7a exception is used up: a further tightening in 4.x is a MAJOR. The method stories
   (Adapter/Pipeline/Pool methods) can tighten credentials only together with a method that writes them, in 5.0.
+- **Write access (4.22.0).** `DeployableWorkload` (inherited by Adapter, Application, AdapterPool) and
+  `HelmRepositoryConfiguration` declare `writeAccess: { principals: [Interactive, Client] }` (SemVer row T8, Minor with an
+  acknowledgement each, valid for 4.22.0 only). The engine refuses every non-system session whose principal kind is
+  neither (message 144), so mesh adapter pipeline sessions, which carry no principal kind, cannot write these types, and
+  an association change with one of them at either end counts as a write of it. Blueprint seeds (system path of the RT
+  import) and the controller's own sessions (system sessions) are not restricted; GraphQL, REST and the caller path of
+  ImportRt take the principal kind from the caller's token in the asset repository. A derived type may narrow the block
+  but never widen it. A node on `identity: System` runs on a system session and is gated at deploy time instead
+  (`UserManagement`, `DeployPipelineElevationGateTests`). Tests: `WorkloadWriteAccessTests` (integration, real MongoDB)
+  and `SystemCommunicationCkLanguage2Tests.WorkloadsAndHelmRepositories_AreWritableOnlyByInteractiveAndClientPrincipals`.
 - **Engine.** The model itself needs `minEngineVersion` 3.5.1, but the compiler stamps the maximum over the model and its
-  dependencies: since System.Bot's async `Dump` method the compiled model carries 3.5.67; the model is published under `ck-models/v3/` only. Keep it there:
+  dependencies: since System.Bot's async `Dump` method the compiled model carried 3.5.67, since 4.22.0 (`writeAccess`) 3.5.71; the model is published under `ck-models/v3/` only. Keep it there:
   an explicit `authorization.dataAccess` on any method raises it to 3.5.40 (`CkEngineVersion.DataAccessMinEngineVersion`), a
   `sensitive` result to 3.5.36, `execution.mode` to 3.5.67. The methods of 4.17.0 therefore leave `dataAccess` at its default
   (`Write`) instead of spelling it out.

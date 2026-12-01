@@ -1,5 +1,23 @@
 # Changelog
 
+## 4.22.0 - 2026-12-01
+
+_Required bump level: minor (acknowledged)._
+
+### Changed
+
+- Type 'DeployableWorkload-1': `writeAccess` block added _(minor — requires acknowledge, row T8, restricted)_
+- Type 'HelmRepositoryConfiguration-1': `writeAccess` block added _(minor — requires acknowledge, row T8, restricted)_
+
+Security (AB#10274, piece A1): workloads (Adapter, Application, AdapterPool, inherited from `DeployableWorkload`) and Helm
+repositories are written only by `Interactive` and `Client` principals. A pipeline session in the mesh adapter carries no
+principal kind (`Unknown`) and is refused with message 144 on create, update, replace, delete and on an association change with
+one of these entities at either end; the whole change set is rolled back. So a pipeline, including one deployed by the System
+Builder, cannot rewrite a workload's chart, values, image keys or `ReceivesClusterSecrets`, or point it at another chart
+repository. Unchanged: GraphQL, REST and the caller path of ImportRt for signed-in users and client-credentials services, blueprint
+seeds (system import path) and the controller's own system sessions. The block raises the compiled `minEngineVersion` from 3.5.67
+to 3.5.71. No data migration; dependents keep their ranges.
+
 ## 4.21.0 - 2026-11-30
 
 _Required bump level: minor._
