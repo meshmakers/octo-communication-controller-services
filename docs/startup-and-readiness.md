@@ -45,6 +45,8 @@ Hosted services registered after the initializer start at once now, while the pa
 | `LeaseSchedulerBackgroundService` | no: grace period, tenant-free pool hub | none |
 | `WorkloadStateMetrics`, `WorkloadHostnameIndex` | tolerant: catch "tenant cache not up", per-tenant errors handled | none |
 | `PipelineExecutionReportProcessor`, hub authorization metrics baseline | no: fed by hub traffic / metrics only | none |
+| `CkMethodHandlerHeartbeatService`, `CkMethodHandlerSnapshotFlushService` (`AddCommunicationCkMethodHost`) | no: wait for `instance.Started` / write only changed rows | none |
+| `AuditEventAggregationFlushService` (`AddOctoNotification`), `HealthCheckPublisherHostedService` | no: act at stop / publish health only | none |
 
 A new hosted service that touches tenants, the CK cache or the bus awaits `TenantInitializationState.WhenCompleted`
 (inject `TenantInitializationState`). Tests: `PipelineMethodHostTests.TheHeartbeatDoesNotReconcileWhileTheStartupInitializationPassRuns`,
