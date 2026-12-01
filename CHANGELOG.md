@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- AB#10270 Fix: `GET {tenantId}/v1/pipelineDebug/{pipeline}/{execution}` returns the complete debug tree of deep
+  pipelines. The response failed with HTTP 500 and a truncated body once the tree was deeper than 16 levels (MVC
+  default JSON depth 32, two JSON levels per tree level). The route now serialises with a copy of the MVC options with
+  a depth of 256 into a buffer before writing; a tree that still fails answers 500 with a complete `ErrorResponse`.
+  Other routes keep the MVC defaults (`docs/pipeline-endpoints.md`).
 - AB#10171 New: System.Communication 4.21.0 adds the configuration type `PostgreSqlConfiguration` (host, port, database, user,
   TLS mode and the Secret password) for the PostgreSQL write node (AB#8674). The password reaches only the adapter, through
   the existing reveal path; the REST read path keeps the marker. `TlsMode` is the new enum `PostgreSqlTlsMode` with the
