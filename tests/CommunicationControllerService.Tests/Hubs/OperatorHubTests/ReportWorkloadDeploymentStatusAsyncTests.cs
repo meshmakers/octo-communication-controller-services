@@ -226,6 +226,85 @@ internal class ReportWorkloadDeploymentStatusAsyncTests : IDisposable
             Arg.Any<string>(), Arg.Any<RtEntityId>(), Arg.Any<RtDeploymentStateEnum>(), Arg.Any<string?>());
     }
 
+    // ---- AB#10273: the installed chart version of a successful deploy is stored on the workload ---------------------
+
+    private Task ReportAsync(bool success, string? installedChartVersion) =>
+        _hub.ReportWorkloadDeploymentStatusAsync(new WorkloadDeploymentStatusDto
+        {
+            TenantId = TenantId,
+            WorkloadName = "data-app",
+            WorkloadRtId = WorkloadRtId,
+            Success = success,
+            StatusMessage = success ? null : "chart not found",
+            InstalledChartVersion = installedChartVersion,
+        });
+
+    [Test]
+    public async Task Success_WithInstalledChartVersion_StoresIt_BeforeTheDeployedState()
+    {
+        GivenApplicationInRepository();
+
+        await ReportAsync(true, " 0.1.261201005 ");
+
+        Received.InOrder(() =>
+        {
+            _repository.SetWorkloadDeployedChartVersionAsync(TenantId,
+                Arg.Is<RtDeployableWorkload>(w => w.RtId.ToString() == WorkloadRtId), "0.1.261201005");
+            _repository.SetApplicationDeploymentStateAsync(TenantId, Arg.Any<RtEntityId>(),
+                RtDeploymentStateEnum.Deployed, null);
+        });
+        await Task.CompletedTask;
+    }
+
+    [Test]
+    public async Task Failure_StoresNoInstalledChartVersion()
+    {
+        GivenApplicationInRepository();
+
+        await ReportAsync(false, "0.1.1");
+
+        await _repository.DidNotReceiveWithAnyArgs()
+            .SetWorkloadDeployedChartVersionAsync(default!, default!, default!);
+    }
+
+    [Test]
+    [Arguments(null)]
+    [Arguments("")]
+    [Arguments("1.0.0 extra")]
+    [Arguments("1.0.0\nInjected: line")]
+    public async Task Success_WithoutAUsableVersion_StoresNone_ButTheState(string? reported)
+    {
+        GivenApplicationInRepository();
+
+        await ReportAsync(true, reported);
+
+        await _repository.DidNotReceiveWithAnyArgs()
+            .SetWorkloadDeployedChartVersionAsync(default!, default!, default!);
+        await _repository.Received(1).SetApplicationDeploymentStateAsync(TenantId, Arg.Any<RtEntityId>(),
+            RtDeploymentStateEnum.Deployed, null);
+    }
+
+    [Test]
+    public async Task OverlongVersion_IsNotTakenOver()
+    {
+        await Assert.That(OperatorHub.InstalledChartVersionOf(
+            new string('1', OperatorHub.MaxInstalledChartVersionLength + 1))).IsNull();
+        await Assert.That(OperatorHub.InstalledChartVersionOf("3.5.91")).IsEqualTo("3.5.91");
+    }
+
+    [Test]
+    public async Task VersionWriteFails_TheDeployedStateIsStillPersisted()
+    {
+        GivenApplicationInRepository();
+        _repository.SetWorkloadDeployedChartVersionAsync(Arg.Any<string>(), Arg.Any<RtDeployableWorkload>(),
+            Arg.Any<string>()).ThrowsAsync(new InvalidOperationException("write conflict"));
+
+        await ReportAsync(true, "0.1.261201005");
+
+        await _repository.Received(1).SetApplicationDeploymentStateAsync(TenantId, Arg.Any<RtEntityId>(),
+            RtDeploymentStateEnum.Deployed, null);
+    }
+
     [Test]
     public async Task Failure_WritesErrorStateAndForwardsMessage()
     {

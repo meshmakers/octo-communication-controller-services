@@ -524,6 +524,7 @@ public class OperatorHub : Hub, IOperatorHub
         var newState = status.Success
             ? RtDeploymentStateEnum.Deployed
             : RtDeploymentStateEnum.Error;
+        var installedChartVersion = status.Success ? InstalledChartVersionOf(status.InstalledChartVersion) : null;
 
         try
         {
@@ -540,6 +541,24 @@ public class OperatorHub : Hub, IOperatorHub
                     "Workload '{WorkloadRtId}' (tenant '{TenantId}') reported deployment status but no entity exists in the repository; skipping",
                     status.WorkloadRtId, status.TenantId);
                 return;
+            }
+
+            // AB#10273: the installed chart version is written BEFORE the Deployed state, so a reader that sees the
+            // Deployed state of this report (with its LastSuccessfulStatusAt) also sees the version. A failed write is
+            // logged and does not keep the state from being persisted.
+            if (installedChartVersion != null)
+            {
+                try
+                {
+                    await _communicationRepository.SetWorkloadDeployedChartVersionAsync(status.TenantId, workload,
+                        installedChartVersion);
+                }
+                catch (Exception ex)
+                {
+                    Logger.Warn(ex,
+                        "Failed to persist the installed chart version of workload '{WorkloadRtId}' (tenant '{TenantId}')",
+                        status.WorkloadRtId, status.TenantId);
+                }
             }
 
             switch (workload)
@@ -598,6 +617,22 @@ public class OperatorHub : Hub, IOperatorHub
                 "Failed to persist deployment status for workload '{WorkloadName}' (tenant '{TenantId}')",
                 status.WorkloadName, status.TenantId);
         }
+    }
+
+    /// <summary>Longest installed chart version taken over from an operator report (a SemVer version is far shorter).</summary>
+    internal const int MaxInstalledChartVersionLength = 128;
+
+    /// <summary>
+    /// AB#10273: the installed chart version of an operator report, trimmed, or null when it is missing, too long or
+    /// holds whitespace or control characters (an operator report is input, not trusted text).
+    /// </summary>
+    internal static string? InstalledChartVersionOf(string? reported)
+    {
+        var version = reported?.Trim();
+        return string.IsNullOrEmpty(version) || version.Length > MaxInstalledChartVersionLength ||
+               version.Any(c => char.IsWhiteSpace(c) || char.IsControl(c))
+            ? null
+            : version;
     }
 
     /// <inheritdoc />

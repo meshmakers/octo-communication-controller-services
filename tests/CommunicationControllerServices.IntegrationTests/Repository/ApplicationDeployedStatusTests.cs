@@ -4,6 +4,7 @@ using Meshmakers.Octo.Backend.CommunicationControllerServices.Repository;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.System.Communication.v4;
 using Meshmakers.Octo.Runtime.Contracts;
+using Meshmakers.Octo.Runtime.Contracts.Exchange;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
@@ -19,6 +20,68 @@ namespace Meshmakers.Octo.Backend.CommunicationControllerServices.IntegrationTes
 [Collection("CommunicationController")]
 public class ApplicationDeployedStatusTests(CommunicationControllerFixture fixture)
 {
+    /// <summary>
+    /// AB#10273 (Tyr's condition 2): the chart version the operator reports as installed is stored as
+    /// DeployedChartVersion, next to (not instead of) the ChartVersion the workload asks for, and nothing else changes.
+    /// </summary>
+    [Fact]
+    public async Task SetWorkloadDeployedChartVersionAsync_StoresTheInstalledVersion_AndKeepsChartVersion()
+    {
+        var repository = fixture.GetService<ICommunicationRepository>();
+        var app = await CreateApplicationAsync();
+        try
+        {
+            var workload = new RtApplication { RtId = app.RtId, CkTypeId = SystemCommunicationCkIds.RtCkApplicationTypeId };
+
+            await repository.SetWorkloadDeployedChartVersionAsync(fixture.TestTenantId, workload, "0.1.261201005");
+
+            var stored = await ReadAsync(app);
+            stored.DeployedChartVersion.Should().Be("0.1.261201005");
+            stored.ChartVersion.Should().Be("3.5.89", "the requested version is not touched");
+            stored.DeploymentState.Should().NotBe(RtDeploymentStateEnum.Deployed, "the state is written separately");
+        }
+        finally
+        {
+            await DeleteApplicationAsync(app);
+        }
+    }
+
+    /// <summary>
+    /// AB#10273: DeployedChartVersion is MethodOnly, so an RT import (also a blueprint seed or update, which run through
+    /// the same command) cannot write it - a tenant writer cannot plant the version MCP records as installed.
+    /// </summary>
+    [Fact]
+    public async Task ImportRt_OfDeployedChartVersion_IsRefused()
+    {
+        var rtId = OctoObjectId.GenerateNewId();
+        var yaml = $$"""
+            $schema: https://schemas.meshmakers.cloud/runtime-model.schema.json
+            dependencies:
+              - System.Communication-[4.5,5.0)
+            entities:
+              - rtId: '{{rtId}}'
+                ckTypeId: System.Communication/Application
+                attributes:
+                  - id: System/Name
+                    value: forged-app
+                  - id: System.Communication/ChartName
+                    value: octo-mesh-demo-app
+                  - id: System.Communication/DeploymentState
+                    value: 0
+                  - id: System.Communication/DeployedChartVersion
+                    value: 9.9.9
+            """;
+        var tenantRepository = await fixture.GetSystemContext().FindTenantRepositoryAsync(fixture.TestTenantId);
+
+        var import = () => fixture.GetService<IImportRtModelCommand>()
+            .ImportTextAsync(tenantRepository, yaml, ImportStrategy.Upsert);
+
+        await import.Should().ThrowAsync<Exception>("a MethodOnly attribute is written by no import");
+        var app = new RtEntityId(SystemCommunicationCkIds.RtCkApplicationTypeId, rtId);
+        using var session = await tenantRepository.GetSessionAsync();
+        (await tenantRepository.GetRtEntityByRtIdAsync(session, app)).Should().BeNull("the import wrote nothing");
+    }
+
     [Fact]
     public async Task SetApplicationDeploymentStateAsync_Deployed_StoresLastSuccessfulStatusAt()
     {

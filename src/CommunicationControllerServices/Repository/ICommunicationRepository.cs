@@ -559,6 +559,15 @@ public interface ICommunicationRepository
     Task SetWorkloadDeploymentWarningAsync(string tenantId, RtDeployableWorkload workload, string? warning);
 
     /// <summary>
+    /// AB#10273: writes <c>DeployedChartVersion</c> of a deployable workload (Adapter, Application or AdapterPool) -
+    /// the chart version helm installed, from the operator's report of a successful deploy. Touches nothing else.
+    /// </summary>
+    /// <param name="tenantId">Tenant identifier</param>
+    /// <param name="workload">The workload; its concrete type selects the entity type</param>
+    /// <param name="chartVersion">The installed chart version (validated by the caller)</param>
+    Task SetWorkloadDeployedChartVersionAsync(string tenantId, RtDeployableWorkload workload, string chartVersion);
+
+    /// <summary>
     /// Gets the pool of a communication adapter
     /// </summary>
     /// <param name="tenantId">Tenant identifier</param>

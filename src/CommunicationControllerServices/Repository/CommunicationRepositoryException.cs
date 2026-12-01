@@ -193,6 +193,13 @@ internal class CommunicationRepositoryException : Exception
             $"[{tenantId}] Failed to set LastDeploymentWarning of workload '{workloadRtId}'", exception);
     }
 
+    internal static Exception CommonFailedSetWorkloadDeployedChartVersion(string tenantId, OctoObjectId workloadRtId,
+        Exception exception)
+    {
+        return new CommunicationRepositoryException(
+            $"[{tenantId}] Failed to set DeployedChartVersion of workload '{workloadRtId}'", exception);
+    }
+
     internal static Exception CommonFailedSetAdapterPoolDeploymentState(string tenantId,
         IEnumerable<RtEntityId> adapterPoolRtEntityIds, RtDeploymentStateEnum state, Exception exception)
     {

@@ -1898,6 +1898,61 @@ internal class CommunicationRepository : ICommunicationRepository
     }
 
     /// <inheritdoc />
+    public async Task SetWorkloadDeployedChartVersionAsync(string tenantId, RtDeployableWorkload workload,
+        string chartVersion)
+    {
+        var tenantRepository = await _systemContext.FindTenantRepositoryAsync(tenantId);
+
+        using var session = await tenantRepository.GetSessionAsync();
+        try
+        {
+            session.StartTransaction();
+
+            // Only this one attribute is assigned; everything else stays as persisted (partial update).
+            OperationResult operationResult = new();
+            switch (workload)
+            {
+                case RtAdapter:
+                    await tenantRepository.ApplyChangesAsync(session,
+                        [EntityUpdateInfo<RtAdapter>.CreateUpdate(
+                            new RtEntityId(SystemCommunicationCkIds.RtCkAdapterTypeId, workload.RtId),
+                            new RtAdapter { DeployedChartVersion = chartVersion })], operationResult);
+                    break;
+                case RtApplication:
+                    await tenantRepository.ApplyChangesAsync(session,
+                        [EntityUpdateInfo<RtApplication>.CreateUpdate(
+                            new RtEntityId(SystemCommunicationCkIds.RtCkApplicationTypeId, workload.RtId),
+                            new RtApplication { DeployedChartVersion = chartVersion })], operationResult);
+                    break;
+                case RtAdapterPool:
+                    await tenantRepository.ApplyChangesAsync(session,
+                        [EntityUpdateInfo<RtAdapterPool>.CreateUpdate(
+                            new RtEntityId(SystemCommunicationCkIds.RtCkAdapterPoolTypeId, workload.RtId),
+                            new RtAdapterPool { DeployedChartVersion = chartVersion })], operationResult);
+                    break;
+                default:
+                    throw new InvalidOperationException(
+                        $"Unsupported workload type '{workload.GetType().Name}' for DeployedChartVersion");
+            }
+
+            if (operationResult.HasErrors || operationResult.HasFatalErrors)
+            {
+                throw CommunicationRepositoryException.CommonOperationFailed(operationResult);
+            }
+
+            await session.CommitTransactionAsync();
+        }
+        catch (CommunicationRepositoryException)
+        {
+            throw;
+        }
+        catch (Exception e)
+        {
+            throw CommunicationRepositoryException.CommonFailedSetWorkloadDeployedChartVersion(tenantId, workload.RtId, e);
+        }
+    }
+
+    /// <inheritdoc />
     public async Task SetAdapterPoolDeploymentStateAsync(string tenantId, RtEntityId adapterPoolRtEntityId,
         RtDeploymentStateEnum deploymentState, string? stateMessage = null)
     {
