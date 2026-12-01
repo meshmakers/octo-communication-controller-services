@@ -1,5 +1,25 @@
 # Changelog
 
+## 4.23.0 - 2026-12-01
+
+_Required bump level: minor._
+
+### Added
+
+- Attribute 'DeployedChartVersion-1' added _(minor — purely additive element)_
+- Type 'DeployableWorkload-1': optional attribute 'DeployedChartVersion' added _(minor — optional attribute)_
+
+The chart version helm actually installed with the last successful deploy of a workload (AB#10273, Tyr's condition 2): the
+Communication Operator reports it after `helm upgrade --install` (`WorkloadDeploymentStatusDto.InstalledChartVersion`,
+octo-sdk), and the controller stores it on the workload (today: Applications) in the same update as the Deployed
+state; a successful report without a usable version and a Deployed state set without a report clear it. It differs from `ChartVersion` when that is empty (the newest
+chart of the repository, the starter data app on main-latest tenants). MCP records it in the ActionRecord of a confirmed
+agent deploy. Access `MethodOnly`: readable, but no generic GraphQL mutation, RT import, blueprint seed or migration can
+write it; only the controller writes it through its repository, so a tenant writer cannot forge the recorded version.
+Runtime state (kept on a blueprint re-apply). Additive only. No access changes, no acknowledgement, no
+migration. Built on the published 4.22.0 (AB#10274 A1); its writeAccess acknowledgements are not repeated (valid for one release
+only).
+
 ## 4.22.0 - 2026-12-01
 
 _Required bump level: minor (acknowledged)._

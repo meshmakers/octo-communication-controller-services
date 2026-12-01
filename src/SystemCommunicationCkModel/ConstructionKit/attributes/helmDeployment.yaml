@@ -11,6 +11,10 @@ attributes:
   valueType: String
   description: 'Helm chart version (e.g. 1.2.3). Runtime-state (AB#4706): set by the CD pipeline (UpdateWorkloadChartVersion) or the operator, not blueprint configuration - a blueprint re-apply preserves the live value instead of resetting it to the seeded version.'
   isRuntimeState: true
+- id: DeployedChartVersion
+  valueType: String
+  description: 'The chart version helm actually installed with the last successful deploy (AB#10273), as the Communication Operator reports it after helm upgrade --install (helm list). Differs from ChartVersion when ChartVersion is empty ("the newest chart of the repository") or was changed since. Written only by the communication controller from the operator report of a successful deploy (access MethodOnly on DeployableWorkload: no generic mutation, import or seed can write it); a failed deploy leaves it unchanged. Runtime state: a blueprint re-apply never resets it.'
+  isRuntimeState: true
 - id: ValuesYaml
   valueType: String
   description: 'Full values.yaml content as a YAML string. Edited in a code editor or uploaded as a file in the Studio. Acts as the base layer of Helm values; ValueOverrides are deep-merged on top. Runtime-state (AB#4706): operator-managed, preserved across blueprint re-apply.'
