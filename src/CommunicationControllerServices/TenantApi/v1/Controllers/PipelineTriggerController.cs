@@ -40,7 +40,8 @@ public class PipelineTriggerController : ControllerBase
     /// Deploy the triggers of the tenant, or only the selected ones (AB#9387)
     /// </summary>
     /// <param name="selection">Optional: only these triggers, the triggers of one pipeline or of one data flow (at most one
-    /// kind). Without a body every trigger of the tenant, as before.</param>
+    /// kind). Without a body every trigger of the tenant, as before; a body with an unknown member, without any member or
+    /// that is no JSON object answers 400 and changes nothing (<see cref="PipelineTriggerSelectionBodyGuardAttribute" />).</param>
     /// <returns></returns>
     [HttpPost("deploy")]
     [Authorize(Constants.TenantCommunicationApiReadWritePolicy)]
@@ -48,6 +49,7 @@ public class PipelineTriggerController : ControllerBase
     [ProducesResponseType(typeof(ErrorResponse),StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ErrorResponse),StatusCodes.Status400BadRequest)]
     [OctoRestDeprecated(Wave = CommunicationRestDeprecation.Wave3, Link = CommunicationRestDeprecation.MethodsLink)]
+    [PipelineTriggerSelectionBodyGuard]
     public async Task<IActionResult> DeployTrigger(
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] PipelineTriggerSelectionDto? selection = null)
     {
@@ -55,6 +57,11 @@ public class PipelineTriggerController : ControllerBase
         if (string.IsNullOrEmpty(tenantId))
         {
             return NotFound(new ErrorResponse { ErrorMessage = "TenantId is null or empty"});
+        }
+
+        if (SetsNoMember(selection))
+        {
+            return NoMemberSet();
         }
 
         // AB#9050: facade of the static PipelineTrigger.DeployAll-1 (docs/rest-method-facades.md). A failure answers 400 as
@@ -102,7 +109,8 @@ public class PipelineTriggerController : ControllerBase
     /// Undeploy the triggers of the tenant, or only the selected ones (AB#9387)
     /// </summary>
     /// <param name="selection">Optional: only these triggers, the triggers of one pipeline or of one data flow (at most one
-    /// kind). Without a body every trigger of the tenant, as before.</param>
+    /// kind). Without a body every trigger of the tenant, as before; a body with an unknown member, without any member or
+    /// that is no JSON object answers 400 and changes nothing (<see cref="PipelineTriggerSelectionBodyGuardAttribute" />).</param>
     /// <returns></returns>
     [HttpPost("undeploy")]
     [Authorize(Constants.TenantCommunicationApiReadWritePolicy)]
@@ -110,6 +118,7 @@ public class PipelineTriggerController : ControllerBase
     [ProducesResponseType(typeof(ErrorResponse),StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ErrorResponse),StatusCodes.Status400BadRequest)]
     [OctoRestDeprecated(Wave = CommunicationRestDeprecation.Wave3, Link = CommunicationRestDeprecation.MethodsLink)]
+    [PipelineTriggerSelectionBodyGuard]
     public async Task<IActionResult> UndeployTrigger(
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] PipelineTriggerSelectionDto? selection = null)
     {
@@ -117,6 +126,11 @@ public class PipelineTriggerController : ControllerBase
         if (string.IsNullOrEmpty(tenantId))
         {
             return NotFound(new ErrorResponse { ErrorMessage = "TenantId is null or empty"});
+        }
+
+        if (SetsNoMember(selection))
+        {
+            return NoMemberSet();
         }
 
         // AB#9050: facade of the static PipelineTrigger.UndeployAll-1 (docs/rest-method-facades.md).
@@ -158,6 +172,16 @@ public class PipelineTriggerController : ControllerBase
                 }
             }, FailureOf);
     }
+
+    /// <summary>
+    ///     AB#5701: a selection object without any member never means "every trigger" (fail closed; the body guard refuses it
+    ///     before binding, this check holds for every other caller of the action too). Only a request without a body is.
+    /// </summary>
+    private static bool SetsNoMember(PipelineTriggerSelectionDto? selection) =>
+        selection is { TriggerRtIds: null, PipelineRtId: null, DataFlowRtId: null };
+
+    private BadRequestObjectResult NoMemberSet() =>
+        BadRequest(new ErrorResponse { ErrorMessage = PipelineTriggerSelectionBodyGuardAttribute.NoMemberMessage });
 
     /// <summary>AB#9387: the body as the service's selection; no body is every trigger of the tenant.</summary>
     private static PipelineTriggerSelection SelectionOf(PipelineTriggerSelectionDto? selection) =>

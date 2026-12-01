@@ -10,7 +10,9 @@
   invalid selection (several kinds, empty or malformed ids, an id that is no trigger / pipeline / data flow of the tenant) or
   a pipeline / data flow without triggers is refused before anything changes: the declared `*_FAILED` error with
   `reason=selection-invalid|selection-empty`, REST 400. Without a selection both behave exactly as before; same role
-  (`CommunicationManagement`). Docs: `docs/ck-method-service-handlers.md` "Trigger selection".
+  (`CommunicationManagement`). The REST body fails closed: only a request without a body acts on every trigger; a body
+  with an unknown (e.g. misspelled) member, without any member (`{}`, all `null`) or that is no JSON object answers 400 and
+  changes nothing (`PipelineTriggerSelectionBodyGuardAttribute`). Docs: `docs/ck-method-service-handlers.md` "Trigger selection".
 - AB#10054 New: the WARN line of the REST facades' guarded direct path names the caller's token kind,
   `TokenKind=user|service` (`service` = client-credentials token without `sub` claim, raw or mapped to `NameIdentifier`), so the role-less usage by service
   clients can be measured before their fallback is closed. Only the kind is logged, never the subject or client id. The Method

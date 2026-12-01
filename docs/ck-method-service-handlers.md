@@ -193,7 +193,9 @@ the parity table: `docs/rest-method-facades.md`.
 `undeploy` (optional JSON body `PipelineTriggerSelectionDto` of octo-sdk `Communication.Contracts`) take the same selection:
 `triggerRtIds`, `pipelineRtId` or `dataFlowRtId`. Both paths build a `PipelineTriggerSelection` and call
 `ITriggerManagementService.UpdateScheduleAsync` / `RemoveScheduleAsync(tenantId, selection)`; without a selection they call the
-tenant-wide overloads exactly as before (`PipelineTriggerSelectionSupport`).
+tenant-wide overloads exactly as before (`PipelineTriggerSelectionSupport`). On REST only a request without a body is the
+tenant-wide call; an unknown member, a body without any member or a body that is no JSON object answers 400 before
+anything runs (`docs/rest-method-facades.md`, AB#5701).
 
 - **Validation before any write** (`TriggerManagementService.ResolveSelectionAsync`): more than one kind, an empty
   `triggerRtIds`, a malformed id, an id that is no trigger / pipeline / data flow of the calling tenant (an id of another

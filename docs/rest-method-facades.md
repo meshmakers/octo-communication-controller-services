@@ -103,6 +103,13 @@ Both trigger endpoints take an optional JSON body `PipelineTriggerSelectionDto` 
 every trigger of the tenant as before. A refused selection answers 400 with the method's text on both paths
 (`docs/ck-method-service-handlers.md`, "Trigger selection").
 
+The REST body fails closed (AB#5701, `PipelineTriggerSelectionBodyGuardAttribute`, a resource filter before model binding):
+only a request **without a body** acts on every trigger. A body with a member the DTO does not have (a misspelling such as
+`triggerIds`, also next to a valid member), an object that sets no member (`{}`, every member `null`), invalid JSON or JSON
+that is no object (`null`, an array, a string, whitespace) answers 400 with an `ErrorResponse` and changes nothing; member
+names compare case-insensitively, as model binding does. The action refuses a bound selection without members as well.
+octo-sdk's REST client and the Studio send no body for the tenant-wide call.
+
 On both paths a token whose `tenant_id` does not name the route tenant (or has none) is answered `403` with
 `METHOD_FORBIDDEN` / `tenant-not-allowed` and nothing is called. Platform errors map to the documented status codes of
 `CkMethodFacadeResults` (403, 404, 400, 504 for the method timeout, 503 when no handler serves it, 500 otherwise) with an

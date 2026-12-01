@@ -82,6 +82,25 @@ public sealed partial class CommunicationMethodHostTests
         await _trigger.DidNotReceive().UpdateScheduleAsync(Arg.Any<string>(), Arg.Any<PipelineTriggerSelection>());
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARestSelectionWithoutAnyMember_Is400_AndNoServiceIsCalled(bool deploy)
+    {
+        // AB#5701: a body that bound to a selection without members (an empty object, all members null) is never "every
+        // trigger"; only a request without a body is.
+        var body = new PipelineTriggerSelectionDto();
+
+        var rest = deploy
+            ? await PipelineTriggerController().DeployTrigger(body)
+            : await PipelineTriggerController().UndeployTrigger(body);
+
+        var badRequest = rest.Should().BeOfType<BadRequestObjectResult>().Subject;
+        ((ErrorResponse)badRequest.Value!).ErrorMessage.Should()
+            .Be(PipelineTriggerSelectionBodyGuardAttribute.NoMemberMessage);
+        _trigger.ReceivedCalls().Should().BeEmpty();
+    }
+
     public static TheoryData<string, bool, string> Refusals() => new()
     {
         { SystemCommunicationCkIds.PipelineTriggerDeployAllMethodId, false, "PIPELINE_TRIGGERS_DEPLOY_FAILED" },
