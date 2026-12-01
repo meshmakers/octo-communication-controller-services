@@ -51,4 +51,26 @@ internal static class DeployableStatusTracking
             update.ConsecutiveStatusFailures = 0;
         }
     }
+
+    /// <summary>
+    /// AB#10273: an Application has no status line of its own (no trigger polls in it), so the operator's report that
+    /// the workload is <c>Deployed</c> is its successful status: it sets <c>LastSuccessfulStatusAt</c> (the time the
+    /// time-to-first-app evaluation reads as "app deployed") and resets <c>ConsecutiveStatusFailures</c>. Every other
+    /// state leaves both untouched - a failed deploy is tracked by <c>LastDeploymentError</c>, and Pending, Undeployed
+    /// or Disabled say nothing about the app's health.
+    /// </summary>
+    /// <param name="update">The partial update to fill</param>
+    /// <param name="deploymentState">The reported deployment state</param>
+    /// <param name="reportedAtUtc">When the controller received the report (UTC)</param>
+    public static void ApplyWorkloadDeployed(RtDeployableEntity update, RtDeploymentStateEnum deploymentState,
+        DateTime reportedAtUtc)
+    {
+        if (deploymentState != RtDeploymentStateEnum.Deployed)
+        {
+            return;
+        }
+
+        update.LastSuccessfulStatusAt = reportedAtUtc;
+        update.ConsecutiveStatusFailures = 0;
+    }
 }

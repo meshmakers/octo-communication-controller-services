@@ -92,4 +92,34 @@ internal class DeployableStatusTrackingTests
 
         await Assert.That(update.ConsecutiveStatusFailures).IsEqualTo(1);
     }
+
+    // AB#10273: an Application's successful status is the operator's Deployed report (the time-to-first-app
+    // evaluation reads LastSuccessfulStatusAt as "app deployed"; before, only pipelines ever had it).
+
+    [Test]
+    public async Task ApplyWorkloadDeployed_Deployed_SetsLastSuccessAndResetsStreak()
+    {
+        var update = new RtApplication();
+
+        DeployableStatusTracking.ApplyWorkloadDeployed(update, RtDeploymentStateEnum.Deployed, ReportedAt);
+
+        await Assert.That(update.LastSuccessfulStatusAt).IsEqualTo(ReportedAt);
+        await Assert.That(update.ConsecutiveStatusFailures).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments(RtDeploymentStateEnum.Pending)]
+    [Arguments(RtDeploymentStateEnum.Error)]
+    [Arguments(RtDeploymentStateEnum.Undeployed)]
+    [Arguments(RtDeploymentStateEnum.Disabled)]
+    public async Task ApplyWorkloadDeployed_OtherStates_LeaveTheHistoryUntouched(RtDeploymentStateEnum state)
+    {
+        var update = new RtApplication();
+
+        DeployableStatusTracking.ApplyWorkloadDeployed(update, state, ReportedAt);
+
+        // Not assigned on the partial update, so the persisted values stay.
+        await Assert.That(update.LastSuccessfulStatusAt).IsNull();
+        await Assert.That(update.ConsecutiveStatusFailures).IsNull();
+    }
 }
