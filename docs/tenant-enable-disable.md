@@ -106,8 +106,9 @@ Invariant (one test per case in `BlueprintAppliedConsumerTests` and `StarterDepl
 - only on `BlueprintApplied` (an install), never on `BlueprintUpdated`;
 - only when the reconciler's outcome is `Enabled` (Communication was off, so the tenant had no deployed site); a tenant
   that already had Communication (outcome `AlreadyEnabled`) is never touched, whatever its sites look like;
-- only for the shape of a fresh tenant: exactly one Cloud deployment site hosting exactly one adapter; anything else is
-  logged and left alone;
+- only for the shape of a fresh tenant: exactly one Cloud deployment site hosting exactly one adapter and, since AB#10273,
+  otherwise only Applications that are `Undeployed` and seeded by a platform blueprint (`RtBlueprintSource` starting with
+  `System.`, e.g. the data app of System.Ai.Starter 1.3.0; they stay `Undeployed`); anything else is logged and left alone;
 - only what is `Undeployed` is deployed (a `Disabled`, `Pending`, `Error` or `Deployed` site or adapter is left as it
   is), nothing is ever undeployed, and a failure never fails or rolls back the blueprint install;
 - every auto-deploy is written to the tenant's event log and the service log (Information).
