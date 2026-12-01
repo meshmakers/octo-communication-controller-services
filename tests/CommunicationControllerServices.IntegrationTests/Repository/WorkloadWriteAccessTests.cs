@@ -242,6 +242,69 @@ public class WorkloadWriteAccessTests(CommunicationControllerFixture fixture)
         (await ReadAsync<RtApplication>(rtId)).Should().NotBeNull();
     }
 
+    /// <summary>
+    ///     The builder flow keeps working: an agent's tool call reaches the asset repository with the token the MCP
+    ///     service exchanged for the agent client (an <c>act</c> claim, so principal kind Client), and imports a data flow
+    ///     with its pipeline (linked to the adapter by the mandatory Executes edge) and a trigger through the caller path
+    ///     of ImportRt. DataFlow, Pipeline and PipelineTrigger declare no writeAccess; the Executes edge touches the
+    ///     restricted Adapter and is admitted for Client.
+    /// </summary>
+    [Fact]
+    public async Task ImportRt_CallerPath_ClientImportsADataFlowWithPipelineAndTrigger_LinkedToAnAdapter()
+    {
+        var adapter = await CreateAsSystemAsync(await NewAdapterAsync());
+        var dataFlowRtId = OctoObjectId.GenerateNewId();
+        var pipelineRtId = OctoObjectId.GenerateNewId();
+        var triggerRtId = OctoObjectId.GenerateNewId();
+
+        await ImportAsCallerAsync($"""
+            $schema: https://schemas.meshmakers.cloud/runtime-model.schema.json
+            dependencies:
+              - System.Communication-[4.22,5.0)
+            entities:
+              - rtId: '{dataFlowRtId}'
+                ckTypeId: System.Communication/DataFlow
+                attributes:
+                  - id: System/Name
+                    value: builder-flow-{dataFlowRtId}
+              - rtId: '{pipelineRtId}'
+                ckTypeId: System.Communication/Pipeline
+                attributes:
+                  - id: System/Name
+                    value: builder-pipeline-{pipelineRtId}
+                  - id: System/Enabled
+                    value: true
+                  - id: System.Communication/DeploymentState
+                    value: 0
+                associations:
+                  - roleId: System/ParentChild
+                    targetRtId: '{dataFlowRtId}'
+                    targetCkTypeId: System.Communication/DataFlow
+                  - roleId: System.Communication/Executes
+                    targetRtId: '{adapter.RtId}'
+                    targetCkTypeId: System.Communication/Adapter
+              - rtId: '{triggerRtId}'
+                ckTypeId: System.Communication/PipelineTrigger
+                attributes:
+                  - id: System/Enabled
+                    value: false
+                  - id: System.Bot/CronExpression
+                    value: '0 0 * * *'
+                associations:
+                  - roleId: System/ParentChild
+                    targetRtId: '{dataFlowRtId}'
+                    targetCkTypeId: System.Communication/DataFlow
+                  - roleId: System.Communication/Triggers
+                    targetRtId: '{pipelineRtId}'
+                    targetCkTypeId: System.Communication/Pipeline
+
+            """, RtImportCallerContext.UserInitiated("agent-client", RtPrincipalKind.Client));
+
+        (await ReadAsync<RtDataFlow>(dataFlowRtId)).Should().NotBeNull();
+        (await ReadAsync<RtPipeline>(pipelineRtId)).Should().NotBeNull();
+        (await ReadAsync<RtPipelineTrigger>(triggerRtId)).Should().NotBeNull();
+    }
+
     [Fact]
     public async Task ImportRt_CallerPath_WithoutPrincipalKind_IsRefusedWith144_AndImportsNothing()
     {

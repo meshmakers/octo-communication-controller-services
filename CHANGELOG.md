@@ -10,7 +10,9 @@
   `ApplyChanges@2` node on a pipeline session, also in a pipeline deployed by the System Builder, cannot rewrite a
   workload's chart, values, image keys or `ReceivesClusterSecrets`, or point it at another chart repository. Unchanged:
   GraphQL, REST and the caller path of ImportRt for signed-in users and client-credentials services, blueprint seeds and
-  the controller's own system sessions. The compiled model needs engine 3.5.71 (was 3.5.67). Not covered: CK methods the
+  the controller's own system sessions. The MCP generic entity tools need octo-mcp-service with the principal-kind fix
+  (same work item, merged first): before it they open sessions without a principal kind and are refused too. The
+  compiled model needs engine 3.5.71 (was 3.5.67). Not covered: CK methods the
   controller runs (also when a pipeline calls them through MCP tools) write on system sessions.
 - AB#10274 Fix (security): the deploy-time elevation gate counts `ApplyChanges@1` and `ImportFromExcel@1` as a `System`
   elevation, because both always write on a system session, which `writeAccess` never restricts. A pipeline with such a

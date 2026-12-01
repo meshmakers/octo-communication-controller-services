@@ -60,7 +60,8 @@ System.Communication 4.16.0 is the first `ckLanguage: 2` release of the model, a
   neither (message 144), so mesh adapter pipeline sessions, which carry no principal kind, cannot write these types, and
   an association change with one of them at either end counts as a write of it. Blueprint seeds (system path of the RT
   import) and the controller's own sessions (system sessions) are not restricted; GraphQL, REST and the caller path of
-  ImportRt take the principal kind from the caller's token in the asset repository. A derived type may narrow the block
+  ImportRt take the principal kind from the caller's token in the asset repository, the MCP generic entity tools from
+  the caller's token in octo-mcp-service (an agent token stays without a kind there and is refused). A derived type may narrow the block
   but never widen it. What the block does not cover: a node on `identity: System` and the nodes that always write on a
   system session (`ApplyChanges@1`, `ImportFromExcel@1`) run on system sessions; the deploy-time elevation gate requires
   `UserManagement` for them instead (`docs/pipeline-service-account-identity.md`). A pipeline that calls MCP tools
