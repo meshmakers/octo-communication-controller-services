@@ -62,6 +62,12 @@
   are Undeployed and seeded by a platform blueprint (`RtBlueprintSource` starting with `System.`). Those Applications
   stay Undeployed. A tenant-made or deployed Application, or a second adapter, still means "not fresh". The MCP
   `create_tenant starter=true` applies the same rule.
+- AB#10297 Fix: per-tenant CK model upgrades no longer block the Kestrel bind. The controller runs its startup
+  initialization in the background (`RunTenantInitializationInBackground()`, octo-common-services): `/healthz/live`
+  answers at once, `/healthz/ready` stays 503 until every tenant is set up and started. On r3.5.90 the startup probe
+  killed the pod after 10 minutes of upgrades on test-2 and the release failed. `PipelineMethodHeartbeatService` waits
+  for the initialization before its first tick. Needs the octo-common-services release with AB#10297
+  (`docs/startup-and-readiness.md`).
 - AB#10270 Fix: `GET {tenantId}/v1/pipelineDebug/{pipeline}/{execution}` returns the complete debug tree of deep
   pipelines. The response failed with HTTP 500 and a truncated body once the tree was deeper than 16 levels (MVC
   default JSON depth 32, two JSON levels per tree level). The route now serialises with a copy of the MVC options with

@@ -5,6 +5,7 @@ using Meshmakers.Octo.Backend.CommunicationControllerServices.Repository;
 using Meshmakers.Octo.Common.DistributionEventHub.Services;
 using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.System.Communication.v4;
 using Meshmakers.Octo.Services.Contracts.DistributionEventHub.Methods;
+using Meshmakers.Octo.Services.Infrastructure.Initialization;
 using Microsoft.Extensions.Options;
 using NSubstitute;
 using static Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Methods.PipelineMethodTestSupport;
@@ -293,5 +294,27 @@ internal class PipelineMethodHostTests
         await _host.AnnounceNowAsync();
 
         await Assert.That(_announced.Count).IsEqualTo(announcedBefore);
+    }
+
+    [Test]
+    public async Task TheHeartbeatDoesNotReconcileWhileTheStartupInitializationPassRuns()
+    {
+        // AB#10297: the controller runs its initialization pass in the background, so the heartbeat starts before the
+        // tenants are set up and before the bus runs; it must not touch either until the pass completed.
+        ArrangeCatalog(Method());
+        ArrangePipeline(MethodId);
+        _options.HeartbeatInterval = TimeSpan.FromMilliseconds(10);
+        var heartbeat = new PipelineMethodHeartbeatService(_host, Options.Create(_options), TimeProvider.System,
+            new TenantInitializationState(), new CapturingLogger<PipelineMethodHeartbeatService>());
+
+        await heartbeat.StartAsync(CancellationToken.None);
+        await Task.Delay(200);
+
+        await Assert.That(_catalog.ReceivedCalls()).IsEmpty();
+        await Assert.That(_events).IsEmpty();
+
+        // Shutdown while the pass still runs: StopAsync returns, nothing was announced.
+        await heartbeat.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+        await Assert.That(_announced).IsEmpty();
     }
 }

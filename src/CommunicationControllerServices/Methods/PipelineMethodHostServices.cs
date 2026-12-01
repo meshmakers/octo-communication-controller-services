@@ -46,10 +46,19 @@ internal sealed class PipelineMethodHostInitializer(
 }
 
 /// <summary>Heartbeat: re-checks the pipelines and re-announces every interval; withdraws on graceful shutdown.</summary>
+/// <remarks>
+///     AB#10297: the controller runs its startup initialization pass in the background
+///     (<c>RunTenantInitializationInBackground</c>), so this hosted service starts before the tenants are set up and
+///     before the distribution event hub runs. The loop therefore awaits
+///     <see cref="TenantInitializationState.WhenCompleted" /> before its first tick (the first reconcile is
+///     <see cref="PipelineMethodHostInitializer" />, Order 40, inside the pass). A failed or canceled pass ends the
+///     loop: the host is stopping.
+/// </remarks>
 internal sealed class PipelineMethodHeartbeatService(
     PipelineMethodHost host,
     IOptions<PipelineMethodOptions> options,
     TimeProvider timeProvider,
+    TenantInitializationState initializationState,
     ILogger<PipelineMethodHeartbeatService> logger) : IHostedService, IAsyncDisposable
 {
     private readonly CancellationTokenSource _stopping = new();
@@ -88,6 +97,20 @@ internal sealed class PipelineMethodHeartbeatService(
 
     private async Task RunAsync(CancellationToken cancellationToken)
     {
+        try
+        {
+            await initializationState.WhenCompleted.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return; // stopping, or the pass was canceled by the shutdown
+        }
+        catch (Exception e)
+        {
+            logger.LogWarning(e, "CK pipeline method handler heartbeat not started: the startup initialization failed");
+            return;
+        }
+
         using var timer = new PeriodicTimer(options.Value.HeartbeatInterval, timeProvider);
         try
         {
