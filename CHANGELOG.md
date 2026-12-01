@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- AB#10273 Fix: an Application reported `Deployed` by the operator gets `LastSuccessfulStatusAt` (and
+  `ConsecutiveStatusFailures` 0), the time of the latest Deployed report (a redeploy or restore moves it forward). Until now only pipelines had it
+  (AB#5618 status lines), so the time-to-first-app evaluation (octo-ai-services `ttfa_eval`) never saw a real
+  Application as deployed. Other states leave both attributes untouched. Adapters and pools are unchanged.
 - AB#10305 Fix (security, follow-up): a `publicUri` written as a bare host without a scheme (`accounting.example.com`,
   as the meshmakers-app Accounting blueprint seeds it) is no longer refused. The hostname guard reads it as
   `https://<host>` for the check only, with a warning naming tenant and workload, and applies the same rules (one
