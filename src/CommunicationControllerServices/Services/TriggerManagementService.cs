@@ -415,7 +415,18 @@ internal class TriggerManagementService(
                         continue;
                     }
 
-                    await ScheduleTriggerAsync(tenantId, scheduleGroup, pipelineTrigger, pipelineTriggerKeyValue.Value);
+                    var deployedPipelines = pipelineTriggerKeyValue.Value.Where(IsNotUndeployed).ToList();
+                    if (deployedPipelines.Count == 0)
+                    {
+                        logger.LogInformation(
+                            "[{TenantId}] Trigger '{TriggerRtId}' is not scheduled: all of its pipelines are undeployed",
+                            tenantId, pipelineTrigger.RtId);
+                        await communicationRepository.SetPipelineTriggerDeploymentStateAsync(tenantId,
+                            pipelineTrigger.RtId, RtDeploymentStateEnum.Undeployed);
+                        continue;
+                    }
+
+                    await ScheduleTriggerAsync(tenantId, scheduleGroup, pipelineTrigger, deployedPipelines);
                 }
                 catch (Exception)
                 {
@@ -590,7 +601,9 @@ internal class TriggerManagementService(
                     }
                 }
 
-                if (undeployedPipelines.Count == triggeredPipelines.Count)
+                var hasRemainingDeployedPipeline = triggeredPipelines.Any(pipeline =>
+                    !pipelineRtIds.Contains(pipeline.RtId) && IsNotUndeployed(pipeline));
+                if (!hasRemainingDeployedPipeline)
                 {
                     await communicationRepository.SetPipelineTriggerDeploymentStateAsync(tenantId,
                         pipelineTrigger.RtId, RtDeploymentStateEnum.Undeployed);
@@ -604,6 +617,9 @@ internal class TriggerManagementService(
             throw TriggerManagementServiceException.RemoveScheduleFailed(tenantId, e);
         }
     }
+
+    private static bool IsNotUndeployed(RtPipeline pipeline) =>
+        pipeline.DeploymentState != RtDeploymentStateEnum.Undeployed;
 
     private async Task<IEnumerable<KeyValuePair<RtPipelineTrigger, IList<RtPipeline>>>> GetTriggersOfPipelinesAsync(
         string tenantId, IReadOnlyCollection<OctoObjectId> pipelineRtIds)

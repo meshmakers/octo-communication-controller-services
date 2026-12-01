@@ -177,4 +177,54 @@ internal class PipelineScheduleTests : TriggerManagementServiceTestsBase
         await CommunicationRepository.DidNotReceiveWithAnyArgs().SetPipelineTriggerDeploymentStateAsync(
             default!, default!, default);
     }
+
+    [Test]
+    public async Task UnschedulePipelinesAsync_SharedTriggerWhoseOtherPipelineIsAlreadyUndeployed_IsSetUndeployed()
+    {
+        _otherFlowPipeline.DeploymentState = RtDeploymentStateEnum.Undeployed;
+        ArrangeTriggers((_deployedFlowTrigger, [_deployedFlowPipeline, _otherFlowPipeline]));
+
+        await TriggerManagementService.UnschedulePipelinesAsync(TenantId, [_deployedFlowPipeline.RtId]);
+
+        await CommunicationRepository.Received(1).SetPipelineTriggerDeploymentStateAsync(TenantId,
+            _deployedFlowTrigger.RtId, RtDeploymentStateEnum.Undeployed);
+    }
+
+    [Test]
+    public async Task UpdateScheduleAsync_PipelineOfAnUndeployedFlow_IsNotScheduledAndItsTriggerReadsUndeployed()
+    {
+        _deployedFlowPipeline.DeploymentState = RtDeploymentStateEnum.Undeployed;
+        ArrangeTriggers((_deployedFlowTrigger, [_deployedFlowPipeline]));
+
+        await TriggerManagementService.UpdateScheduleAsync(TenantId);
+
+        using var _ = Assert.Multiple();
+        await DistributionEventHubService.DidNotReceive().ScheduleRecurringSendAsync(
+            Arg.Any<PipelineTriggerSchedule>(), Arg.Any<string>(), Arg.Any<RecurringSchedulingOptions>());
+        await CommunicationRepository.Received(1).SetPipelineTriggerDeploymentStateAsync(TenantId,
+            _deployedFlowTrigger.RtId, RtDeploymentStateEnum.Undeployed);
+        await CommunicationRepository.DidNotReceive().SetPipelineTriggerDeploymentStateAsync(TenantId,
+            _deployedFlowTrigger.RtId, RtDeploymentStateEnum.Deployed);
+    }
+
+    [Test]
+    public async Task UpdateScheduleAsync_TriggerOfADeployedAndAnUndeployedPipeline_SchedulesOnlyTheDeployedOne()
+    {
+        _otherFlowPipeline.DeploymentState = RtDeploymentStateEnum.Undeployed;
+        ArrangeTriggers((_deployedFlowTrigger, [_deployedFlowPipeline, _otherFlowPipeline]));
+
+        await TriggerManagementService.UpdateScheduleAsync(TenantId);
+
+        using var _ = Assert.Multiple();
+        await DistributionEventHubService.Received(1).ScheduleRecurringSendAsync(
+            Arg.Any<PipelineTriggerSchedule>(), Arg.Any<string>(),
+            Arg.Is<RecurringSchedulingOptions>(options =>
+                options.ScheduleId == PipelineJobId(_deployedFlowTrigger, _deployedFlowPipeline)));
+        await DistributionEventHubService.DidNotReceive().ScheduleRecurringSendAsync(
+            Arg.Any<PipelineTriggerSchedule>(), Arg.Any<string>(),
+            Arg.Is<RecurringSchedulingOptions>(options =>
+                options.ScheduleId == PipelineJobId(_deployedFlowTrigger, _otherFlowPipeline)));
+        await CommunicationRepository.Received(1).SetPipelineTriggerDeploymentStateAsync(TenantId,
+            _deployedFlowTrigger.RtId, RtDeploymentStateEnum.Deployed);
+    }
 }

@@ -10,8 +10,9 @@
   restart. `DeployDataFlow` registers the recurring jobs of the enabled cron triggers of the pipelines it deployed,
   `UndeployDataFlow` removes them, and the blueprint refresh of deployed pipelines schedules the triggers of the
   pipelines it pushed. Jobs of other data flows are untouched. A trigger reads `Deployed` only after its jobs are
-  registered (`Error` when that fails, `Undeployed` when every pipeline it starts belongs to the undeployed flow).
-  `DeployTriggers` keeps working unchanged (`docs/tenant-enable-disable.md`).
+  registered (`Error` when that fails, `Undeployed` when no pipeline it starts is still deployed). A tenant start,
+  an enable or `DeployTriggers` schedules a trigger only for its pipelines that are not `Undeployed`, so an undeployed
+  flow does not tick again after a restart (`docs/tenant-enable-disable.md`).
 - AB#10133 Fix: the operator broadcasts "site deployed" and "site undeployed" (Cloud-only commands) reach only the
   central operator identity; "tenant pre-update" also reaches an edge identity with a listed site in that tenant. Before, every registered `/operatorHub` connection, edge included, received the tenant ids and site
   RtIds of every Cloud site. Staged by `OperatorHubIdentity:Mode` like the rest of the identity step: `LogOnly`

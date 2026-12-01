@@ -128,8 +128,12 @@ jobs, so a cron trigger that came with a blueprint read `Deployed` but never ran
   group; the jobs of other data flows are untouched. The routes the adapter's current lifecycle mode does not use are
   cancelled, so a mode change does not leave the old route running next to the new one. A trigger is set `Deployed` only after its jobs are registered,
   `Error` when the registration fails (the deploy then fails too).
-- Unscheduling cancels exactly those ids. A trigger becomes `Undeployed` when every pipeline it starts belongs to the
-  undeployed flow; a trigger that also starts a pipeline of another flow keeps its state and its other jobs.
+- Unscheduling cancels exactly those ids. A trigger becomes `Undeployed` when no pipeline it starts is still deployed
+  (every other pipeline of it is `Undeployed`); a trigger that also starts a deployed pipeline of another flow keeps
+  its state and its other jobs.
+- `UpdateScheduleAsync` schedules a trigger only for its pipelines that are not `Undeployed`, so a tenant start, an
+  enable or `DeployTriggers` does not bring back the jobs of an undeployed flow. A trigger whose pipelines are all
+  `Undeployed` is set `Undeployed` there.
 - A pipeline on a Leased adapter has no process to push to: undeploy sets it `Undeployed` in the repository, as deploy
   only persists it, and its lease jobs are cancelled like the others.
 - Only enabled triggers are touched, as in `UpdateScheduleAsync`.
