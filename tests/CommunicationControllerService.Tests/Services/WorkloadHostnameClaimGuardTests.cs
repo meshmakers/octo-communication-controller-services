@@ -5,7 +5,7 @@ using Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.System.Communication.v4;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
-using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
@@ -25,6 +25,7 @@ internal class WorkloadHostnameClaimGuardTests
 
     private readonly IAdapterCache _adapterCache = Substitute.For<IAdapterCache>();
     private readonly ICommunicationRepository _repository = Substitute.For<ICommunicationRepository>();
+    private readonly ListLogger _logger = new();
     private readonly WorkloadHostnameClaimGuard _guard;
 
     public WorkloadHostnameClaimGuardTests()
@@ -35,7 +36,7 @@ internal class WorkloadHostnameClaimGuardTests
         options.Domains["default"] = Domain;
         var optionsMonitor = Substitute.For<IOptionsMonitor<CommunicationControllerOptions>>();
         optionsMonitor.CurrentValue.Returns(options);
-        _guard = new WorkloadHostnameClaimGuard(NullLogger<WorkloadHostnameClaimGuard>.Instance, _adapterCache,
+        _guard = new WorkloadHostnameClaimGuard(_logger, _adapterCache,
             _repository, new WorkloadTemplateResolver(optionsMonitor));
     }
 
@@ -519,5 +520,183 @@ internal class WorkloadHostnameClaimGuardTests
     public async Task ReservedTenant_IsReadFromTheFirstLabelUnderAPlatformDomain(string host, string? tenant)
     {
         await Assert.That(WorkloadHostnameClaims.ReservedTenant(host, [Domain])).IsEqualTo(tenant);
+    }
+
+    // ---- scheme-less publicUri: normalised to https://<host> for the check, never weakened -------------------------
+
+    [Test]
+    public async Task SchemeLessPublicUri_OwnHost_Passes_LogsAWarning_AndLeavesTheHelmValueUnchanged()
+    {
+        // An app blueprint seeds publicUri without a scheme; the deploy must pass and Helm get the value as written.
+        var app = WithValue(App("accounting.example.test"), "publicUri", "accounting.example.test");
+
+        var check = await Check("beta", app);
+
+        await Assert.That(check).IsEqualTo(HostnameClaimCheck.Allowed);
+        await Assert.That(app.Values!.Single().Value).IsEqualTo("accounting.example.test");
+        var warning = _logger.Entries.Single(e => e.Level == LogLevel.Warning);
+        await Assert.That(warning.Message).Contains("[beta]");
+        await Assert.That(warning.Message).Contains(app.RtId.ToString());
+        await Assert.That(warning.Message).Contains("'accounting.example.test' has no scheme");
+    }
+
+    [Test]
+    [Arguments("publicUri: accounting.example.test\n")]
+    [Arguments("publicUri: accounting.example.test/\n")]
+    public async Task SchemeLessPublicUri_InValuesYaml_IsReadAsThatHost(string valuesYaml)
+    {
+        var app = App(null);
+        app.ValuesYaml = valuesYaml;
+        var stored = app.ValuesYaml;
+
+        await Assert.That(await Check("beta", app)).IsEqualTo(HostnameClaimCheck.Allowed);
+        await Assert.That(app.ValuesYaml).IsEqualTo(stored);
+        await Assert.That(_logger.Entries.Count(e => e.Level == LogLevel.Warning)).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task SchemeLessPublicUri_OwnReservedDataHost_Passes()
+    {
+        var app = WithValue(App(null), "publicUri", "data-beta.{{domain.default}}");
+
+        await Assert.That(await Check("beta", app)).IsEqualTo(HostnameClaimCheck.Allowed);
+    }
+
+    [Test]
+    public async Task SchemeLessPublicUri_OnAHostAnotherTenantServes_IsRefused_WithoutNamingIt()
+    {
+        Workloads("acme", App("accounting.example.test"));
+
+        var check = await Check("beta", WithValue(App(null), "publicUri", "accounting.example.test"));
+
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("another tenant");
+        await Assert.That(check.Refusal).DoesNotContain("acme");
+
+        var yaml = await Check("beta", YamlPublicUri("accounting.example.test"));
+        await Assert.That(yaml.Refusal).IsNotNull();
+        await Assert.That(yaml.Refusal!).Contains("another tenant");
+        await Assert.That(yaml.Refusal).DoesNotContain("acme");
+        await Assert.That(_logger.Entries.Any(e => e.Level == LogLevel.Warning && e.Message.Contains("has no scheme")))
+            .IsFalse();
+    }
+
+    [Test]
+    public async Task SchemeLessPublicUri_OfAnotherTenant_CountsAsItsClaim()
+    {
+        // Before the follow-up such a value was refused at its own deploy but read as no claim at all.
+        Workloads("acme", WithValue(App(null), "publicUri", "accounting.example.test"));
+
+        await Assert.That((await Check("beta", App("accounting.example.test"))).Refusal).IsNotNull();
+    }
+
+    [Test]
+    [Arguments("data-acme.prod-1.octo-mesh.com")]
+    [Arguments("data-acme.{{domain.default}}")]
+    public async Task SchemeLessPublicUri_ReservedDataHostOfAnotherTenant_IsRefused(string publicUri)
+    {
+        var check = await Check("beta", WithValue(App(null), "publicUri", publicUri));
+
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("reserved");
+
+        var yaml = await Check("beta", YamlPublicUri(publicUri));
+        await Assert.That(yaml.Refusal).IsNotNull();
+        await Assert.That(yaml.Refusal!).Contains("reserved");
+    }
+
+    [Test]
+    [Arguments("http://beta-app.example.test")]
+    [Arguments("HTTPS://beta-app.example.test")]
+    [Arguments("ftp://beta-app.example.test")]
+    [Arguments("user@beta-app.example.test")]
+    [Arguments("user:pw@beta-app.example.test")]
+    [Arguments("beta-app.example.test/path")]
+    [Arguments("beta-app.example.test:8443")]
+    [Arguments("beta-app.example.test?x=1")]
+    [Arguments("beta-app.example.test#x")]
+    [Arguments("beta app.example.test")]
+    [Arguments("bad_host!.example.test")]
+    [Arguments("beta-app..example.test")]
+    [Arguments("//beta-app.example.test")]
+    [Arguments("*.prod-1.octo-mesh.com")]
+    [Arguments("null")]
+    [Arguments("true")]
+    [Arguments("123")]
+    public async Task SchemeLessPublicUri_WithASchemeUserinfoPathPortOrUnparsable_IsRefused(string publicUri)
+    {
+        await Assert.That((await Check("beta", WithValue(App(null), "publicUri", publicUri))).Refusal).IsNotNull();
+
+        var app = App(null);
+        app.ValuesYaml = $"publicUri: \"{publicUri}\"\n";
+        await Assert.That((await Check("beta", app)).Refusal).IsNotNull();
+
+        // Unquoted, so YAML reads null, true and 123 as no string.
+        var plain = App(null);
+        plain.ValuesYaml = $"publicUri: {publicUri}\n";
+        await Assert.That((await Check("beta", plain)).Refusal).IsNotNull();
+    }
+
+    [Test]
+    [Arguments("DATA-ACME.PROD-1.OCTO-MESH.COM")]
+    [Arguments("data-acme.prod-1.octo-mesh.com.")]
+    [Arguments(" Data-Acme.Prod-1.Octo-Mesh.Com ")]
+    public async Task SchemeLessPublicUri_VariantSpellingOfAReservedHost_BehavesLikeTheNormalisedHost(string publicUri)
+    {
+        await Assert.That((await Check("beta", WithValue(App(null), "publicUri", publicUri))).Refusal).IsNotNull();
+        await Assert.That(await Check("acme", WithValue(App(null), "publicUri", publicUri)))
+            .IsEqualTo(HostnameClaimCheck.Allowed);
+        await Assert.That((await Check("beta", YamlPublicUri(publicUri))).Refusal).IsNotNull();
+        await Assert.That(await Check("acme", YamlPublicUri(publicUri))).IsEqualTo(HostnameClaimCheck.Allowed);
+    }
+
+    [Test]
+    [Arguments("SHOP.bücher.example")]
+    [Arguments("shop.xn--bcher-kva.example.")]
+    public async Task SchemeLessPublicUri_VariantSpellingOfAServedHost_BehavesLikeTheNormalisedHost(string publicUri)
+    {
+        Workloads("acme", App("shop.bücher.example"));
+
+        await Assert.That((await Check("beta", WithValue(App(null), "publicUri", publicUri))).Refusal).IsNotNull();
+        await Assert.That(await Check("acme", WithValue(App(null), "publicUri", publicUri)))
+            .IsEqualTo(HostnameClaimCheck.Allowed);
+        await Assert.That((await Check("beta", YamlPublicUri(publicUri))).Refusal).IsNotNull();
+        await Assert.That(await Check("acme", YamlPublicUri(publicUri))).IsEqualTo(HostnameClaimCheck.Allowed);
+    }
+
+    [Test]
+    [Arguments("beta-app.example.test", "beta-app.example.test")]
+    [Arguments(" beta-app.example.test/ ", "beta-app.example.test")]
+    [Arguments("https://beta-app.example.test", null)]
+    [Arguments("http://beta-app.example.test", null)]
+    [Arguments("user@beta-app.example.test", null)]
+    [Arguments("beta-app.example.test:443", null)]
+    [Arguments("beta-app.example.test/x", null)]
+    [Arguments("/", null)]
+    [Arguments("localhost", null)]
+    [Arguments("true", null)]
+    public async Task HostOfSchemeLessPublicUri_ReadsOnlyABareHost(string value, string? host)
+    {
+        await Assert.That(WorkloadHostnameClaims.HostOfSchemeLessPublicUri(value)).IsEqualTo(host);
+    }
+
+    private static RtApplication YamlPublicUri(string publicUri)
+    {
+        var app = App(null);
+        app.ValuesYaml = $"publicUri: \"{publicUri}\"\n";
+        return app;
+    }
+
+    private sealed class ListLogger : ILogger<WorkloadHostnameClaimGuard>
+    {
+        public List<(LogLevel Level, string Message)> Entries { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter) =>
+            Entries.Add((logLevel, formatter(state, exception)));
     }
 }

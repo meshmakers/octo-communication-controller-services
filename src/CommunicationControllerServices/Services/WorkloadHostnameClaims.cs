@@ -23,14 +23,17 @@ internal sealed record HostnameClaim(string TenantId, OctoObjectId WorkloadRtId,
 /// <param name="Error">Set when a host cannot be read safely (fails closed for the deploying workload).</param>
 /// <param name="SetsTenantRouting">True when the values set an ingress path or the tenant id: on the shared adapter
 ///     host the /&lt;tenantId&gt; path tells the tenants apart, so a workload there must not set either.</param>
-internal sealed record WorkloadHosts(IReadOnlyList<string> Hosts, string? Error, bool SetsTenantRouting = false);
+/// <param name="SchemeLessPublicUris">The <c>publicUri</c> values written as a bare host without a scheme: read as
+///     <c>https://&lt;host&gt;</c> for the check only, the value handed to Helm stays as written.</param>
+internal sealed record WorkloadHosts(IReadOnlyList<string> Hosts, string? Error, bool SetsTenantRouting = false,
+    IReadOnlyList<string>? SchemeLessPublicUris = null);
 
 /// <summary>
-///     The rules that decide which tenant may serve a public hostname (AB#10305).
+///     The rules that decide which tenant may serve a public hostname.
 ///     <list type="bullet">
 ///         <item>A host whose first label is <c>data-&lt;t&gt;</c> under a configured platform domain is reserved for
-///             tenant <c>&lt;t&gt;</c>: it is the host the System.Ai.Starter OIDC client <c>octo-data-app</c> trusts
-///             (AB#10273). Other domains (a customer's own) are not reserved, and another tenant's claim on a host
+///             tenant <c>&lt;t&gt;</c>: it is the host the System.Ai.Starter OIDC client <c>octo-data-app</c> trusts.
+///             Other domains (a customer's own) are not reserved, and another tenant's claim on a host
 ///             reserved for the deploying tenant counts for nothing.</item>
 ///         <item>A host belongs to at most one tenant: a deploy is refused while a workload of another tenant that is
 ///             not Undeployed or Disabled serves it. The only exemption is the platform adapter host
@@ -40,7 +43,11 @@ internal sealed record WorkloadHosts(IReadOnlyList<string> Hosts, string? Error,
 ///             key under <c>ingress</c> whose name contains "host", in <c>ValuesYaml</c> and in <c>Values</c> overrides
 ///             (both rank above the operator's context values). <c>publicUri</c> must be exactly
 ///             <c>https://&lt;host&gt;</c> (optionally a trailing slash): the charts derive the Ingress host by removing
-///             "https://" and a trailing "/", so anything else could name another host than it seems to. A secret
+///             "https://" and a trailing "/", so anything else could name another host than it seems to. A bare host
+///             without a scheme (no path, port, userinfo or other scheme) is read as <c>https://&lt;host&gt;</c> - the
+///             charts render it as the same Ingress host - and goes through the same rules; the guard logs a warning
+///             and the value handed to Helm stays unchanged. Any other scheme
+///             (also <c>http://</c>) is refused. A secret
 ///             override on such a path, a <c>ValuesYaml</c> that cannot be read or uses anchors, aliases or merge keys
 ///             (Helm resolves them, this reader would not), fails closed.</item>
 ///     </list>
@@ -155,6 +162,7 @@ internal static class WorkloadHostnameClaims
     {
         var context = new WorkloadTemplateContext(tenantId);
         var raw = new List<string>();
+        var schemeLess = new List<string>();
         string? error = null;
 
         void Fail(string reason) => error ??= reason;
@@ -235,9 +243,14 @@ internal static class WorkloadHostnameClaims
             {
                 raw.Add(publicHost);
             }
+            else if (HostOfSchemeLessPublicUri(value) is { } bareHost)
+            {
+                raw.Add(bareHost);
+                schemeLess.Add(value);
+            }
             else
             {
-                Fail($"the value override 'publicUri' must be https://<host>, not '{value}'");
+                Fail($"the value override 'publicUri' must be https://<host> or a bare <host>, not '{value}'");
             }
         }
 
@@ -286,9 +299,14 @@ internal static class WorkloadHostnameClaims
                             {
                                 raw.Add(publicHost);
                             }
+                            else if (HostOfSchemeLessPublicUri(uri) is { } bareHost)
+                            {
+                                raw.Add(bareHost);
+                                schemeLess.Add(uri);
+                            }
                             else
                             {
-                                Fail($"its ValuesYaml publicUri must be https://<host>, not '{uri}'");
+                                Fail($"its ValuesYaml publicUri must be https://<host> or a bare <host>, not '{uri}'");
                             }
                         }
                         else if (string.Equals(key, "ingress", StringComparison.OrdinalIgnoreCase))
@@ -324,7 +342,7 @@ internal static class WorkloadHostnameClaims
             }
         }
 
-        return new WorkloadHosts(hosts, error, setsTenantRouting);
+        return new WorkloadHosts(hosts, error, setsTenantRouting, schemeLess);
     }
 
     /// <summary>Longest ValuesYaml the guard reads (the guard parses every tenant's stored values at each deploy).</summary>
@@ -474,6 +492,28 @@ internal static class WorkloadHostnameClaims
             : host;
     }
 
+    /// <summary>
+    ///     The host of a <c>publicUri</c> written as a bare host without a scheme (<c>accounting.example.com</c>,
+    ///     optionally a trailing slash), read as <c>https://&lt;host&gt;</c>; null when the value carries a scheme, a
+    ///     port, a path, userinfo, a query, a fragment or whitespace, or has a single label only (a YAML <c>null</c>,
+    ///     <c>true</c> or number is no host). The charts' <c>replace "https://" "" | trimSuffix "/"</c> leaves such a
+    ///     value as it is, so the Ingress host is exactly the host returned here. Whether it is a valid DNS name is
+    ///     decided by <see cref="Normalize" /> afterwards (fails closed).
+    /// </summary>
+    internal static string? HostOfSchemeLessPublicUri(string value)
+    {
+        var host = value.Trim();
+        if (host.EndsWith('/'))
+        {
+            host = host[..^1];
+        }
+
+        return host.Length == 0 || host.IndexOfAny([':', '/', '@', '?', '#', '\\']) >= 0 ||
+               host.Any(char.IsWhiteSpace) || !host.TrimEnd('.').Contains('.')
+            ? null
+            : host;
+    }
+
     private static bool UsesAnchorsOrMergeKeys(YamlNode node, int depth)
     {
         if (depth > 64 || !node.Anchor.IsEmpty)
@@ -535,7 +575,7 @@ internal sealed class WorkloadHostnameClaimGuard(
 
         if (own.Hosts.Count == 0)
         {
-            return HostnameClaimCheck.Allowed;
+            return Allowed();
         }
 
         var domains = WorkloadHostnameClaims.PlatformDomains(templateResolver);
@@ -644,6 +684,21 @@ internal sealed class WorkloadHostnameClaimGuard(
             }
         }
 
-        return HostnameClaimCheck.Allowed;
+        return Allowed();
+
+        HostnameClaimCheck Allowed()
+        {
+            // A scheme-less publicUri is read as https://<host> for this check only; the value handed to Helm stays
+            // as written. Logged once the deploy is allowed, so a refused workload logs only its refusal.
+            foreach (var publicUri in own.SchemeLessPublicUris ?? [])
+            {
+                logger.LogWarning(
+                    "[{TenantId}] Workload '{WorkloadRtId}': publicUri '{PublicUri}' has no scheme; it is checked as " +
+                    "https://<host> and handed to Helm unchanged - write it as https://<host>",
+                    tenantId, workload.RtId, publicUri);
+            }
+
+            return HostnameClaimCheck.Allowed;
+        }
     }
 }
