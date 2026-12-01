@@ -12,7 +12,7 @@ using NSubstitute;
 namespace Meshmakers.Octo.Backend.CommunicationControllerService.Tests.BackgroundServices;
 
 /// <summary>
-///     AB#10297: the controller runs its startup initialization pass in the background, so its hosted services start
+///     The controller runs its startup initialization pass in the background, so its hosted services start
 ///     while the tenants are still being set up. Every hosted service that touches tenants, the bus, or judges adapters
 ///     and operators by their reconnects waits for the pass (<see cref="ITenantInitializationGate" />); the
 ///     reconciliations have their own tests (<see cref="AdapterOfflineReconciliationTests" />,
@@ -56,6 +56,17 @@ internal class TenantInitializationGateTests
     }
 
     [Test]
+    public async Task ACompletedPassDoesNotLetAStoppingCallerGoOn()
+    {
+        _gate.Complete();
+        using var stopping = new CancellationTokenSource();
+        await stopping.CancelAsync();
+
+        await Assert.That(await _gate.WaitForTenantInitializationAsync("test", stopping.Token)).IsFalse();
+        await Assert.That(await _gate.WaitForTenantInitializationAsync("test", CancellationToken.None)).IsTrue();
+    }
+
+    [Test]
     public async Task TheGateOfTheHostIsTheTenantInitializationState()
     {
         var services = new ServiceCollection();
@@ -92,7 +103,7 @@ internal class TenantInitializationGateTests
             Substitute.For<IPipelineExecutionService>(), Options(), _gate);
 
         await service.StartAsync(CancellationToken.None);
-        await Task.Delay(100);
+        await _gate.WaitUntilReachedAsync();
         await Assert.That(service.ExecuteTask!.IsCompleted).IsFalse();
 
         await service.StopAsync(CancellationToken.None).WaitAsync(Deadline);
@@ -126,7 +137,7 @@ internal class TenantInitializationGateTests
             Substitute.For<IOperatorConnectionManager>(), TimeProvider.System, _gate);
 
         await service.StartAsync(CancellationToken.None);
-        await Task.Delay(200);
+        await _gate.WaitUntilReachedAsync();
         _adapterCache.DidNotReceive().GetEnabledTenantIds();
 
         _gate.Complete();
@@ -201,14 +212,14 @@ internal class TenantInitializationGateTests
     [Test]
     public async Task LeaseScheduler_RunsNoRoundWhileThePassRuns()
     {
-        // AB#10297: a round during the pass judges every pool with no member connected (members cannot reconnect while
+        // A round during the pass judges every pool with no member connected (members cannot reconnect while
         // readiness is 503) and may resize a pool or write the "at its ceiling" event.
         var scheduler = Substitute.For<ILeaseSchedulerService>();
         using var service = new LeaseSchedulerBackgroundService(scheduler, Substitute.For<ILeaseSchedulerWakeSignal>(),
             Substitute.For<IShutdownState>(), Options(), _gate);
 
         await service.StartAsync(CancellationToken.None);
-        await Task.Delay(100);
+        await _gate.WaitUntilReachedAsync();
         await Assert.That(service.ExecuteTask!.IsCompleted).IsFalse();
 
         await service.StopAsync(CancellationToken.None).WaitAsync(Deadline);

@@ -3,7 +3,7 @@ using NLog;
 namespace Meshmakers.Octo.Backend.CommunicationControllerServices.BackgroundServices;
 
 /// <summary>
-///     AB#10297: the "started" system event of the controller. <c>ApplicationStarted</c> fires at the Kestrel bind,
+///     The "started" system event of the controller. <c>ApplicationStarted</c> fires at the Kestrel bind,
 ///     while the startup initialization pass still runs in the background (the system tenant may still be in setup and
 ///     the pod is not ready), so the event is written only after the pass completed.
 /// </summary>

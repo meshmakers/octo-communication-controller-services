@@ -142,7 +142,7 @@ internal class DeploymentSiteOfflineReconciliationTests
     [Test]
     public async Task Startup_TheGraceCountsFromTheEndOfTheInitializationPass()
     {
-        // AB#10297: a 20 minute pass (longer than three intervals). Readiness is 503 while it runs, so no operator can
+        // A 20 minute pass (longer than three intervals). Readiness is 503 while it runs, so no operator can
         // register; counted from the process start the first sweep would write every site Offline at once.
         var waiting = _service.WaitForTenantInitializationAsync(CancellationToken.None);
         _clock.UtcNow += TimeSpan.FromMinutes(20);
@@ -178,7 +178,7 @@ internal class DeploymentSiteOfflineReconciliationTests
     public async Task Startup_StoppingDuringTheInitializationPassEndsTheServiceWithoutTouchingATenant()
     {
         await _service.StartAsync(CancellationToken.None);
-        await Task.Delay(100);
+        await _gate.WaitUntilReachedAsync();
 
         await _service.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
 

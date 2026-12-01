@@ -5,7 +5,7 @@ using NLog;
 namespace Meshmakers.Octo.Backend.CommunicationControllerServices.BackgroundServices;
 
 /// <summary>
-///     AB#10297: the end of the startup initialization pass, as the hosted services of the controller see it. The
+///     The end of the startup initialization pass, as the hosted services of the controller see it. The
 ///     controller runs the pass in the background (<c>RunTenantInitializationInBackground</c>), so its hosted services
 ///     start while the tenants are still being set up and before the distribution event hub runs. A hosted service that
 ///     touches tenants, the CK cache or the bus, or that judges adapters and operators by their reconnects, waits for
@@ -45,14 +45,14 @@ internal static class TenantInitializationGateExtensions
     {
         if (gate.WhenCompleted.IsCompletedSuccessfully)
         {
-            return true;
+            return !stoppingToken.IsCancellationRequested;
         }
 
         Logger.Info("{Service} waits for the startup initialization pass before its first run", serviceName);
         try
         {
             await gate.WhenCompleted.WaitAsync(stoppingToken).ConfigureAwait(false);
-            return true;
+            return !stoppingToken.IsCancellationRequested;
         }
         catch (OperationCanceledException)
         {

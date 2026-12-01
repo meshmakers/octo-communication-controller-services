@@ -119,7 +119,7 @@ internal class AdapterOfflineReconciliationBackgroundService : BackgroundService
         TimeSpan.FromMinutes(Math.Max(1, _options.AdapterOfflineReconciliationIntervalMinutes));
 
     /// <summary>
-    /// AB#10297: waits for the startup initialization pass, which runs in the background. While it runs,
+    /// Waits for the startup initialization pass, which runs in the background. While it runs,
     /// <c>/healthz/ready</c> is 503 and no adapter can reconnect through the Service, so the startup grace
     /// (<see cref="ReconciliationGrace"/>) counts from the end of the pass, not from the process start; otherwise a
     /// pass longer than three intervals would let the first sweep write every adapter of the started tenants Offline

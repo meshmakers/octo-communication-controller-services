@@ -3,7 +3,7 @@ description: "Startup of the communication controller - background tenant initia
 applies_to: "src/CommunicationControllerServices/Program.cs, src/CommunicationControllerServices/Methods/PipelineMethodHostServices.cs, src/CommunicationControllerServices/BackgroundServices/**"
 ---
 
-# Startup and readiness (AB#10297)
+# Startup and readiness
 
 The controller runs its **startup initialization pass** in the background
 (`AddOctoServiceInfrastructure(...).RunTenantInitializationInBackground()` in `Program.cs`; mechanism and options in
@@ -12,7 +12,7 @@ octo-common-services `docs/tenant-setup.md`, "Startup initialization and readine
 the tenants (`StartTenantAsync`: service-managed blueprint roll-forward, pipeline service accounts, lent pool mirrors,
 secret defaults, adapter configuration cache) and runs the CK method host initializers.
 
-**Why.** On r3.5.90 (System.Communication 4.20.0 -> 4.21.0) every tenant was upgraded on the first start; on test-2
+**Why.** With System.Communication 4.20.0 -> 4.21.0 every tenant was upgraded on the first start; on a test cluster
 (34 tenants) the pass took about 10 minutes. Kestrel binds only after the hosted services started, so the startup probe
 (`/healthz/live`, 10 min budget) was refused 23 times, kubelet killed the pod mid-upgrade and the helm release failed
 with `Progress deadline exceeded`.

@@ -47,7 +47,7 @@ internal class LeaseSchedulerBackgroundService(
     /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        // AB#10297: the startup initialization pass runs in the background, and no pool member can reconnect while
+        // The startup initialization pass runs in the background, and no pool member can reconnect while
         // /healthz/ready is 503. A round during the pass would judge every pool with no member connected here: re-queue
         // leases, ask a pool with queued work to scale to MinReplicas + 1 (also a pool that runs more members) or write
         // the "at its ceiling" error event into a tenant that is being upgraded. Wait for the pass; the grace below then

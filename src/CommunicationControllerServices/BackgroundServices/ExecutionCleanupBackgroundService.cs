@@ -46,7 +46,7 @@ internal class ExecutionCleanupBackgroundService : BackgroundService
     /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        // AB#10297: the startup initialization pass runs in the background. Wait for it, so the startup delay below
+        // The startup initialization pass runs in the background. Wait for it, so the startup delay below
         // counts from the end of the pass (as before the change, when the port bound only after the pass).
         if (!await _initializationGate.WaitForTenantInitializationAsync(nameof(ExecutionCleanupBackgroundService),
                 stoppingToken))

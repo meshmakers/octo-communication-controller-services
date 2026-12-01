@@ -48,7 +48,7 @@ internal sealed class PipelineMethodHostInitializer(
 
 /// <summary>Heartbeat: re-checks the pipelines and re-announces every interval; withdraws on graceful shutdown.</summary>
 /// <remarks>
-///     AB#10297: the controller runs its startup initialization pass in the background
+///     The controller runs its startup initialization pass in the background
 ///     (<c>RunTenantInitializationInBackground</c>), so this hosted service starts before the tenants are set up and
 ///     before the distribution event hub runs. The loop therefore awaits
 ///     <see cref="ITenantInitializationGate.WhenCompleted" /> before its first tick (the first reconcile is

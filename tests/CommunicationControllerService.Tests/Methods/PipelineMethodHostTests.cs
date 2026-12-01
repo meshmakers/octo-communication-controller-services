@@ -298,16 +298,18 @@ internal class PipelineMethodHostTests
     [Test]
     public async Task TheHeartbeatDoesNotReconcileWhileTheStartupInitializationPassRuns()
     {
-        // AB#10297: the controller runs its initialization pass in the background, so the heartbeat starts before the
+        // The controller runs its initialization pass in the background, so the heartbeat starts before the
         // tenants are set up and before the bus runs; it must not touch either until the pass completed.
         ArrangeCatalog(Method());
         ArrangePipeline(MethodId);
         _options.HeartbeatInterval = TimeSpan.FromMilliseconds(10);
+        var gate = TestTenantInitializationGate.Running();
         var heartbeat = new PipelineMethodHeartbeatService(_host, Options.Create(_options), TimeProvider.System,
-            TestTenantInitializationGate.Running(), new CapturingLogger<PipelineMethodHeartbeatService>());
+            gate, new CapturingLogger<PipelineMethodHeartbeatService>());
 
         await heartbeat.StartAsync(CancellationToken.None);
-        await Task.Delay(200);
+        await gate.WaitUntilReachedAsync();
+        await Task.Delay(100); // ten heartbeat intervals
 
         await Assert.That(_catalog.ReceivedCalls()).IsEmpty();
         await Assert.That(_events).IsEmpty();
@@ -320,7 +322,7 @@ internal class PipelineMethodHostTests
     [Test]
     public async Task TheHeartbeatReconcilesAndAnnouncesOnceTheStartupInitializationPassCompleted()
     {
-        // AB#10297, the positive path: without it the controller's pipeline methods would expire after their TTL.
+        // The positive path: without it the controller's pipeline methods would expire after their TTL.
         ArrangeCatalog(Method());
         ArrangePipeline(MethodId);
         _options.HeartbeatInterval = TimeSpan.FromMilliseconds(10);
@@ -329,6 +331,7 @@ internal class PipelineMethodHostTests
             new CapturingLogger<PipelineMethodHeartbeatService>());
 
         await heartbeat.StartAsync(CancellationToken.None);
+        await gate.WaitUntilReachedAsync();
         await Task.Delay(100);
         await Assert.That(_announced).IsEmpty();
 
@@ -357,8 +360,9 @@ internal class PipelineMethodHostTests
             new CapturingLogger<PipelineMethodHeartbeatService>());
 
         await heartbeat.StartAsync(CancellationToken.None);
+        await gate.WaitUntilReachedAsync();
         gate.Fail();
-        await Task.Delay(200);
+        await Task.Delay(100); // ten heartbeat intervals
 
         await Assert.That(_catalog.ReceivedCalls()).IsEmpty();
         await Assert.That(_announced).IsEmpty();
@@ -368,7 +372,7 @@ internal class PipelineMethodHostTests
     [Test]
     public async Task AStartupReconcileAfterTheShutdownWithdrawalAnnouncesNothing()
     {
-        // AB#10297: a shutdown during the background pass stops the heartbeat first (reverse order), which withdraws
+        // A shutdown during the background pass stops the heartbeat first (reverse order), which withdraws
         // before PipelineMethodHostInitializer (Order 40, inside the pass) may still run its startup reconcile. The
         // withdrawal marks the instance withdrawn even with nothing announced yet, so that reconcile connects and
         // announces nothing.

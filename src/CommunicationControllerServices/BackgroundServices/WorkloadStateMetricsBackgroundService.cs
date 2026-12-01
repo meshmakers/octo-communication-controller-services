@@ -120,7 +120,7 @@ internal class WorkloadStateMetricsBackgroundService(
     /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        // AB#10297: the startup initialization pass runs in the background. Wait for it: the opt-in verdicts need
+        // The startup initialization pass runs in the background. Wait for it: the opt-in verdicts need
         // started tenants, and the startup grace below must count from the end of the pass, when adapters and
         // operators can reconnect (readiness is 503 while it runs), not from the process start.
         if (!await initializationGate.WaitForTenantInitializationAsync(
