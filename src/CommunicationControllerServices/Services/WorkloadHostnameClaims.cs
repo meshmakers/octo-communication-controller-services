@@ -495,9 +495,10 @@ internal static class WorkloadHostnameClaims
     /// <summary>
     ///     The host of a <c>publicUri</c> written as a bare host without a scheme (<c>accounting.example.com</c>,
     ///     optionally a trailing slash), read as <c>https://&lt;host&gt;</c>; null when the value carries a scheme, a
-    ///     port, a path, userinfo, a query, a fragment or whitespace. The charts' <c>replace "https://" "" | trimSuffix
-    ///     "/"</c> leaves such a value as it is, so the Ingress host is exactly the host returned here. Whether it is a
-    ///     valid DNS name is decided by <see cref="Normalize" /> afterwards (fails closed).
+    ///     port, a path, userinfo, a query, a fragment or whitespace, or has a single label only (a YAML <c>null</c>,
+    ///     <c>true</c> or number is no host). The charts' <c>replace "https://" "" | trimSuffix "/"</c> leaves such a
+    ///     value as it is, so the Ingress host is exactly the host returned here. Whether it is a valid DNS name is
+    ///     decided by <see cref="Normalize" /> afterwards (fails closed).
     /// </summary>
     internal static string? HostOfSchemeLessPublicUri(string value)
     {
@@ -507,7 +508,8 @@ internal static class WorkloadHostnameClaims
             host = host[..^1];
         }
 
-        return host.Length == 0 || host.IndexOfAny([':', '/', '@', '?', '#', '\\']) >= 0 || host.Any(char.IsWhiteSpace)
+        return host.Length == 0 || host.IndexOfAny([':', '/', '@', '?', '#', '\\']) >= 0 ||
+               host.Any(char.IsWhiteSpace) || !host.TrimEnd('.').Contains('.')
             ? null
             : host;
     }
@@ -571,18 +573,9 @@ internal sealed class WorkloadHostnameClaimGuard(
             return new HostnameClaimCheck(own.Error, null);
         }
 
-        foreach (var publicUri in own.SchemeLessPublicUris ?? [])
-        {
-            // Read as https://<host> for this check only; the value handed to Helm stays as written.
-            logger.LogWarning(
-                "[{TenantId}] Workload '{WorkloadRtId}': publicUri '{PublicUri}' has no scheme; it is checked as " +
-                "https://<host> and handed to Helm unchanged - write it as https://<host>",
-                tenantId, workload.RtId, publicUri);
-        }
-
         if (own.Hosts.Count == 0)
         {
-            return HostnameClaimCheck.Allowed;
+            return Allowed();
         }
 
         var domains = WorkloadHostnameClaims.PlatformDomains(templateResolver);
@@ -691,6 +684,21 @@ internal sealed class WorkloadHostnameClaimGuard(
             }
         }
 
-        return HostnameClaimCheck.Allowed;
+        return Allowed();
+
+        HostnameClaimCheck Allowed()
+        {
+            // A scheme-less publicUri is read as https://<host> for this check only; the value handed to Helm stays
+            // as written. Logged once the deploy is allowed, so a refused workload logs only its refusal.
+            foreach (var publicUri in own.SchemeLessPublicUris ?? [])
+            {
+                logger.LogWarning(
+                    "[{TenantId}] Workload '{WorkloadRtId}': publicUri '{PublicUri}' has no scheme; it is checked as " +
+                    "https://<host> and handed to Helm unchanged - write it as https://<host>",
+                    tenantId, workload.RtId, publicUri);
+            }
+
+            return HostnameClaimCheck.Allowed;
+        }
     }
 }

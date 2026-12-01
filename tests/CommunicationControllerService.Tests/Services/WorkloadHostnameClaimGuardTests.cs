@@ -572,6 +572,13 @@ internal class WorkloadHostnameClaimGuardTests
         await Assert.That(check.Refusal).IsNotNull();
         await Assert.That(check.Refusal!).Contains("another tenant");
         await Assert.That(check.Refusal).DoesNotContain("acme");
+
+        var yaml = await Check("beta", YamlPublicUri("accounting.example.test"));
+        await Assert.That(yaml.Refusal).IsNotNull();
+        await Assert.That(yaml.Refusal!).Contains("another tenant");
+        await Assert.That(yaml.Refusal).DoesNotContain("acme");
+        await Assert.That(_logger.Entries.Any(e => e.Level == LogLevel.Warning && e.Message.Contains("has no scheme")))
+            .IsFalse();
     }
 
     [Test]
@@ -592,6 +599,10 @@ internal class WorkloadHostnameClaimGuardTests
 
         await Assert.That(check.Refusal).IsNotNull();
         await Assert.That(check.Refusal!).Contains("reserved");
+
+        var yaml = await Check("beta", YamlPublicUri(publicUri));
+        await Assert.That(yaml.Refusal).IsNotNull();
+        await Assert.That(yaml.Refusal!).Contains("reserved");
     }
 
     [Test]
@@ -608,6 +619,10 @@ internal class WorkloadHostnameClaimGuardTests
     [Arguments("bad_host!.example.test")]
     [Arguments("beta-app..example.test")]
     [Arguments("//beta-app.example.test")]
+    [Arguments("*.prod-1.octo-mesh.com")]
+    [Arguments("null")]
+    [Arguments("true")]
+    [Arguments("123")]
     public async Task SchemeLessPublicUri_WithASchemeUserinfoPathPortOrUnparsable_IsRefused(string publicUri)
     {
         await Assert.That((await Check("beta", WithValue(App(null), "publicUri", publicUri))).Refusal).IsNotNull();
@@ -615,6 +630,11 @@ internal class WorkloadHostnameClaimGuardTests
         var app = App(null);
         app.ValuesYaml = $"publicUri: \"{publicUri}\"\n";
         await Assert.That((await Check("beta", app)).Refusal).IsNotNull();
+
+        // Unquoted, so YAML reads null, true and 123 as no string.
+        var plain = App(null);
+        plain.ValuesYaml = $"publicUri: {publicUri}\n";
+        await Assert.That((await Check("beta", plain)).Refusal).IsNotNull();
     }
 
     [Test]
@@ -626,6 +646,8 @@ internal class WorkloadHostnameClaimGuardTests
         await Assert.That((await Check("beta", WithValue(App(null), "publicUri", publicUri))).Refusal).IsNotNull();
         await Assert.That(await Check("acme", WithValue(App(null), "publicUri", publicUri)))
             .IsEqualTo(HostnameClaimCheck.Allowed);
+        await Assert.That((await Check("beta", YamlPublicUri(publicUri))).Refusal).IsNotNull();
+        await Assert.That(await Check("acme", YamlPublicUri(publicUri))).IsEqualTo(HostnameClaimCheck.Allowed);
     }
 
     [Test]
@@ -638,6 +660,8 @@ internal class WorkloadHostnameClaimGuardTests
         await Assert.That((await Check("beta", WithValue(App(null), "publicUri", publicUri))).Refusal).IsNotNull();
         await Assert.That(await Check("acme", WithValue(App(null), "publicUri", publicUri)))
             .IsEqualTo(HostnameClaimCheck.Allowed);
+        await Assert.That((await Check("beta", YamlPublicUri(publicUri))).Refusal).IsNotNull();
+        await Assert.That(await Check("acme", YamlPublicUri(publicUri))).IsEqualTo(HostnameClaimCheck.Allowed);
     }
 
     [Test]
@@ -649,9 +673,18 @@ internal class WorkloadHostnameClaimGuardTests
     [Arguments("beta-app.example.test:443", null)]
     [Arguments("beta-app.example.test/x", null)]
     [Arguments("/", null)]
+    [Arguments("localhost", null)]
+    [Arguments("true", null)]
     public async Task HostOfSchemeLessPublicUri_ReadsOnlyABareHost(string value, string? host)
     {
         await Assert.That(WorkloadHostnameClaims.HostOfSchemeLessPublicUri(value)).IsEqualTo(host);
+    }
+
+    private static RtApplication YamlPublicUri(string publicUri)
+    {
+        var app = App(null);
+        app.ValuesYaml = $"publicUri: \"{publicUri}\"\n";
+        return app;
     }
 
     private sealed class ListLogger : ILogger<WorkloadHostnameClaimGuard>

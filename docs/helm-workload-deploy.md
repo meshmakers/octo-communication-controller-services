@@ -139,11 +139,11 @@ operator. It reads every public host the workload's release can serve: `Hostname
 hosts its values set, `publicUri` and every key under `ingress` whose name contains "host", in `ValuesYaml` and in
 `Values` overrides (both rank above the operator's context values). `publicUri` must be exactly `https://<host>`
 (optionally a trailing slash), because the charts derive the Ingress host with `replace "https://" "" | trimSuffix "/"`.
-A bare host without a scheme (`accounting.example.com`, no path, port, userinfo, query or other scheme) is read as
-`https://<host>` for the check only - the charts render it as the same Ingress host - and goes through exactly the same
-rules below; the guard logs a warning naming tenant and workload, and the value handed to Helm stays as written
-(an app blueprint seeds such a value). Any other scheme, `http://` included,
-is refused.
+A bare host without a scheme (`accounting.example.com`: at least two labels, no path, port, userinfo, query or other
+scheme) is read as `https://<host>` for the check only - the charts render it as the same Ingress host - and goes
+through exactly the same rules below; once the deploy is allowed the guard logs a warning naming tenant and workload,
+and the value handed to Helm stays as written (an app blueprint seeds such a value). Any other scheme, `http://`
+included, is refused.
 Hostnames are compared normalised (trimmed, no trailing dot, IDN as punycode, lower case). The deploy is refused
 (`DeploymentSiteServiceException.WorkloadHostnameNotOwned`) when:
 - a host is `data-<t>.<platform domain>` (a domain configured under `Domains`) and the tenant is not `<t>`: the
