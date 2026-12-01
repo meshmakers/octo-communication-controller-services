@@ -485,6 +485,7 @@ internal class RefreshDeployedPipelinesAsyncTests : AdapterServiceTestsBase
 
         var refreshed = await AdapterService.RefreshDeployedPipelinesAsync(TenantId);
 
+        await TriggerManagementService.Received(1).UpdateScheduleAsync(TenantId);
         await Assert.That(refreshed).IsEqualTo(1);
     }
 }
