@@ -155,7 +155,19 @@ Hostnames are compared normalised (trimmed, no trailing dot, IDN as punycode, lo
   its `ingress` section is nested deeper than the reader follows;
 - an ingress annotation would add hosts or server configuration (`server-alias`, any `*-snippet`), in `Values` or
   `ValuesYaml`;
-- another tenant's workloads cannot be read right now.
+- another tenant's workloads cannot be read right now;
+- the host is `adapter.<platform domain>` and the workload is no Adapter (also while no adapter serves it yet), or an
+  Adapter there sets its own ingress path or `tenantId` in its values (the `/<tenantId>` path is what tells the
+  tenants on that host apart);
+- a host value has a placeholder that does not resolve, a host override holds a value that is not text, or the
+  `ValuesYaml` is longer than 64 KiB or nested deeper than 32 levels (the guard reads every tenant's stored values at
+  each deploy, so their size is bounded before parsing; another tenant's unreadable values never abort the check).
+A `Values` override counts as a host when the last segment of its path, split on every `.` as the operator does,
+contains "host" (`ingress.hostname`, `ingress.hosts[0]`), not a path or pathType below it. An unreadable `ValuesYaml`
+of another tenant's workload keeps that workload's `Hostname` and `Values` claims. **Not enforced:** which chart an
+Adapter on the shared host uses. A platform chart that renders `path: /` (e.g. `octo-mesh-demo-app`,
+`octo-mesh-schema-provider`) on an `RtAdapter` would answer for the whole host; the chart choice belongs to the open
+chart and repository allow list (AB#10274 criterion 1).
 A refusal never changes the workload's state: an Error written there would make the refused claim active and let a
 refused squatter block the real owner. Messages never name the other tenant. The activator's `WorkloadHostnameIndex`
 applies the same rules to routing (`Hostname` only): normalised keys, no route for a reserved host of another tenant,

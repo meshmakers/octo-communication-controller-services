@@ -180,6 +180,15 @@ internal sealed class WorkloadHostnameIndex(
         // deploy guard refuses such a claim, and condition 4 of AB#10305 lists the ones that predate it).
         foreach (var (host, claims) in claimsByHost)
         {
+            // The platform adapter host is for adapters only, also with a single tenant on it (a non-adapter deployed
+            // before the guard existed is not routed there).
+            if (WorkloadHostnameClaims.IsSharedAdapterHost(host, platformDomains))
+            {
+                var withAdapter = claims.Where(c => c.IsAdapter).Select(c => c.TenantId)
+                    .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                map[host].RemoveAll(t => !withAdapter.Contains(t.TenantId, StringComparer.OrdinalIgnoreCase));
+            }
+
             if (claims.Select(c => c.TenantId).Distinct(StringComparer.OrdinalIgnoreCase).Count() < 2)
             {
                 continue;

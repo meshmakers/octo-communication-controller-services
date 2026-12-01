@@ -397,6 +397,114 @@ internal class WorkloadHostnameClaimGuardTests
         await Assert.That(check.Unverifiable!).DoesNotContain("acme");
     }
 
+    // ---- AB#10305 follow-up (Teiresias and review app on #142) -------------------------------------------------
+
+    [Test]
+    public async Task FreeSharedAdapterHost_IsForAdaptersOnly()
+    {
+        // No adapter is active on the host yet (a new cluster): a non-adapter still may not take it.
+        await Assert.That((await Check("beta", App($"adapter.{Domain}"))).Refusal).IsNotNull();
+        await Assert.That((await Check("beta", Pool($"adapter.{Domain}"))).Refusal).IsNotNull();
+        await Assert.That((await Check("beta", Adapter($"adapter.{Domain}"))).Refusal).IsNull();
+    }
+
+    [Test]
+    [Arguments("ingress.hosts[0].paths[0].path", "/acme")]
+    [Arguments("tenantId", "acme")]
+    public async Task AdapterOnTheSharedHost_SettingItsIngressPathOrTenantId_IsRefused(string path, string value)
+    {
+        var adapter = WithValue(Adapter($"adapter.{Domain}"), path, value);
+
+        await Assert.That((await Check("beta", adapter)).Refusal).IsNotNull();
+    }
+
+    [Test]
+    [Arguments("tenantId: acme\n")]
+    [Arguments("ingress:\n  hosts:\n    - paths:\n        - path: /acme\n")]
+    public async Task AdapterOnTheSharedHost_SettingItsIngressPathOrTenantIdInValuesYaml_IsRefused(string valuesYaml)
+    {
+        var adapter = Adapter($"adapter.{Domain}");
+        adapter.ValuesYaml = valuesYaml;
+
+        await Assert.That((await Check("beta", adapter)).Refusal).IsNotNull();
+    }
+
+    [Test]
+    public async Task IngressPathOverride_OnADedicatedHost_IsNoHost()
+    {
+        // Only the last path segment decides: a path or pathType override is not read as a host.
+        var app = App("beta-app.example.test");
+        app.Values = new AttributeRecordValueList<RtValueOverrideRecord>
+        {
+            new RtValueOverrideRecord { Path = "ingress.hosts[0].paths[0].path", Value = "/api", IsSecret = false },
+            new RtValueOverrideRecord { Path = "ingress.hosts[0].paths[0].pathType", Value = "Prefix", IsSecret = false }
+        };
+        Workloads("acme", WithValue(App("acme-app.example.test"), "ingress.hosts[0].paths[0].pathType", "Prefix"));
+
+        await Assert.That(await Check("beta", app)).IsEqualTo(HostnameClaimCheck.Allowed);
+    }
+
+    [Test]
+    [Arguments("ingress.hosts[0]", "data-acme.prod-1.octo-mesh.com")]
+    [Arguments("ingress.hosts[0].host", "data-acme.prod-1.octo-mesh.com")]
+    public async Task IngressHostOverride_ByLastSegment_IsStillRead(string path, string value)
+    {
+        await Assert.That((await Check("beta", WithValue(App("beta-app.example.test"), path, value))).Refusal)
+            .IsNotNull();
+    }
+
+    [Test]
+    public async Task UnresolvablePlaceholder_InAHostValue_FailsClosed()
+    {
+        var app = WithValue(App("beta-app.example.test"), "publicUri", "https://data-acme.{{domain.nope}}");
+
+        await Assert.That((await Check("beta", app)).Refusal).IsNotNull();
+
+        var yaml = App("beta-app.example.test");
+        yaml.ValuesYaml = "publicUri: https://x.{{domain.nope}}\n";
+        await Assert.That((await Check("beta", yaml)).Refusal).IsNotNull();
+    }
+
+    [Test]
+    public async Task OversizedOrDeeplyNestedValuesYaml_FailsClosed_AndAnotherTenantsCannotAbortTheCheck()
+    {
+        var deep = App("beta-app.example.test");
+        deep.ValuesYaml = new string('[', 100) + new string(']', 100);
+        await Assert.That((await Check("beta", deep)).Refusal).IsNotNull();
+
+        var large = App("beta-app.example.test");
+        large.ValuesYaml = "a: " + new string('x', WorkloadHostnameClaims.MaxValuesYamlLength) + "\n";
+        await Assert.That((await Check("beta", large)).Refusal).IsNotNull();
+
+        // Another tenant's undeployed workload with a hostile ValuesYaml is neither parsed into a tree nor fatal.
+        var hostile = App(null, RtDeploymentStateEnum.Undeployed);
+        hostile.ValuesYaml = new string('[', 100_000);
+        Workloads("acme", hostile);
+        await Assert.That(await Check("beta", App("beta-app.example.test"))).IsEqualTo(HostnameClaimCheck.Allowed);
+    }
+
+    [Test]
+    [Arguments("ingress.hosts[0].paths[0].path", "path")]
+    [Arguments("ingress.hosts[0]", "hosts[0]")]
+    [Arguments("ingress.extraRules.x[\\.host", "host")]
+    public async Task LastPathSegment_SplitsOnEveryDotLikeTheOperator(string path, string expected)
+    {
+        await Assert.That(WorkloadHostnameClaims.LastPathSegment(path)).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments("ingress: [ {")]
+    [Arguments("deep")]
+    public async Task AnotherTenantsUnreadableValuesYaml_KeepsItsHostnameClaim(string valuesYaml)
+    {
+        // Kassandra round 1 (follow-up): a typo or an oversized ValuesYaml must not make a served host look free.
+        var serving = App("shop.example.test");
+        serving.ValuesYaml = valuesYaml == "deep" ? new string('[', 100) + new string(']', 100) : valuesYaml;
+        Workloads("acme", serving);
+
+        await Assert.That((await Check("beta", App("shop.example.test"))).Refusal).IsNotNull();
+    }
+
     [Test]
     public async Task WorkloadWithoutAnyHost_ClaimsNothing()
     {
