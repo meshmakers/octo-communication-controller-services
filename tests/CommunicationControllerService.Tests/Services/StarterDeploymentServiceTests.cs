@@ -43,6 +43,28 @@ internal class StarterDeploymentServiceTests
         DeploymentState = state
     };
 
+    private static int _appIndex;
+
+    /// <summary>AB#10273: an Application, by default the Undeployed data app System.Ai.Starter seeds.</summary>
+    private static RtApplication App(string? blueprintSource = "System.Ai.Starter-1.3.0",
+        RtDeploymentStateEnum state = RtDeploymentStateEnum.Undeployed)
+    {
+        var app = new RtApplication
+        {
+            RtId = new OctoObjectId($"68b2000000000000000000{++_appIndex:x2}"),
+            CkTypeId = SystemCommunicationCkIds.RtCkApplicationTypeId,
+            Name = "Data App",
+            DeploymentState = state
+        };
+        if (blueprintSource != null)
+        {
+            app.SetAttributeValue(StarterDeploymentService.BlueprintSourceAttribute,
+                Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects.AttributeValueTypesDto.String, blueprintSource);
+        }
+
+        return app;
+    }
+
     private void Tenant(RtDeploymentSite[] sites, RtDeployableWorkload[] workloads)
     {
         _repository.GetDeploymentSitesAsync(TenantId).Returns(sites);
@@ -170,6 +192,84 @@ internal class StarterDeploymentServiceTests
     public async Task SiteWithTwoAdapters_ChangesNothing()
     {
         Tenant([Site()], [Adapter(), Adapter(id: "670000000000000000000009")]);
+
+        var outcome = await CreateSut().DeployDefaultsAsync(TenantId, BlueprintId, Guid.NewGuid());
+
+        await Assert.That(outcome).IsEqualTo(StarterDeploymentOutcome.NotFreshTenantShape);
+        await AssertNothingDeployedOrUndeployed();
+    }
+
+    // ---- AB#10273: Undeployed Applications seeded by a platform blueprint do not make a tenant "not fresh" ----------
+
+    [Test]
+    [Arguments(0)]
+    [Arguments(1)]
+    [Arguments(2)]
+    public async Task SeededUndeployedApplications_StillAFreshTenant_DeploysOnlySiteAndAdapter(int applications)
+    {
+        var site = Site();
+        var adapter = Adapter();
+        var apps = Enumerable.Range(0, applications).Select(_ => App()).ToArray();
+        Tenant([site], [adapter, .. apps]);
+
+        var outcome = await CreateSut().DeployDefaultsAsync(TenantId, BlueprintId, Guid.NewGuid());
+
+        await Assert.That(outcome).IsEqualTo(StarterDeploymentOutcome.Deployed);
+        await _sites.Received(1).DeployDeploymentSiteAsync(TenantId, site.RtId);
+        await _sites.Received(1).DeployWorkloadAsync(TenantId, adapter.RtId);
+        foreach (var app in apps)
+        {
+            await _sites.DidNotReceive().DeployWorkloadAsync(TenantId, app.RtId);
+        }
+
+        await AssertNothingUndeployed();
+    }
+
+    [Test]
+    [Arguments(null)]
+    [Arguments("")]
+    [Arguments("MyCompany.App-1.0.0")]
+    [Arguments("system.Ai.Starter-1.3.0")]
+    public async Task ApplicationNotSeededByAPlatformBlueprint_IsNotAFreshTenant_ChangesNothing(string? source)
+    {
+        Tenant([Site()], [Adapter(), App(source)]);
+
+        var outcome = await CreateSut().DeployDefaultsAsync(TenantId, BlueprintId, Guid.NewGuid());
+
+        await Assert.That(outcome).IsEqualTo(StarterDeploymentOutcome.NotFreshTenantShape);
+        await AssertNothingDeployedOrUndeployed();
+    }
+
+    [Test]
+    [Arguments(RtDeploymentStateEnum.Pending)]
+    [Arguments(RtDeploymentStateEnum.Deployed)]
+    [Arguments(RtDeploymentStateEnum.Error)]
+    [Arguments(RtDeploymentStateEnum.Disabled)]
+    public async Task SeededApplicationNotUndeployed_IsNotAFreshTenant_ChangesNothing(RtDeploymentStateEnum state)
+    {
+        Tenant([Site()], [Adapter(), App(state: state)]);
+
+        var outcome = await CreateSut().DeployDefaultsAsync(TenantId, BlueprintId, Guid.NewGuid());
+
+        await Assert.That(outcome).IsEqualTo(StarterDeploymentOutcome.NotFreshTenantShape);
+        await AssertNothingDeployedOrUndeployed();
+    }
+
+    [Test]
+    public async Task TwoAdaptersWithASeededApplication_IsNotAFreshTenant_ChangesNothing()
+    {
+        Tenant([Site()], [Adapter(), Adapter(id: "670000000000000000000009"), App()]);
+
+        var outcome = await CreateSut().DeployDefaultsAsync(TenantId, BlueprintId, Guid.NewGuid());
+
+        await Assert.That(outcome).IsEqualTo(StarterDeploymentOutcome.NotFreshTenantShape);
+        await AssertNothingDeployedOrUndeployed();
+    }
+
+    [Test]
+    public async Task OnlyASeededApplicationWithoutAdapter_IsNotAFreshTenant_ChangesNothing()
+    {
+        Tenant([Site()], [App()]);
 
         var outcome = await CreateSut().DeployDefaultsAsync(TenantId, BlueprintId, Guid.NewGuid());
 

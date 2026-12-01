@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- AB#10273 Fix: a starter tenant whose blueprint seeds an Undeployed Application on the default site (the data app of
+  System.Ai.Starter 1.3.0) gets its default site and Mesh Adapter deployed again. The fresh shape of
+  `StarterDeploymentService` is now: exactly one Cloud site, exactly one Adapter, and otherwise only Applications that
+  are Undeployed and seeded by a platform blueprint (`RtBlueprintSource` starting with `System.`). Those Applications
+  stay Undeployed. A tenant-made or deployed Application, or a second adapter, still means "not fresh". The MCP
+  `create_tenant starter=true` applies the same rule.
 - AB#10270 Fix: `GET {tenantId}/v1/pipelineDebug/{pipeline}/{execution}` returns the complete debug tree of deep
   pipelines. The response failed with HTTP 500 and a truncated body once the tree was deeper than 16 levels (MVC
   default JSON depth 32, two JSON levels per tree level). The route now serialises with a copy of the MVC options with

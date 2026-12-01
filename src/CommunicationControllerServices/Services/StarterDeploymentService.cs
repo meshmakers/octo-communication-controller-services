@@ -15,8 +15,8 @@ internal enum StarterDeploymentOutcome
     NothingToDeploy,
 
     /// <summary>
-    ///     The tenant does not have exactly one Cloud deployment site with exactly one adapter (not the shape of a fresh
-    ///     tenant); nothing was changed.
+    ///     The tenant does not have the shape of a fresh tenant (<see cref="StarterDeploymentService.IsFreshWorkloadSet" />);
+    ///     nothing was changed.
     /// </summary>
     NotFreshTenantShape,
 
@@ -33,7 +33,9 @@ internal enum StarterDeploymentOutcome
 ///         The caller decides WHEN (only right after the platform itself enabled Communication for a blueprint that
 ///         needs System.Ai, see <c>BlueprintAppliedConsumer</c>); this service decides WHAT and never undeploys
 ///         anything. It acts only on the shape a fresh tenant has after <c>EnableCommunication</c>: exactly one Cloud
-///         deployment site with exactly one adapter. A site or adapter that is deployed (or pending) already is left
+///         deployment site with exactly one adapter and, since AB#10273, any number of Undeployed Applications seeded by
+///         a platform blueprint (the data app of System.Ai.Starter 1.3.0); those Applications are never deployed here.
+///         A site or adapter that is deployed (or pending) already is left
 ///         alone, so a repeated call is idempotent. Every deploy it starts is written to the tenant's event log and the
 ///         service log. Cost: one adapter pod per tenant on the central cluster.
 ///     </para>
@@ -72,16 +74,15 @@ internal sealed class StarterDeploymentService(
 
             var site = sites.First();
             var workloads = await communicationRepository.GetWorkloadsForDeploymentSiteAsync(tenantId, site.RtId);
-            var adapters = workloads.OfType<RtAdapter>().ToList();
-            if (adapters.Count != 1 || workloads.Count != 1)
+            if (!IsFreshWorkloadSet(workloads))
             {
                 logger.LogWarning(
-                    "Default site and adapter of tenant '{TenantId}' are not deployed after blueprint '{BlueprintId}' (correlation {CorrelationId}): site '{SiteName}' hosts {WorkloadCount} workload(s), expected exactly one adapter; deploy them by hand",
+                    "Default site and adapter of tenant '{TenantId}' are not deployed after blueprint '{BlueprintId}' (correlation {CorrelationId}): site '{SiteName}' hosts {WorkloadCount} workload(s), expected exactly one adapter and otherwise only undeployed applications seeded by a platform blueprint; deploy them by hand",
                     tenantId, blueprintId, correlationId, site.Name, workloads.Count);
                 return StarterDeploymentOutcome.NotFreshTenantShape;
             }
 
-            var adapter = adapters[0];
+            var adapter = workloads.OfType<RtAdapter>().Single();
             var deployedSomething = false;
 
             if (site.DeploymentState == RtDeploymentStateEnum.Undeployed)
@@ -121,4 +122,27 @@ internal sealed class StarterDeploymentService(
             return StarterDeploymentOutcome.Failed;
         }
     }
+
+    /// <summary>The prefix of the platform's own blueprints (System.Ai.Starter, System.Communication.Release, ...).</summary>
+    internal const string PlatformBlueprintPrefix = "System.";
+
+    /// <summary>The blueprint bookkeeping attribute naming the blueprint that seeded an entity.</summary>
+    internal const string BlueprintSourceAttribute = "RtBlueprintSource";
+
+    /// <summary>
+    ///     AB#8452, AB#10273: the workloads of the only Cloud site of a fresh tenant: exactly one Adapter, and every other
+    ///     workload an Application that is Undeployed and was seeded by a platform blueprint (its
+    ///     <see cref="BlueprintSourceAttribute" /> starts with <see cref="PlatformBlueprintPrefix" />; a user import never
+    ///     sets it, AB#6392). Such an Application (the data app of System.Ai.Starter 1.3.0) stays Undeployed; a tenant-made
+    ///     or deployed Application, a second adapter or any other workload means the tenant is not fresh.
+    /// </summary>
+    internal static bool IsFreshWorkloadSet(IReadOnlyCollection<RtDeployableWorkload> workloads) =>
+        workloads.OfType<RtAdapter>().Count() == 1 &&
+        workloads.Where(w => w is not RtAdapter).All(IsSeededIdleApplication);
+
+    /// <summary>An Undeployed Application seeded by a platform blueprint (see <see cref="IsFreshWorkloadSet" />).</summary>
+    internal static bool IsSeededIdleApplication(RtDeployableWorkload workload) =>
+        workload is RtApplication { DeploymentState: RtDeploymentStateEnum.Undeployed } &&
+        workload.GetAttributeValueOrDefault(BlueprintSourceAttribute)?.ToString() is { } source &&
+        source.StartsWith(PlatformBlueprintPrefix, StringComparison.Ordinal);
 }
