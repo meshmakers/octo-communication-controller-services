@@ -1,16 +1,45 @@
 ---
 description: "Authentication and authorization: tenant gate, the staged SignalR hub gates and the adapter hub gate"
-applies_to: "**/Hubs/**, **/Options/*HubAuthorizationOptions.cs"
+applies_to: "**/Hubs/**, **/Options/*HubAuthorizationOptions.cs, **/Options/OperatorHubIdentityOptions.cs, **/OperatorHubIdentityAuthorization.cs, **/CommunicationWriteAuthorization.cs, **/Options/CommunicationWriteAuthorizationOptions.cs"
 ---
 
 ### Authentication & Authorization
 
-- JWT Bearer authentication with scope-based authorization
-- Three policies:
-  - `SystemCommunicationApiPolicy` - full system access
-  - `TenantCommunicationApiReadWritePolicy` - tenant full access
-  - `TenantCommunicationApiReadOnlyPolicy` - tenant read-only
-- Scopes defined in `CommonConstants` from the Contracts library
+- JWT Bearer authentication with scope- and role-based authorization
+- The policies, all registered by `CommunicationWriteAuthorization.AddCommunicationAuthorizationPolicies()`:
+  - `SystemCommunicationApiPolicy` - full system access (scope `octo_api`); the scope gate of `/operatorHub`, which
+    adds the operator identity check and the site binding (AB#10133, below)
+  - `SystemDiagnosticsPolicy` - the `system/v1/diagnostics` routes: scope `octo_api`, a system-tenant token and
+    `TenantManagement` (staged by `OperatorHubIdentity:Mode`, AB#10133)
+  - `TenantCommunicationApiReadWritePolicy` - tenant writes: scope `octo_api` **and** the tenant role
+    `CommunicationManagement` or `TenantManagement` (staged, see below)
+  - `TenantCommunicationApiReadOnlyPolicy` - tenant reads (scope `octo_api` or `octo_api_read`)
+  - `TenantCommunicationCapabilityTogglePolicy` - enable/disable: scope plus `TenantManagement`
+- Scopes and role names defined in `CommonConstants` from the Contracts library
+
+#### The writer role of the write policy
+
+Invariant: a principal without `CommunicationManagement` or `TenantManagement` in the tenant cannot call a write
+endpoint of the tenant API, and cannot connect to `/{tenantId}/adapterHub` or `/adapterPoolHub` once both the hub's
+own gate and `CommunicationWriteAuthorization:Mode` enforce (both hubs evaluate the write policy; with only the hub
+gate on `Enforce`, a role-less `octo_api` token still connects). "In the tenant" relies on the tenant gate
+(`UseOctoTenantAuthorization()`, user-token enforcement switched per environment) binding the token tenant to the
+route tenant: the role check reads the token's roles only, like the central tenant role policy.
+`CommunicationWriteRoleHandler` evaluates it:
+
+| Token | `CommunicationWriteAuthorization:Mode` = `LogOnly` (default) | `Enforce` |
+|---|---|---|
+| no `octo_api` scope | refused (`403`, reason names the scope) | refused |
+| scope, no writer role | **allowed**, warning `Communication write call without a writer role would be refused …` with caller kind, `client_id`, `sub`, token tenant, roles and route (REST method and path, or the hub path) | refused: `403` `{"message": …, "code": "CommunicationManagementRequired"}`; on the hubs reason `missing_role` |
+| scope and a writer role | allowed | allowed |
+
+The mode is set per environment by configuration (`OCTO_COMMUNICATIONWRITEAUTHORIZATION__MODE`), never in code. Arm
+`Enforce` only after the `LogOnly` warnings show no legitimate caller without a writer role, or the missing roles were
+granted. The role half needs an any-of set, which the central `AddTenantRolePolicy` (one role) cannot express; the
+refusal reuses its `403` body by attributing the reason to a `TenantRoleAuthorizationHandler`. Read actions stay on the
+read-only policy (`GET pipeline/status` included); `CommunicationWriteEndpointInventoryTests` fails when a write action
+leaves the write policy or a read action joins it. Tests: `CommunicationWriteAuthorizationHttpTests` (one per abuse
+case), `CommunicationWriteRoleHubTests`.
 
 #### The SignalR hubs are not covered by any of that
 
@@ -61,6 +90,112 @@ Tests: `tests/CommunicationControllerService.Tests/Hubs/OperatorHubAuthorization
 `LogOnly` and are refused in `Enforce`; the default is `LogOnly`) and
 `Configuration/OperatorHubAuthorizationWiringTests.cs` (query token accepted on hub paths, ignored on
 REST paths, filter registration pinned at the `Program.cs` source, mode operator-settable).
+
+#### One log line per refused connection (AB#10133 follow-up)
+
+A gate refuses a connection by throwing a `HubException` from its `OnConnectedAsync` filter; SignalR sends the
+client a close message with the refusal text and ends the connection. SignalR's `HubConnectionHandler` also logs
+every exception out of `OnConnectedAsync` at **Error** ("Error when dispatching 'OnConnectedAsync' on hub."). For a
+refusal that only doubled the gate's own sanitized Warning line: an unlisted operator client retrying 40-50 times a
+minute on staging-1 (`Enforce`) produced about 0.8 Error lines per second and fired the Dash0 rule
+`ApplicationErrorLogRateHigh`.
+
+Every gate refusal in `OnConnectedAsync` (operator, adapter and adapter-pool gates, and the agent-token refusal of
+`HubConnectionPrincipal.RefuseAgentToken`) is therefore created by `HubConnectionRefusal.Create`: the same
+`HubException` type and text (the client sees what it saw before), marked in `Exception.Data`.
+`HubConnectionRefusal.InstallLogFilter`, called in `Program.cs` right after `nlog.config` is loaded, adds an NLog
+filter to every rule that drops a log event of a `Microsoft.AspNetCore.SignalR.*` logger whose exception carries the
+marker. Everything else passes unchanged:
+
+- a refused connection logs **exactly one Warning** (the gate's line) and still counts on
+  `octo.communication.hub.authorization.decisions` (the Dash0 rule `OctoMeshHubAuthorizationRefused` is unchanged);
+- any other exception out of `OnConnectedAsync`, including an unmarked `HubException`, still logs SignalR's Error.
+
+Code, not `nlog.config`, because that file is a copy of the canonical one in octo-common-services. A logging rule
+that `system/v1/diagnostics/reconfigureLogLevel` inserts at runtime does not carry the filter; a level override for a
+`Microsoft.AspNetCore.SignalR*` logger brings the Error line back until the next restart.
+
+With `OperatorHubAuthorization:Mode=LogOnly` and `OperatorHubIdentity:Mode=Enforce` a caller without the scope is
+refused by the identity step: it logs only the refusal line (not also the "would be refused" inventory line) and is
+counted as `refused`.
+
+Tests: `Hubs/HubConnectionRefusalLogTests.cs` (a real SignalR server with the operator gate: one Warning, no Error,
+one `refused` measurement, also in the mixed mode above; a failure and an unmarked `HubException` still log Error;
+the filter predicate; the `Program.cs` call) and the marker assertions in the three gates' filter tests.
+
+#### The operator identity and the site binding (AB#10133)
+
+Scope `octo_api` alone admitted **every tenant client** to `/operatorHub`. A connected client could read the
+cross-tenant site list, claim another tenant's deployment site, receive its `WorkloadDeployedDto` (Helm repository
+password, secret value overrides and the pipeline service account secret, all in clear text) and forge status
+reports (CVSS 9.9). The scope gate stays as it is. A second step checks the **operator identity**, and the hub
+**binds** each connection to the sites that identity may own.
+
+**Invariant.** A connection is an operator identity only when its token carries scope `octo_api`, no `sub` (a
+client-credentials token), `tenant_id` = the system tenant (`System:SystemTenantId`), and a `client_id` listed in
+`OperatorHubIdentity`. The tenant check is essential: client ids are unique only per tenant, so any tenant can
+create a client named like the operator. What each identity may do:
+
+| Identity | Register | Cross-tenant site list (`RegisterOperatorAsync`) | `ReportDeployedStateAsync` | Site and tenant broadcasts |
+|---|---|---|---|---|
+| Central (`CentralClientIds`) | Cloud sites of any tenant | yes | yes | all |
+| Edge (`EdgeOperators[].ClientId`) | only its listed `(TenantId, DeploymentSiteRtId)` pairs, never a Cloud site | no | no | only the tenant pre-update of a tenant with one of its listed sites |
+| none | nothing | no | no | none |
+
+- The declared `AutoManageDeploymentSites` flag is the caller's own claim. It is still checked against the site's
+  environment, but the identity decides. A legacy operator (no declared mode) no longer skips the existence and
+  environment check.
+- `ReportWorkloadDeploymentStatusAsync`, `…ProgressAsync`, `…ScaleStatusAsync` and `UnregisterDeploymentSiteAsync`
+  act only on a site **this connection registered**. For a report, that is the site of the workload
+  (`GetDeploymentSiteForWorkloadAsync`). Anything else is ignored with a warning, and no state is written.
+- A refused registration writes nothing and flushes or re-dispatches nothing, so deploy commands with secrets reach
+  only the bound connection.
+- The broadcasts `DeploymentSiteDeployedAsync`, `DeploymentSiteUndeployedAsync` and `PreUpdateTenantAsync` carry
+  tenant ids and site RtIds (no secrets). `RegisterOperatorAsync` records the connection's identity in the
+  `OperatorConnectionManager` (before `AddOperator`, so no broadcast finds it without one). Site deployed / undeployed
+  are commands to the central operator, sent only for Cloud sites, so they go to the central identity alone; the
+  tenant pre-update goes also to an edge identity when one of its listed sites is in that tenant. Before, every
+  registered connection received all of them (Kassandra finding on the AB#10133 PR). The manager takes the guard of
+  `AddOperatorHubIdentity` as a required dependency: without it the manager cannot be resolved, never a silent
+  `LogOnly`. The identity kind is fixed at connect: a client removed from `CentralClientIds` keeps receiving until it
+  reconnects (the edge binding list is read on every broadcast).
+- A client listed as both central and edge is a configuration error and is neither. Without a known system tenant
+  nobody is an operator identity, so the check fails closed.
+
+| `OperatorHubIdentity:Mode` | Behaviour |
+|---|---|
+| `LogOnly` (**default**, zero value) | No outcome changes. Every connection, registration, report, unregister and diagnostics call an enforcing run would refuse is logged as a warning with connection id, `client_id` and reason (never a token). Admitted operators are logged at Info with their identity kind and client id (inventory and forensics). |
+| `Enforce` | A connection without an operator identity is refused (`HubException`), and the decision counter shows reason `not_operator_identity`. Registrations outside the binding are refused, unowned reports and unregister calls are ignored, the site list goes only to the central identity, and the site and tenant broadcasts follow the table above (a withheld broadcast is logged at Debug). |
+
+Configuration per cluster (environment variables of the controller):
+
+```text
+OCTO_OPERATORHUBIDENTITY__MODE=LogOnly|Enforce
+OCTO_OPERATORHUBIDENTITY__CENTRALCLIENTIDS__0=<central operator client id in the system tenant>
+OCTO_OPERATORHUBIDENTITY__EDGEOPERATORS__0__CLIENTID=<edge device client id in the system tenant>
+OCTO_OPERATORHUBIDENTITY__EDGEOPERATORS__0__SITES__0__TENANTID=<tenant>
+OCTO_OPERATORHUBIDENTITY__EDGEOPERATORS__0__SITES__0__DEPLOYMENTSITERTID=<site rtId>
+```
+
+The switch is separate from `OperatorHubAuthorization:Mode` (the scope gate, already `Enforce` on every cluster)
+because Enforce needs the per-cluster list first. `LogOnly` still leaks, so keep it short: list the clients, read
+the inventory, then arm `Enforce`. The chart value and the per-cluster lists (octo-helm-core, octo-mesh-deployment)
+follow in their own repositories. Phase 2 (references instead of secrets in the DTO) and phase 3 (an
+`OperatorClientId` attribute on the site, a dedicated role) are not part of this change.
+
+**Diagnostics route.** `system/v1/diagnostics/reconfigureLogLevel` (process-wide log level) used the same scope-only
+policy. It now uses `SystemDiagnosticsPolicy`: scope `octo_api`, a token of the system tenant **and**
+`TenantManagement` there. That is the rule the identity service applies to its own log level (AB#5859). The tenant
+and role half is staged by the same `OperatorHubIdentity:Mode`. octo-cli `ReconfigureLogLevel` as the system
+administrator keeps working. An operator identity is not an administrator.
+
+Tests: `Hubs/OperatorHubIdentityFilterTests.cs` (connection abuse cases 1, 2, 3, 8, the regression 7, and the
+fail-closed defaults), `Hubs/OperatorHubTests/OperatorHubSiteBindingTests.cs` (binding abuse cases 4, 5, 6, 9, 10,
+11, 12, the regression, the LogOnly contract and the identity hand-over to the connection manager),
+`Hubs/OperatorBroadcastScopeTests.cs` (broadcasts: Cloud site, foreign site of the bound tenant, own site, no
+identity, LogOnly, the manager resolved from the services with bound options, no manager without the guard), `Hubs/SystemDiagnosticsPolicyTests.cs` (abuse case 13, including
+a roleless system-tenant client) and `Hubs/HubAuthorizationMetricsTests.cs` (`not_operator_identity`, baseline 36
+series).
 
 #### The adapter hub, and why its gate has a second half
 

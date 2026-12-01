@@ -106,6 +106,74 @@ internal class ConfigurationSecretSerializerTests
         await Assert.That(json.Contains("enc:v2", StringComparison.Ordinal)).IsFalse();
     }
 
+    private static RtPostgreSqlConfiguration CreatePostgreSqlConfiguration() => new()
+    {
+        RtId = OctoObjectId.GenerateNewId(),
+        CkTypeId = SystemCommunicationCkIds.RtCkPostgreSqlConfigurationTypeId,
+        RtWellKnownName = "postgres",
+        Host = "db.example.com",
+        Database = "sync",
+        Username = "octo"
+    };
+
+    /// <summary>
+    /// The JSON the PostgreSQL write node reads: the password revealed, <c>TlsMode</c> as the enum KEY (a
+    /// number, not a name), top-level (camelCase, what <c>GetValue&lt;T&gt;</c> binds) and in <c>attributes</c>. The raw
+    /// int is what MongoDB hands back, the enum is what typed code sets.
+    /// </summary>
+    [Test]
+    [Arguments(RtPostgreSqlTlsModeEnum.VerifyFull, 0)]
+    [Arguments(RtPostgreSqlTlsModeEnum.Require, 1)]
+    [Arguments(RtPostgreSqlTlsModeEnum.Disable, 2)]
+    public async Task PostgreSqlConfiguration_ShipsPasswordRevealed_AndTlsModeAsNumber(RtPostgreSqlTlsModeEnum tlsMode,
+        int expected)
+    {
+        foreach (var setRaw in new[] { false, true })
+        {
+            var configuration = CreatePostgreSqlConfiguration();
+            configuration.Port = 5432;
+            configuration.SetAttributeRawValue(nameof(RtPostgreSqlConfiguration.Password),
+                _secrets.Protector.Protect(Password));
+            if (setRaw)
+            {
+                configuration.SetAttributeRawValue(nameof(RtPostgreSqlConfiguration.TlsMode), expected);
+            }
+            else
+            {
+                configuration.TlsMode = tlsMode;
+            }
+
+            var json = configuration.SerializeWithRevealedSecrets(_secrets.EncryptionService, TenantId);
+
+            var root = Parse(json);
+            var attributes = root["attributes"]!.AsObject();
+            using var _ = Assert.Multiple();
+            await Assert.That(root["host"]!.GetValue<string>()).IsEqualTo("db.example.com");
+            await Assert.That(root["port"]!.GetValue<int>()).IsEqualTo(5432);
+            await Assert.That(root["database"]!.GetValue<string>()).IsEqualTo("sync");
+            await Assert.That(root["username"]!.GetValue<string>()).IsEqualTo("octo");
+            await Assert.That(root["password"]!.GetValue<string>()).IsEqualTo(Password);
+            await Assert.That(attributes["Password"]!.GetValue<string>()).IsEqualTo(Password);
+            await Assert.That(root["tlsMode"]!.ToJsonString()).IsEqualTo($"{expected}");
+            await Assert.That(attributes["TlsMode"]!.ToJsonString()).IsEqualTo($"{expected}");
+            await Assert.That(json.Contains("isSet", StringComparison.Ordinal)).IsFalse();
+            await Assert.That(json.Contains("enc:v2", StringComparison.Ordinal)).IsFalse();
+        }
+    }
+
+    /// <summary>Values that were never written: TlsMode reads as the strictest mode, Port as 0.</summary>
+    [Test]
+    public async Task PostgreSqlConfiguration_UnsetValues_ShipVerifyFullAndNoPassword()
+    {
+        var root = Parse(CreatePostgreSqlConfiguration()
+            .SerializeWithRevealedSecrets(_secrets.EncryptionService, TenantId));
+
+        using var _ = Assert.Multiple();
+        await Assert.That(root["tlsMode"]!.ToJsonString()).IsEqualTo("0");
+        await Assert.That(root["port"]!.ToJsonString()).IsEqualTo("0");
+        await Assert.That(root["password"]).IsNull();
+    }
+
     /// <summary>
     /// The shape an adapter node deserialises a configuration into (cf. the mesh adapter's
     /// <c>FromEmailNode.EmailServerConfiguration</c>): plain top-level properties.

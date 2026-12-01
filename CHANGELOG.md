@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- AB#9387 New: `PipelineTrigger.DeployAll-1` / `UndeployAll-1` (System.Communication 4.21.0) and REST
+- AB#9387 New: `PipelineTrigger.DeployAll-1` / `UndeployAll-1` (System.Communication 4.22.0) and REST
   `POST PipelineTrigger/deploy` / `undeploy` (optional body `PipelineTriggerSelectionDto`) take an optional selection:
   `triggerRtIds`, `pipelineRtId` or `dataFlowRtId` (at most one). A limited call sets only the selected triggers `Pending`,
   cancels only their recurring jobs by schedule id (never the tenant's schedule group) and schedules only the enabled
@@ -17,6 +17,90 @@
   audit event of the fallback carries the same kind (`CkMethodAuditRecord.TokenKind`, metadata key `tokenKind`; needs the
   octo-common-services package with AB#10054, which merges first); events of the method path are unchanged
   (`docs/rest-method-facades.md`).
+- AB#10273 Fix: an Application reported `Deployed` by the operator gets `LastSuccessfulStatusAt` (and
+  `ConsecutiveStatusFailures` 0), the time of the latest Deployed report (a redeploy or restore moves it forward). Until now only pipelines had it
+  (AB#5618 status lines), so the time-to-first-app evaluation (octo-ai-services `ttfa_eval`) never saw a real
+  Application as deployed. Other states leave both attributes untouched. Adapters and pools are unchanged.
+- AB#10305 Fix (security, follow-up): a `publicUri` written as a bare host without a scheme (`accounting.example.com`,
+  as the meshmakers-app Accounting blueprint seeds it) is no longer refused. The hostname guard reads it as
+  `https://<host>` for the check only, with a warning naming tenant and workload, and applies the same rules (one
+  tenant per host, reserved `data-<t>.<platform domain>`, normalised spelling); the value handed to Helm is unchanged.
+  Another tenant's scheme-less `publicUri` now counts as its claim. Still refused: any other scheme (`http://`
+  included), userinfo, a port, a path, a query or fragment, a single label (a YAML `null`, `true` or number), and a
+  value that is no valid DNS hostname. The warning is logged only when the deploy is allowed.
+- AB#10305 Fix (security, follow-up): `adapter.<platform domain>` is for Adapters only, also while no adapter serves it,
+  and an Adapter there may not set its own ingress path or `tenantId`. The hostname guard fails closed on an
+  unresolvable placeholder or a non-text value in a host field, bounds `ValuesYaml` (64 KiB, 32 levels) before parsing
+  so another tenant's stored values cannot slow down a deploy (an unreadable `ValuesYaml` keeps that workload's other
+  host claims), and reads a `Values` host override by the last path segment as the operator splits it
+  (`...paths[0].path` and `pathType` are no hosts). The activator routes no non-adapter on the adapter host.
+- AB#10305 Fix (security): a public workload hostname belongs to one tenant. Deploy and reconcile refuse a host that
+  an active (not Undeployed or Disabled) workload of another tenant serves (only Adapters share
+  `adapter.<platform domain>`) and a `data-<t>.<platform domain>` host of any tenant but `<t>` (the host the
+  System.Ai.Starter `octo-data-app` client trusts). Checked are `Hostname` and the hosts the values set (`publicUri`,
+  which must be `https://<host>`, and `ingress.*host*` in `ValuesYaml` and `Values`), adapter pools included, compared
+  normalised (case, trailing dot, punycode); YAML anchors, aliases and merge keys in `ValuesYaml` fail closed. A
+  refusal never changes the workload's state. The activator routes only the serving tenant. Charts from a
+  tenant-registered Helm repository are not covered (`docs/helm-workload-deploy.md`).
+- AB#10273 Fix: a starter tenant whose blueprint seeds an Undeployed Application on the default site (the data app of
+  System.Ai.Starter 1.3.0) gets its default site and Mesh Adapter deployed again. The fresh shape of
+  `StarterDeploymentService` is now: exactly one Cloud site, exactly one Adapter, and otherwise only Applications that
+  are Undeployed and seeded by a platform blueprint (`RtBlueprintSource` starting with `System.`). Those Applications
+  stay Undeployed. A tenant-made or deployed Application, or a second adapter, still means "not fresh". The MCP
+  `create_tenant starter=true` applies the same rule.
+- AB#10270 Fix: `GET {tenantId}/v1/pipelineDebug/{pipeline}/{execution}` returns the complete debug tree of deep
+  pipelines. The response failed with HTTP 500 and a truncated body once the tree was deeper than 16 levels (MVC
+  default JSON depth 32, two JSON levels per tree level). The route now serialises with a copy of the MVC options with
+  a depth of 256 into a buffer before writing; a tree that still fails answers 500 with a complete `ErrorResponse`.
+  Other routes keep the MVC defaults (`docs/pipeline-endpoints.md`).
+- AB#10171 New: System.Communication 4.21.0 adds the configuration type `PostgreSqlConfiguration` (host, port, database, user,
+  TLS mode and the Secret password) for the PostgreSQL write node (AB#8674). The password reaches only the adapter, through
+  the existing reveal path; the REST read path keeps the marker. `TlsMode` is the new enum `PostgreSqlTlsMode` with the
+  strictest mode as key 0.
+- AB#9818 Fix: cron triggers deployed with a data flow run on schedule without `DeployTriggers` or a controller
+  restart. `DeployDataFlow` registers the recurring jobs of the enabled cron triggers of the pipelines it deployed,
+  `UndeployDataFlow` removes them, and the blueprint refresh of deployed pipelines schedules the triggers of the
+  pipelines it pushed. Jobs of other data flows are untouched. A trigger reads `Deployed` only after its jobs are
+  registered (`Error` when that fails, `Undeployed` when no pipeline it starts is still deployed). A tenant start,
+  an enable or `DeployTriggers` schedules a trigger only for its pipelines that are not `Undeployed`, so an undeployed
+  flow does not tick again after a restart. A `SetPipelineDebugging` toggle re-pushes the configuration without
+  touching the schedule. `PipelineTrigger.UndeployAll` pauses cron triggers until the next data-flow deploy, blueprint
+  refresh or controller restart; only `Enabled = false` on the trigger stops it for good
+  (`docs/tenant-enable-disable.md`).
+- AB#10133 Fix: the operator broadcasts "site deployed" and "site undeployed" (Cloud-only commands) reach only the
+  central operator identity; "tenant pre-update" also reaches an edge identity with a listed site in that tenant. Before, every registered `/operatorHub` connection, edge included, received the tenant ids and site
+  RtIds of every Cloud site. Staged by `OperatorHubIdentity:Mode` like the rest of the identity step: `LogOnly`
+  still sends them and logs a warning per connection that would be skipped.
+- AB#10133 Fix: a refused hub connection logs one Warning, no Error. SignalR logged every gate refusal of
+  `/operatorHub`, `/{tenantId}/adapterHub` and `/adapterPoolHub` (and the agent-token refusal) a second time at Error
+  ("Error when dispatching 'OnConnectedAsync' on hub."), so an unlisted operator client retrying on staging-1 fired
+  `ApplicationErrorLogRateHigh`. The refusal keeps its type and text and carries a marker; an NLog filter installed in
+  `Program.cs` drops only SignalR's record of a marked refusal. Real dispatch errors still log Error; the decision
+  counter `octo.communication.hub.authorization.decisions` is unchanged (`docs/hub-authorization-gates.md`).
+- AB#10133 Fix: only the operator's own identity may use `/operatorHub`, and a connection acts only on the deployment
+  sites it is bound to. Before, scope `octo_api` alone admitted every tenant client, which could list every tenant's
+  Cloud sites, claim another tenant's site, receive its deploy commands with secrets in clear text and forge status
+  reports. Now a connection is an operator identity only with a client-credentials token of the system tenant whose
+  `client_id` is listed in `OperatorHubIdentity:CentralClientIds` or `OperatorHubIdentity:EdgeOperators[]` (with the
+  edge client's `(TenantId, DeploymentSiteRtId)` pairs). The central identity registers Cloud sites and alone
+  receives the cross-tenant site list and may reverse-sync deployed state. An edge identity registers only its
+  listed sites. Status, progress, scale and unregister calls act only on sites the connection registered, and a
+  legacy operator (no declared mode) no longer skips the site check. `system/v1/diagnostics/reconfigureLogLevel` now
+  needs a system-tenant token with `TenantManagement` (`SystemDiagnosticsPolicy`). **Breaking once enforced:**
+  staged by `OperatorHubIdentity:Mode` (`OCTO_OPERATORHUBIDENTITY__MODE`). `LogOnly` is the default and only logs
+  (decision counter reason `not_operator_identity`). `Enforce` needs the per-cluster client list first: chart value
+  and cluster values follow in octo-helm-core and octo-mesh-deployment. Builds on AB#10096 (#136) and merges after
+  it (`docs/hub-authorization-gates.md`).
+- AB#10096 Fix: the tenant write surface requires a role. `TenantCommunicationApiReadWritePolicy` (every tenant write
+  endpoint, and the `adapterHub` / `adapterPoolHub` gates that evaluate it) now requires scope `octo_api` **and** the
+  tenant role `CommunicationManagement` or `TenantManagement`. **Breaking once enforced:** a client or user with the
+  scope but neither role is refused with `403` code `CommunicationManagementRequired` (hubs: reason `missing_role`).
+  Staged by `CommunicationWriteAuthorization:Mode` (`OCTO_COMMUNICATIONWRITEAUTHORIZATION__MODE`): `LogOnly` is the
+  default and only logs the would-be refusals with caller and roles; `Enforce` is switched per cluster by
+  configuration. Known callers to grant or decide before `Enforce`: Studio notification subscriptions (any user) and the
+  service-account rotateSecret flow (AdminPanelManagement), meshmakers-app DataFlow/trigger deploys, legacy pipeline
+  accounts without declared roles, pool members. `GET pipeline/status` is a read and moves to the read-only policy.
+  The read endpoints are unchanged; `/operatorHub` stays scope-only until AB#10133 (`docs/hub-authorization-gates.md`).
 - AB#8452 New: a tenant created with a blueprint that needs System.Ai (e.g. `System.Ai.Starter`) gets its default
   Cloud deployment site and its Mesh Adapter deployed by the platform, so pipeline validation and deploys work without
   a manual `DeployDeploymentSite` / `DeployWorkload`. `BlueprintAppliedConsumer` calls the new

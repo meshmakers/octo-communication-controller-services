@@ -192,7 +192,8 @@ public interface IAdapterService
     /// replaced (AB#6631), a pipeline that is gone is dropped, and one that a blueprint seeded as Deployed but the
     /// adapter does not run yet is added (AB#6632). The adapter's own configuration string is left as it is. Adapters
     /// without a live connection (offline, leased) are skipped — they receive the current state when they
-    /// register or when the lease is granted.
+    /// register or when the lease is granted. The cron triggers of the pipelines pushed as new or changed are
+    /// scheduled.
     /// </remarks>
     /// <param name="tenantId">Tenant identifier</param>
     /// <returns>The number of adapters a refreshed configuration was pushed to.</returns>
@@ -209,7 +210,7 @@ public interface IAdapterService
     Task DeployPipelineAsync(string tenantId, RtEntityId adapterRtEntityId, RtEntityId pipelineRtEntityId, string? pipelineDefinition = null);
 
     /// <summary>
-    /// Deploys a data flow to its adapters
+    /// Deploys a data flow to its adapters and schedules the cron triggers of its deployed pipelines
     /// </summary>
     /// <param name="tenantId">Tenant identifier</param>
     /// <param name="dataFlowRtId">Runtime id of data flow</param>
@@ -228,7 +229,7 @@ public interface IAdapterService
     Task<bool> SetPipelineDebuggingAsync(string tenantId, RtEntityId pipelineRtEntityId, bool isEnabled);
 
     /// <summary>
-    /// Undeploys a data flow from its adapters
+    /// Undeploys a data flow from its adapters and removes the schedules of the cron triggers of its pipelines
     /// </summary>
     /// <param name="tenantId">Tenant identifier</param>
     /// <param name="dataFlowRtId">Runtime id of data flow</param>

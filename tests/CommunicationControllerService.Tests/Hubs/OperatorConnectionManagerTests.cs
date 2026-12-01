@@ -18,12 +18,12 @@ internal class OperatorConnectionManagerTests
     private const string WorkloadRtId2 = "686e0f17196fcd3c42ed8c77";
 
     private static OperatorConnectionManager CreateSut() =>
-        new(Substitute.For<IHubContext<OperatorHub>>());
+        new(Substitute.For<IHubContext<OperatorHub>>(), TestOperatorGuards.LogOnly());
 
     [Test]
     public async Task LastOperatorRegisteredAt_NoOperator_IsNull()
     {
-        var sut = new OperatorConnectionManager(Substitute.For<IHubContext<OperatorHub>>(),
+        var sut = new OperatorConnectionManager(Substitute.For<IHubContext<OperatorHub>>(), TestOperatorGuards.LogOnly(),
             new FixedTimeProvider(new DateTime(2026, 10, 10, 16, 0, 0, DateTimeKind.Utc)));
 
         await Assert.That(sut.LastOperatorRegisteredAt).IsNull();
@@ -33,7 +33,7 @@ internal class OperatorConnectionManagerTests
     public async Task LastOperatorRegisteredAt_FollowsTheLatestRegistration_AndSurvivesRemoval()
     {
         var clock = new FixedTimeProvider(new DateTime(2026, 10, 10, 16, 0, 0, DateTimeKind.Utc));
-        var sut = new OperatorConnectionManager(Substitute.For<IHubContext<OperatorHub>>(), clock);
+        var sut = new OperatorConnectionManager(Substitute.For<IHubContext<OperatorHub>>(), TestOperatorGuards.LogOnly(), clock);
 
         sut.AddOperator("conn-1");
         clock.UtcNow = clock.UtcNow.AddMinutes(2);
@@ -269,7 +269,7 @@ internal class OperatorConnectionManagerTests
         var edgeProxy = Substitute.For<ISingleClientProxy>();
         hub.Clients.Client(ConnCentral).Returns(centralProxy);
         hub.Clients.Client(ConnEdge).Returns(edgeProxy);
-        return (new OperatorConnectionManager(hub), hub, centralProxy, edgeProxy);
+        return (new OperatorConnectionManager(hub, TestOperatorGuards.LogOnly()), hub, centralProxy, edgeProxy);
     }
 
     [Test]

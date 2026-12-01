@@ -48,6 +48,9 @@ var controllerStartTime = new ControllerStartTime(DateTime.UtcNow);
 
 // NLog: set up the logger first to catch all errors
 var nLogFactory = LogManager.Setup().RegisterNLogWeb().LoadConfigurationFromFile("nlog.config").LogFactory;
+// AB#10133: a gate's connection refusal is logged once, at Warning, by the gate - not a second time at Error by
+// SignalR's HubConnectionHandler (see HubConnectionRefusal).
+HubConnectionRefusal.InstallLogFilter(nLogFactory);
 var logger = nLogFactory.GetCurrentClassLogger();
 
 try
@@ -148,6 +151,7 @@ try
     builder.Services.AddSingleton<ISignalBridgeClient, SignalBridgeClient>();
     builder.Services.AddSingleton<ISignalChannelService, SignalChannelService>();
     builder.Services.AddSingleton<IWorkloadHostnameIndex, WorkloadHostnameIndex>();
+    builder.Services.AddSingleton<IWorkloadHostnameClaimGuard, WorkloadHostnameClaimGuard>();
     builder.Services.AddSingleton<IAdapterConnectionTracker, AdapterConnectionTracker>();
     builder.Services.AddSingleton<IPipelineSchemaValidator, PipelineSchemaValidator>();
     builder.Services.AddSingleton<IExpressionValidationService, ExpressionValidationService>();
@@ -264,6 +268,9 @@ try
     // AB#5059 / AB#5063: bound as configuration so an environment can be armed without a release.
     builder.Services.Configure<OperatorHubAuthorizationOptions>(
         builder.Configuration.GetSection(OperatorHubAuthorizationOptions.SectionName));
+    // AB#10133: the operator identity of /operatorHub (a listed client in the system tenant), the site binding and
+    // the diagnostics policy, staged by OCTO_OPERATORHUBIDENTITY__MODE (LogOnly by default).
+    builder.Services.AddOperatorHubIdentity(builder.Configuration);
     builder.Services.Configure<AdapterHubAuthorizationOptions>(
         builder.Configuration.GetSection(AdapterHubAuthorizationOptions.SectionName));
     builder.Services.Configure<AdapterPoolHubAuthorizationOptions>(
@@ -400,32 +407,13 @@ try
     builder.Services.AddAuthentication().AddJwtBearer();
 
 
-    builder.Services.AddAuthorization(options =>
-    {
-        options.AddCapabilityTogglePolicy();
-
-        options.AddPolicy(Constants.SystemCommunicationApiPolicy, authorizationPolicyBuilder =>
-        {
-            authorizationPolicyBuilder.RequireClaim(InfrastructureCommon.ClaimScope,
-                CommonConstants.OctoApiFullAccess);
-        });
-
-        options.AddPolicy(Constants.TenantCommunicationApiReadWritePolicy, authorizationPolicyBuilder =>
-        {
-            authorizationPolicyBuilder.RequireClaim(InfrastructureCommon.ClaimScope,
-                CommonConstants.OctoApiFullAccess);
-        });
-
-        options.AddPolicy(Constants.TenantCommunicationApiReadOnlyPolicy,
-            authorizationPolicyBuilder =>
-            {
-                authorizationPolicyBuilder.RequireClaim(InfrastructureCommon.ClaimScope,
-                    CommonConstants.OctoApiFullAccess,
-                    CommonConstants.OctoApiReadOnly);
-            });
-    });
+    // The four policies of the service (CommunicationWriteAuthorization.AddCommunicationAuthorizationPolicies): the
+    // tenant write policy requires scope octo_api plus CommunicationManagement or TenantManagement, the role half staged
+    // by CommunicationWriteAuthorization:Mode (LogOnly by default, Enforce per cluster by configuration).
+    builder.Services.AddAuthorization(options => options.AddCommunicationAuthorizationPolicies());
     // AB#7319: handler and 403 reason writer of the central tenant role policy.
     builder.Services.AddOctoTenantRoleAuthorization();
+    builder.Services.AddCommunicationWriteAuthorization(builder.Configuration);
 
     builder.Services.AddOctoApiVersioningAndDocumentation(options =>
     {
@@ -445,6 +433,7 @@ try
         {
             { Constants.TenantCommunicationCapabilityTogglePolicy, [CommonConstants.OctoApiFullAccess] },
             { Constants.SystemCommunicationApiPolicy, [CommonConstants.OctoApiFullAccess] },
+            { Constants.SystemDiagnosticsPolicy, [CommonConstants.OctoApiFullAccess] },
             {
                 Constants.TenantCommunicationApiReadWritePolicy,
                 [CommonConstants.OctoApiFullAccess]

@@ -84,14 +84,14 @@ internal class HubAuthorizationMetricsBaselineExportTests
 
     private static async Task AssertFullBaseline(CapturingExporter exporter)
     {
-        await Assert.That(exporter.Points.Count).IsEqualTo(30);
+        await Assert.That(exporter.Points.Count).IsEqualTo(36);
         await Assert.That(exporter.Points.Sum(p => p.Value)).IsEqualTo(0);
         foreach (var hub in new[] { "adapter", "operator", "adapterPoolHub" })
         {
             await Assert.That(exporter.Points.Any(p => p.Tags["octo.hub.name"] == hub)).IsTrue();
         }
 
-        await Assert.That(exporter.Points.Count(p => p.Tags["octo.hub.name"] == "adapterPoolHub")).IsEqualTo(10);
+        await Assert.That(exporter.Points.Count(p => p.Tags["octo.hub.name"] == "adapterPoolHub")).IsEqualTo(12);
     }
 
     [Test]
@@ -132,7 +132,7 @@ internal class HubAuthorizationMetricsBaselineExportTests
 
         metrics.EmitBaseline();
         meterProvider.ForceFlush();
-        await Assert.That(exporter.Points.Count).IsEqualTo(30);
+        await Assert.That(exporter.Points.Count).IsEqualTo(36);
     }
 
     [Test]
@@ -147,7 +147,7 @@ internal class HubAuthorizationMetricsBaselineExportTests
             HubAuthorizationReason.Unauthenticated);
         host.Services.GetRequiredService<MeterProvider>().ForceFlush();
 
-        await Assert.That(exporter.Points.Count).IsEqualTo(30);
+        await Assert.That(exporter.Points.Count).IsEqualTo(36);
         await Assert.That(exporter.Points.Sum(p => p.Value)).IsEqualTo(1);
         var hit = exporter.Points.Single(p => p.Value == 1);
         await Assert.That(hit.Tags["octo.hub.name"]).IsEqualTo("adapterPoolHub");

@@ -73,6 +73,8 @@ internal class LeaseSingleUseClaimTests : LeaseServiceTestsBase
 
     /// <summary>The core of the bug: a reset of a finished execution must not lead to a second lease.</summary>
     [Test]
+    // Swaps NLog.LogManager.Configuration: must not run next to the other tests that do (AB#10133 follow-up).
+    [NotInParallel(nameof(NLog.LogManager))]
     public async Task AResetExecution_WithTheSameSeal_IsNotLeasedASecondTime_FailedAndLoggedWithoutValues()
     {
         ArrangeGrantableLease();

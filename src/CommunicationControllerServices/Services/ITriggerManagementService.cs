@@ -74,4 +74,21 @@ public interface ITriggerManagementService
     /// <param name="selection">The triggers to act on</param>
     /// <exception cref="PipelineTriggerSelectionException">The selection was refused; nothing changed.</exception>
     Task UpdateScheduleAsync(string tenantId, PipelineTriggerSelection selection);
+
+    /// <summary>
+    /// Schedule the enabled cron triggers of the given pipelines, leaving the schedules of all other pipelines unchanged
+    /// </summary>
+    /// <param name="tenantId">The tenant id</param>
+    /// <param name="pipelineRtIds">The runtime ids of the deployed pipelines</param>
+    /// <returns></returns>
+    Task SchedulePipelinesAsync(string tenantId, IReadOnlyCollection<OctoObjectId> pipelineRtIds);
+
+    /// <summary>
+    /// Remove the schedules of the enabled cron triggers of the given pipelines, leaving the schedules of all other
+    /// pipelines unchanged
+    /// </summary>
+    /// <param name="tenantId">The tenant id</param>
+    /// <param name="pipelineRtIds">The runtime ids of the undeployed pipelines</param>
+    /// <returns></returns>
+    Task UnschedulePipelinesAsync(string tenantId, IReadOnlyCollection<OctoObjectId> pipelineRtIds);
 }

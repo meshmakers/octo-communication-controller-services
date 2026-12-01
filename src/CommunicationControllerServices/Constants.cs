@@ -68,6 +68,12 @@ internal static class Constants
     ///     Policy for system api authorization
     /// </summary>
     public const string SystemCommunicationApiPolicy = "SystemCommunicationApiPolicy";
+
+    /// <summary>
+    ///     Policy of the system diagnostics routes (AB#10133): scope <c>octo_api</c>, a token of the system tenant and
+    ///     <c>TenantManagement</c> there; the tenant and role half staged by <c>OperatorHubIdentity:Mode</c>.
+    /// </summary>
+    public const string SystemDiagnosticsPolicy = "SystemDiagnosticsPolicy";
     
     /// <summary>
     ///     Policy for tenant api read only authorization

@@ -1,6 +1,6 @@
 # Changelog
 
-## 4.21.0 - 2026-11-30
+## 4.22.0 - 2026-12-01
 
 _Required bump level: minor._
 
@@ -14,7 +14,26 @@ per call). The other triggers of the tenant keep their schedule, deployment stat
 pipeline or data flow without triggers, answers the declared `PIPELINE_TRIGGERS_DEPLOY_FAILED` /
 `PIPELINE_TRIGGERS_UNDEPLOY_FAILED` with parameter `reason` = `selection-invalid` / `selection-empty` before anything
 changes (no new error code: that would be a Major, row M8). Without a selection both
-methods act on every trigger of the tenant exactly as in 4.19.0. No access changes, no acknowledgement, no migration.
+methods act on every trigger of the tenant exactly as in 4.21.0. No access changes, no acknowledgement, no migration.
+
+## 4.21.0 - 2026-11-30
+
+_Required bump level: minor._
+
+### Added
+
+- Type 'PostgreSqlConfiguration-1' added _(minor — purely additive element)_
+- Enum 'PostgreSqlTlsMode-1' added _(minor — purely additive element)_
+- Attribute 'Database-1' added _(minor — purely additive element)_
+- Attribute 'PostgreSqlTlsMode-1' added _(minor — purely additive element)_
+
+Connection to an external PostgreSQL database (AB#10171, Feature AB#8674): `Host`, `Port`, `Database`, `Username`, `Password`
+(Secret, optional - a Secret is never seeded) and `TlsMode`. A pipeline attaches it via `System.Communication/Uses`; the controller
+ships it to the adapter with the password revealed, so the password does not sit in the pipeline YAML. `TlsMode` is mandatory:
+`VerifyFull` (0), `Require` (1, encrypted, certificate not verified) or `Disable` (2). The adapter receives the number; key 0 is the
+strictest mode, so a value that was never written fails closed. `Database` and `TlsMode` are ownership `TenantOwned` (kept on a
+blueprint re-apply, carried by ExportRt); the shared `Host`, `Port` and `Username` stay runtime state (kept, not exported), as
+for `SftpConfiguration`. Additive only. No access changes, no acknowledgement, no migration.
 
 ## 4.20.0 - 2026-11-20
 

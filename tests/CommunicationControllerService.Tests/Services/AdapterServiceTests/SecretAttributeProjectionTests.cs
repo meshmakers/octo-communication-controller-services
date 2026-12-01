@@ -165,6 +165,45 @@ internal class SecretAttributeProjectionTests : AdapterServiceTestsBase
         await Assert.That(projected.ConfigurationValue).Contains("isSet");
     }
 
+    /// <summary>
+    ///     The password of a PostgreSqlConfiguration reaches the adapter channel and is never returned by the
+    ///     REST read path.
+    /// </summary>
+    [Test]
+    public async Task GetAdapterConfiguration_PostgreSqlPassword_ReachesOnlyTheAdapter()
+    {
+        const string password = "postgres-pw";
+        var postgreSql = new RtPostgreSqlConfiguration
+        {
+            RtId = OctoObjectId.GenerateNewId(),
+            CkTypeId = SystemCommunicationCkIds.RtCkPostgreSqlConfigurationTypeId,
+            RtWellKnownName = "postgres",
+            Host = "db.example.com",
+            Port = 5432,
+            Database = "sync",
+            Username = "octo",
+            TlsMode = RtPostgreSqlTlsModeEnum.Require
+        };
+        postgreSql.SetAttributeRawValue(nameof(RtPostgreSqlConfiguration.Password),
+            SecretEncryption.Protector.Protect(password));
+        var (adapter, _) = ArrangeDeployablePipeline(postgreSql);
+
+        var shipped = await AdapterService.GetAdapterConfigurationAsync(TenantId, adapter.ToRtEntityId(), false,
+            revealSecrets: true);
+        var returned = await AdapterService.GetAdapterConfigurationAsync(TenantId, adapter.ToRtEntityId(), false);
+
+        var shippedJson = shipped.Pipelines.Single().Configurations
+            .Single(c => c.ConfigurationRtId == postgreSql.RtId).ConfigurationValue;
+        var returnedJson = returned.Pipelines.Single().Configurations
+            .Single(c => c.ConfigurationRtId == postgreSql.RtId).ConfigurationValue;
+        using var _ = Assert.Multiple();
+        await Assert.That(shippedJson).Contains($"\"password\":\"{password}\"");
+        await Assert.That(shippedJson).Contains("\"tlsMode\":1");
+        await Assert.That(returnedJson.Contains(password, StringComparison.Ordinal)).IsFalse();
+        await Assert.That(returnedJson.Contains("enc:v2", StringComparison.Ordinal)).IsFalse();
+        await Assert.That(returnedJson).Contains("\"password\":{\"isSet\":true");
+    }
+
     [Test]
     public async Task RegisterAdapter_RevealsSecretsForTheAdapter()
     {

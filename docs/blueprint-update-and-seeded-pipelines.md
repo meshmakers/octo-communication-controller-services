@@ -27,6 +27,8 @@ only the pipelines whose definition changed). Deliberate limits:
   another adapter) is dropped from the pushed configuration, so its route stops answering; a pipeline that is only
   no longer Deployed/Pending (Undeployed, Error) is left to the deploy/undeploy paths;
 - adapters without a connection (offline, leased) are skipped; they get the persisted state on registration or lease.
+- the cron triggers of the pipelines the refresh pushed as new or changed are scheduled with
+  `ITriggerManagementService.SchedulePipelinesAsync` (see `tenant-enable-disable.md`); no other schedule is touched.
 
 Tests: `Services/AdapterServiceTests/RefreshDeployedPipelinesAsyncTests`, `Consumers/BlueprintAppliedConsumerTests`.
 

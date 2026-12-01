@@ -26,7 +26,10 @@ internal class WorkloadHostnameIndexTests
     {
         _adapterCache.GetEnabledTenantIds().Returns([TenantId]);
 
-        var options = Microsoft.Extensions.Options.Options.Create(new CommunicationControllerOptions());
+        var controllerOptions = new CommunicationControllerOptions();
+        // AB#10305: the platform domain; adapter.<it> is the one host adapters of several tenants share.
+        controllerOptions.Domains["default"] = "prod-1.octo-mesh.com";
+        var options = Microsoft.Extensions.Options.Options.Create(controllerOptions);
         // Real resolver: hostname templates are part of what the index has to get right, and the
         // resolver is pure.
         var optionsMonitor = Substitute.For<IOptionsMonitor<CommunicationControllerOptions>>();
@@ -274,6 +277,138 @@ internal class WorkloadHostnameIndexTests
         await Assert.That(_index.TryResolve("familyos-adapter.prod-1.octo-mesh.com", "/familyos/state", out var ignored4)).IsTrue();
         await Assert.That(_index.TryResolve("familyos-adapter.prod-1.octo-mesh.com", "/whatever", out var ignored5)).IsTrue();
         await Assert.That(_index.TryResolve("familyos-adapter.prod-1.octo-mesh.com", null, out var ignored6)).IsTrue();
+    }
+
+    // ---- AB#10305: a hostname belongs to one tenant ------------------------------------------
+
+    private RtApplication ApplicationOf(string tenantId, string hostname, RtDeploymentStateEnum state)
+    {
+        var app = new RtApplication
+        {
+            RtId = Meshmakers.Octo.ConstructionKit.Contracts.OctoObjectId.GenerateNewId(),
+            CkTypeId = SystemCommunicationCkIds.RtCkApplicationTypeId,
+            Name = "app",
+            IngressEnabled = true,
+            Hostname = hostname,
+            DeploymentState = state,
+        };
+        _repository.GetWorkloadsAsync(tenantId).Returns([app]);
+        return app;
+    }
+
+    [Test]
+    public async Task ApplicationsOfTwoTenantsOnOneHost_OnlyTheServingTenantIsRouted()
+    {
+        // Another tenant's undeployed entity on the host never takes the route, whatever path the request carries.
+        GivenTenants("acme", "beta");
+        var serving = ApplicationOf("acme", "shop.example.test", RtDeploymentStateEnum.Deployed);
+        ApplicationOf("beta", "SHOP.example.test.", RtDeploymentStateEnum.Undeployed);
+
+        await _index.RefreshAsync();
+
+        using var multiple = Assert.Multiple();
+        await Assert.That(_index.TryResolve("shop.example.test", out var target)).IsTrue();
+        await Assert.That(target!.WorkloadRtId).IsEqualTo(serving.RtId);
+        await Assert.That(_index.TryResolve("shop.example.test", "/beta", out var viaPath)).IsTrue();
+        await Assert.That(viaPath!.TenantId).IsEqualTo("acme");
+    }
+
+    [Test]
+    public async Task ApplicationsOfTwoTenantsBothDeployedOnOneHost_RouteNobody()
+    {
+        // A conflict that predates the deploy check: the activator does not guess (fails closed).
+        GivenTenants("acme", "beta");
+        ApplicationOf("acme", "shop.example.test", RtDeploymentStateEnum.Deployed);
+        ApplicationOf("beta", "shop.example.test", RtDeploymentStateEnum.Deployed);
+
+        await _index.RefreshAsync();
+
+        using var multiple = Assert.Multiple();
+        await Assert.That(_index.TryResolve("shop.example.test", out var ignored1)).IsFalse();
+        await Assert.That(_index.TryResolve("shop.example.test", "/acme", out var ignored2)).IsFalse();
+    }
+
+    [Test]
+    public async Task AdaptersOfTwoTenantsOnADedicatedHost_RouteNobody()
+    {
+        // Only the platform adapter host adapter.<platform domain> is shared by path.
+        GivenTenants("acme", "beta");
+        IngressWorkloadOf("acme", "acme-adapter.prod-1.octo-mesh.com").DeploymentState = RtDeploymentStateEnum.Deployed;
+        IngressWorkloadOf("beta", "acme-adapter.prod-1.octo-mesh.com").DeploymentState = RtDeploymentStateEnum.Deployed;
+
+        await _index.RefreshAsync();
+
+        await Assert.That(_index.TryResolve("acme-adapter.prod-1.octo-mesh.com", "/acme", out _)).IsFalse();
+    }
+
+    [Test]
+    public async Task AnUndeployedApplicationOnTheSharedAdapterHost_DoesNotStopTheAdapters()
+    {
+        // Only active claims count for the exemption, too.
+        GivenTenants("acme", "beta", "gamma");
+        var acme = IngressWorkloadOf("acme", "adapter.prod-1.octo-mesh.com");
+        acme.DeploymentState = RtDeploymentStateEnum.Deployed;
+        IngressWorkloadOf("beta", "adapter.prod-1.octo-mesh.com").DeploymentState = RtDeploymentStateEnum.Deployed;
+        ApplicationOf("gamma", "adapter.prod-1.octo-mesh.com", RtDeploymentStateEnum.Undeployed);
+
+        await _index.RefreshAsync();
+
+        using var multiple = Assert.Multiple();
+        await Assert.That(_index.TryResolve("adapter.prod-1.octo-mesh.com", "/acme", out var target)).IsTrue();
+        await Assert.That(target!.WorkloadRtId).IsEqualTo(acme.RtId);
+        await Assert.That(_index.TryResolve("adapter.prod-1.octo-mesh.com", "/gamma", out var ignored)).IsFalse();
+    }
+
+    [Test]
+    public async Task AnActiveApplicationOnTheSharedAdapterHost_DoesNotStopTheAdapters()
+    {
+        GivenTenants("acme", "beta", "gamma");
+        var acme = IngressWorkloadOf("acme", "adapter.prod-1.octo-mesh.com");
+        acme.DeploymentState = RtDeploymentStateEnum.Deployed;
+        IngressWorkloadOf("beta", "adapter.prod-1.octo-mesh.com").DeploymentState = RtDeploymentStateEnum.Deployed;
+        ApplicationOf("gamma", "adapter.prod-1.octo-mesh.com", RtDeploymentStateEnum.Deployed);
+
+        await _index.RefreshAsync();
+
+        using var multiple = Assert.Multiple();
+        await Assert.That(_index.TryResolve("adapter.prod-1.octo-mesh.com", "/acme", out var target)).IsTrue();
+        await Assert.That(target!.WorkloadRtId).IsEqualTo(acme.RtId);
+        await Assert.That(_index.TryResolve("adapter.prod-1.octo-mesh.com", "/gamma", out var ignored)).IsFalse();
+    }
+
+    [Test]
+    public async Task ASingleTenantsApplicationOnTheAdapterHost_IsNotRouted()
+    {
+        GivenTenants("acme");
+        ApplicationOf("acme", "adapter.prod-1.octo-mesh.com", RtDeploymentStateEnum.Deployed);
+
+        await _index.RefreshAsync();
+
+        await Assert.That(_index.TryResolve("adapter.prod-1.octo-mesh.com", "/acme", out _)).IsFalse();
+    }
+
+    [Test]
+    public async Task DataHostReservedForAnotherTenant_IsNotRouted()
+    {
+        GivenTenants("acme", "beta");
+        _repository.GetWorkloadsAsync("acme").Returns([]);
+        ApplicationOf("beta", "data-acme.prod-1.octo-mesh.com", RtDeploymentStateEnum.Deployed);
+
+        await _index.RefreshAsync();
+
+        await Assert.That(_index.TryResolve("data-acme.prod-1.octo-mesh.com", out _)).IsFalse();
+    }
+
+    [Test]
+    public async Task HostLookup_IsNormalised()
+    {
+        ReturnWorkloads(IngressWorkload("shop.xn--bcher-kva.example"));
+
+        await _index.RefreshAsync();
+
+        using var multiple = Assert.Multiple();
+        await Assert.That(_index.TryResolve("SHOP.bücher.example.", out var ignored1)).IsTrue();
+        await Assert.That(_index.TryResolve("shop.xn--bcher-kva.example", out var ignored2)).IsTrue();
     }
 
     [Test]

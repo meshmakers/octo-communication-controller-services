@@ -12,6 +12,8 @@ using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 
+using Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Helper;
+
 namespace Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Hubs;
 
 /// <summary>
@@ -49,11 +51,11 @@ internal class AdapterPoolHubAuthorizationFilterTests
     {
         return new ServiceCollection()
             .AddLogging()
+            .AddCommunicationWriteAuthorizationForTests()
             .AddAuthorization(options =>
             {
                 // Mirrors the registration in Program.cs one for one.
-                options.AddPolicy(Constants.TenantCommunicationApiReadWritePolicy, policy =>
-                    policy.RequireClaim(InfrastructureCommon.ClaimScope, CommonConstants.OctoApiFullAccess));
+                options.AddCommunicationWritePolicy();
                 options.AddPolicy(Constants.SystemCommunicationApiPolicy, policy =>
                     policy.RequireClaim(InfrastructureCommon.ClaimScope, CommonConstants.OctoApiFullAccess));
             })
@@ -133,6 +135,7 @@ internal class AdapterPoolHubAuthorizationFilterTests
             var exception = await Assert.That(async () => await ConnectAsync(context)).Throws<HubException>();
 
             await Assert.That(exception!.Message).Contains("AgentTokenNotAccepted");
+            await Assert.That(HubConnectionRefusal.IsRefusal(exception)).IsTrue();
         }
     }
 
@@ -191,7 +194,9 @@ internal class AdapterPoolHubAuthorizationFilterTests
         await using var serviceProvider = BuildServiceProvider(AdapterPoolHubAuthorizationMode.Enforce);
         var (context, _) = CreateContext(serviceProvider, Anonymous());
 
-        await Assert.That(async () => await ConnectAsync(context)).Throws<HubException>();
+        var exception = await Assert.That(async () => await ConnectAsync(context)).Throws<HubException>();
+        // AB#10133: marked, so SignalR's duplicate error line is dropped (HubConnectionRefusalLogTests).
+        await Assert.That(HubConnectionRefusal.IsRefusal(exception)).IsTrue();
     }
 
     [Test]

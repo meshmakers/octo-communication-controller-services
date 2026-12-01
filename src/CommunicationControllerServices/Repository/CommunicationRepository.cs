@@ -1813,6 +1813,7 @@ internal class CommunicationRepository : ICommunicationRepository
                 StatusMessage = stateMessage
             };
             ApplyDeploymentErrorTracking(rtApplication, deploymentState, stateMessage);
+            DeployableStatusTracking.ApplyWorkloadDeployed(rtApplication, deploymentState, DateTime.UtcNow);
 
             var entityUpdateInfoList = new List<EntityUpdateInfo<RtApplication>>();
             foreach (var applicationRtEntityId in applicationRtEntityIds)

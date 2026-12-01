@@ -97,12 +97,12 @@ internal class ReconcileOrphanedOnlineDeploymentSitesAsyncTests : PoolServiceTes
         // Real connection manager, no mocks of the ownership: the controller restarted, the central
         // operator re-registered and claimed site A again (what RegisterDeploymentSiteAsync does);
         // site B (an edge site whose operator never came back) is still Online in the database.
-        var manager = new OperatorConnectionManager(Substitute.For<IHubContext<OperatorHub>>());
+        var manager = new OperatorConnectionManager(Substitute.For<IHubContext<OperatorHub>>(), TestOperatorGuards.LogOnly());
         var service = new DeploymentSiteService(CommunicationRepository, DeploymentSiteCache,
             CommunicationEventService, manager, EncryptionService, TemplateResolver, OnDemandCapabilityService,
             ServiceAccountProvisioningService, ServiceAccountResolver, LendingScopeResolver,
             WorkloadLifecycleService, AdapterPoolMirrorProvisioningService, SecretDefaultProvisioningService,
-            ShutdownState);
+            ShutdownState, HostnameClaimGuard);
 
         var reclaimed = Site(RtCommunicationStateEnum.Online);
         var orphan = Site(RtCommunicationStateEnum.Online);

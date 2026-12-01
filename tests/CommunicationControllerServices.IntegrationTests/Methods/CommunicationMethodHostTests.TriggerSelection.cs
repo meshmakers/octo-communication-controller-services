@@ -15,7 +15,7 @@ using Xunit;
 namespace Meshmakers.Octo.Backend.CommunicationControllerServices.IntegrationTests.Methods;
 
 /// <summary>
-///     AB#9387: the trigger selection of <c>PipelineTrigger.DeployAll-1</c> / <c>UndeployAll-1</c> (System.Communication 4.21.0)
+///     AB#9387: the trigger selection of <c>PipelineTrigger.DeployAll-1</c> / <c>UndeployAll-1</c> (System.Communication 4.22.0)
 ///     and of REST <c>POST PipelineTrigger/deploy|undeploy</c> (optional body). Both paths hand the service the same selection,
 ///     a refused selection is the declared error with <c>reason</c> on the method and 400 with the same text on REST, and the
 ///     rights are those of the tenant-wide call.

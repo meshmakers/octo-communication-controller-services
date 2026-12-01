@@ -13,6 +13,8 @@ using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 
+using Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Helper;
+
 namespace Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Hubs;
 
 /// <summary>
@@ -49,12 +51,11 @@ internal class AdapterHubAuthorizationFilterTests
     {
         return new ServiceCollection()
             .AddLogging()
+            .AddCommunicationWriteAuthorizationForTests()
             .AddAuthorization(options =>
             {
                 // Mirrors the registration in Program.cs one for one.
-                options.AddPolicy(Constants.TenantCommunicationApiReadWritePolicy, policy =>
-                    policy.RequireClaim(InfrastructureCommon.ClaimScope,
-                        CommonConstants.OctoApiFullAccess));
+                options.AddCommunicationWritePolicy();
             })
             .Configure<AdapterHubAuthorizationOptions>(o => o.Mode = mode)
             .Configure<TenantAuthorizationOptions>(o =>
@@ -139,6 +140,7 @@ internal class AdapterHubAuthorizationFilterTests
             var exception = await Assert.That(async () => await ConnectAsync(context)).Throws<HubException>();
 
             await Assert.That(exception!.Message).Contains("AgentTokenNotAccepted");
+            await Assert.That(HubConnectionRefusal.IsRefusal(exception)).IsTrue();
         }
     }
 
@@ -188,7 +190,9 @@ internal class AdapterHubAuthorizationFilterTests
         await using var serviceProvider = BuildServiceProvider(AdapterHubAuthorizationMode.Enforce);
         var context = CreateContext(serviceProvider, Anonymous());
 
-        await Assert.That(async () => await ConnectAsync(context)).Throws<HubException>();
+        var exception = await Assert.That(async () => await ConnectAsync(context)).Throws<HubException>();
+        // AB#10133: marked, so SignalR's duplicate error line is dropped (HubConnectionRefusalLogTests).
+        await Assert.That(HubConnectionRefusal.IsRefusal(exception)).IsTrue();
     }
 
     /// <summary>

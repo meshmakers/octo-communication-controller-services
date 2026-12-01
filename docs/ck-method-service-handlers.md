@@ -51,7 +51,7 @@ Code: `src/CommunicationControllerServices/Methods/Service/`. User guide: `octo-
   the service's own refusal (`DeploymentSiteServiceException`) becomes the declared error with the REST text; any other
   exception is `METHOD_HANDLER_FAILED` (REST 500 as before). The undeploys are declared not idempotent (a repeated call
   answers "not deployed"). `PipelineTrigger.DeployAll` / `UndeployAll` are static (every trigger of the calling tenant) and
-  leave `Deploy-1` free for a later per-trigger method. Since System.Communication 4.21.0 (AB#9387) both take an optional
+  leave `Deploy-1` free for a later per-trigger method. Since System.Communication 4.22.0 (AB#9387) both take an optional
   selection - `triggerRtIds` (StringArray), `pipelineRtId` or `dataFlowRtId` (String), at most one - and then act on the
   selected triggers only (see "Trigger selection" below). The deploys are async candidates for F3.6 (the operator reports the
   rollout later in `DeploymentState`). Data beyond the target: `docs/rest-method-facades.md`, "Deployment endpoints".
@@ -189,7 +189,7 @@ the parity table: `docs/rest-method-facades.md`.
 
 ## Trigger selection (AB#9387)
 
-`PipelineTrigger.DeployAll-1` / `UndeployAll-1` (System.Communication 4.21.0) and REST `POST PipelineTrigger/deploy` /
+`PipelineTrigger.DeployAll-1` / `UndeployAll-1` (System.Communication 4.22.0) and REST `POST PipelineTrigger/deploy` /
 `undeploy` (optional JSON body `PipelineTriggerSelectionDto` of octo-sdk `Communication.Contracts`) take the same selection:
 `triggerRtIds`, `pipelineRtId` or `dataFlowRtId`. Both paths build a `PipelineTriggerSelection` and call
 `ITriggerManagementService.UpdateScheduleAsync` / `RemoveScheduleAsync(tenantId, selection)`; without a selection they call the

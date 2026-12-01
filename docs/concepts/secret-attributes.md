@@ -46,9 +46,12 @@ overrides belong in `ValueOverride.SecretValue` as plaintext — the engine encr
 
 | Sink | Code | Values |
 |---|---|---|
-| Adapter pipeline configuration (SignalR, authenticated adapter hub) | `AdapterService.CreatePipelineConfigurationAsync` → `ConfigurationSecretSerializer.SerializeWithRevealedSecrets` | every Secret attribute of every projected configuration (SFTP/SAP/e-mail/Loxone/finAPI passwords, private keys, Graph/finAPI/service-account client secrets, API keys, Discord bot token, Grafana admin password — the Grafana provisioning nodes run in the mesh adapter and read it from here) |
+| Adapter pipeline configuration (SignalR, authenticated adapter hub) | `AdapterService.CreatePipelineConfigurationAsync` → `ConfigurationSecretSerializer.SerializeWithRevealedSecrets` | every Secret attribute of every projected configuration (SFTP/SAP/e-mail/Loxone/finAPI/PostgreSQL passwords, private keys, Graph/finAPI/service-account client secrets, API keys, Discord bot token, Grafana admin password — the Grafana provisioning nodes run in the mesh adapter and read it from here) |
 | Operator deploy notification (`WorkloadDeployedDto`) | `DeploymentSiteService.BuildWorkloadDeployedDtoAsync` | secret `ValueOverride`s, Helm repository password, the adapter's own client secret |
 | Identity bus command | `PipelineServiceAccountProvisioningService` | the service account's client secret (reconcile re-sends it, rotation replaces it) |
+
+Whoever may write a connection configuration chooses the server that receives its password: changing the host of a
+`PostgreSqlConfiguration` sends the stored password there, the same as for `SftpConfiguration`.
 
 `SerializeWithRevealedSecrets` produces the same camelCase JSON as `Serialize()`; only Secret values
 change from `{"isSet":…}` to the plaintext string, in the `attributes` dictionary and in a typed
@@ -164,7 +167,7 @@ on local tenants only) — the SECRET switch ships on the 4.x line as the next f
 
 | Attribute definition | Used by | Change |
 |---|---|---|
-| `Password` | Sap, Sftp, EMailSender, EMailReceiver, Loxone, Mqtt, HelmRepository, FinApi | `valueType: Secret`, `ownership: Secret` |
+| `Password` | Sap, Sftp, EMailSender, EMailReceiver, Loxone, Mqtt, HelmRepository, FinApi, PostgreSql (since 4.21.0) | `valueType: Secret`, `ownership: Secret` |
 | `PrivateKey`, `PrivateKeyPassphrase` | Sftp | same |
 | `ClientSecret` | FinApi, MicrosoftGraph, ServiceAccount | same |
 | `ApiKey` | Ai, WeClapp | same |

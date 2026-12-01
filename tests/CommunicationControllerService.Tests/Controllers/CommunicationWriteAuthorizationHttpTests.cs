@@ -1,0 +1,315 @@
+using System.Net;
+using System.Security.Claims;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using Meshmakers.Octo.Backend.CommunicationControllerServices;
+using Meshmakers.Octo.Backend.CommunicationControllerServices.Options;
+using Meshmakers.Octo.Communication.Contracts;
+using Meshmakers.Octo.Services.Infrastructure.Authorization;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+namespace Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Controllers;
+
+/// <summary>
+///     Invariant: a principal without <c>CommunicationManagement</c> or <c>TenantManagement</c> in the tenant cannot call a
+///     write endpoint (<see cref="Constants.TenantCommunicationApiReadWritePolicy" />) once
+///     <c>CommunicationWriteAuthorization:Mode</c> is <c>Enforce</c>; read endpoints keep the read-only policy. One test per
+///     abuse case, driven through a real TestServer pipeline with the host's policies
+///     (<c>AddCommunicationAuthorizationPolicies</c>), the host's handler registrations and the mode bound from
+///     configuration; only the authentication handler is a stand-in.
+/// </summary>
+internal class CommunicationWriteAuthorizationHttpTests
+{
+    private const string Tenant = "meshtest";
+
+    // Abuse case: a role-less client-credentials token (scope octo_api, no role) calls a write endpoint.
+    [Test]
+    public async Task RolelessClientCredentialsToken_Enforce_Is403WithReasonAndCode()
+    {
+        await using var host = await GateHost.StartAsync("Enforce");
+
+        var response = await host.SendAsync("/write", Caller.Service("roleless-client"));
+
+        await AssertRoleRefusalAsync(response);
+        await Assert.That(host.WriteExecutions).IsEqualTo(0);
+    }
+
+    // Abuse case: a token with an unrelated role.
+    [Test]
+    [Arguments(CommonConstants.DashboardViewerRole)]
+    [Arguments(CommonConstants.FileViewerRole)]
+    [Arguments(CommonConstants.DevelopmentRole)]
+    [Arguments(CommonConstants.DataModelManagementRole)]
+    [Arguments(CommonConstants.AdminPanelManagementRole)]
+    public async Task UnrelatedRole_Enforce_Is403(string role)
+    {
+        await using var host = await GateHost.StartAsync("Enforce");
+
+        var response = await host.SendAsync("/write", Caller.Service("some-client", role));
+
+        await AssertRoleRefusalAsync(response);
+        await Assert.That(host.WriteExecutions).IsEqualTo(0);
+    }
+
+    // Abuse case: a person (user token with a subject) without the role.
+    [Test]
+    public async Task PersonWithoutTheRole_Enforce_Is403()
+    {
+        await using var host = await GateHost.StartAsync("Enforce");
+
+        var response = await host.SendAsync("/write", Caller.User("user-1", CommonConstants.DashboardViewerRole));
+
+        await AssertRoleRefusalAsync(response);
+        await Assert.That(host.WriteExecutions).IsEqualTo(0);
+    }
+
+    // Regression: the legitimate writers keep working.
+    [Test]
+    public async Task PipelineServiceAccountWithCommunicationManagement_Enforce_Passes()
+    {
+        await using var host = await GateHost.StartAsync("Enforce");
+
+        var response = await host.SendAsync("/write",
+            Caller.Service("octo-pipeline-sa-abc", CommonConstants.CommunicationManagementRole,
+                CommonConstants.StreamDataReaderRole));
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(host.WriteExecutions).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task PersonWithTenantManagement_Enforce_Passes()
+    {
+        await using var host = await GateHost.StartAsync("Enforce");
+
+        var response = await host.SendAsync("/write", Caller.User("admin-1", CommonConstants.TenantManagementRole));
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(host.WriteExecutions).IsEqualTo(1);
+    }
+
+    // The role may arrive under the inbound-mapped claim type.
+    [Test]
+    public async Task MappedRoleClaimType_Enforce_Passes()
+    {
+        await using var host = await GateHost.StartAsync("Enforce");
+
+        var caller = Caller.User("user-2");
+        caller.Add(new Claim(ClaimTypes.Role, CommonConstants.CommunicationManagementRole));
+        var response = await host.SendAsync("/write", caller);
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+    }
+
+    // Read endpoints stay as they are: a role-less token (full or read-only scope) still reads.
+    [Test]
+    [Arguments(CommonConstants.OctoApiFullAccess)]
+    [Arguments(CommonConstants.OctoApiReadOnly)]
+    public async Task ReadEndpoint_RolelessToken_Enforce_StillPasses(string scope)
+    {
+        await using var host = await GateHost.StartAsync("Enforce");
+
+        var response = await host.SendAsync("/read", Caller.Service("roleless-client").WithScope(scope));
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(host.ReadExecutions).IsEqualTo(1);
+    }
+
+    // The scope half is not staged: a read-only token never writes, in either mode.
+    [Test]
+    [Arguments("LogOnly")]
+    [Arguments("Enforce")]
+    public async Task ReadOnlyScope_WithTheRole_Is403InEveryMode(string mode)
+    {
+        await using var host = await GateHost.StartAsync(mode);
+
+        var response = await host.SendAsync("/write",
+            Caller.Service("reader", CommonConstants.CommunicationManagementRole).WithScope(CommonConstants.OctoApiReadOnly));
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        await Assert.That(json.RootElement.GetProperty("message").GetString()!).Contains(CommonConstants.OctoApiFullAccess);
+        await Assert.That(host.WriteExecutions).IsEqualTo(0);
+    }
+
+    // Staging: without configuration (and in LogOnly) the role-less caller still passes, as before the change.
+    [Test]
+    [Arguments(null)]
+    [Arguments("LogOnly")]
+    public async Task RolelessToken_LogOnlyOrUnconfigured_StillPasses(string? mode)
+    {
+        await using var host = await GateHost.StartAsync(mode);
+
+        var response = await host.SendAsync("/write", Caller.Service("roleless-client"));
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(host.WriteExecutions).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task Options_DefaultIsLogOnly()
+    {
+        await Assert.That(new CommunicationWriteAuthorizationOptions().Mode)
+            .IsEqualTo(CommunicationWriteAuthorizationMode.LogOnly);
+    }
+
+    [Test]
+    public async Task CallerDescription_NamesKindClientAndRoles_AndSanitizes()
+    {
+        var principal = new ClaimsPrincipal(new ClaimsIdentity(
+            Caller.Service("bad'client\nx", CommonConstants.DashboardViewerRole).WithTenant(Tenant).Claims, "Bearer"));
+
+        var text = CommunicationWriteRoleHandler.Describe(principal, null);
+
+        await Assert.That(text).Contains("service token");
+        await Assert.That(text).Contains(CommonConstants.DashboardViewerRole);
+        await Assert.That(text).Contains($"token tenant '{Tenant}'");
+        await Assert.That(text).DoesNotContain("\n");
+        await Assert.That(text).DoesNotContain("bad'client");
+    }
+
+    private static async Task AssertRoleRefusalAsync(HttpResponseMessage response)
+    {
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        await Assert.That(json.RootElement.GetProperty("code").GetString())
+            .IsEqualTo(CommunicationWriteAuthorization.RoleRequiredErrorCode);
+        var message = json.RootElement.GetProperty("message").GetString()!;
+        await Assert.That(message).Contains(CommonConstants.CommunicationManagementRole);
+        await Assert.That(message).Contains(CommonConstants.TenantManagementRole);
+    }
+
+    /// <summary>The claims of a test token; sent to the stand-in handler as a JSON header.</summary>
+    private sealed class Caller
+    {
+        private readonly List<Claim> _claims = [];
+
+        public IReadOnlyList<Claim> Claims => _claims;
+
+        public static Caller Service(string clientId, params string[] roles)
+        {
+            var caller = new Caller();
+            caller._claims.Add(new Claim("client_id", clientId));
+            caller._claims.Add(new Claim("scope", CommonConstants.OctoApiFullAccess));
+            caller._claims.AddRange(roles.Select(r => new Claim("role", r)));
+            return caller;
+        }
+
+        public static Caller User(string subject, params string[] roles)
+        {
+            var caller = Service("octo-studio", roles);
+            caller._claims.Add(new Claim("sub", subject));
+            return caller;
+        }
+
+        public Caller WithScope(string scope)
+        {
+            _claims.RemoveAll(c => c.Type == "scope");
+            _claims.Add(new Claim("scope", scope));
+            return this;
+        }
+
+        public Caller WithTenant(string tenantId)
+        {
+            _claims.Add(new Claim("tenant_id", tenantId));
+            return this;
+        }
+
+        public void Add(Claim claim) => _claims.Add(claim);
+
+        public string ToHeader() =>
+            JsonSerializer.Serialize(_claims.Select(c => new[] { c.Type, c.Value }));
+    }
+
+    private sealed class TestBearerHandler(
+        IOptionsMonitor<AuthenticationSchemeOptions> options,
+        ILoggerFactory logger,
+        UrlEncoder encoder)
+        : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
+    {
+        public const string SchemeName = "TestBearer";
+
+        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+        {
+            var pairs = JsonSerializer.Deserialize<string[][]>(Request.Headers["X-Claims"].ToString()) ?? [];
+            var claims = pairs.Select(p => new Claim(p[0], p[1]));
+            return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(
+                new ClaimsPrincipal(new ClaimsIdentity(claims, "Bearer", "name", "role")), SchemeName)));
+        }
+    }
+
+    private sealed class GateHost : IAsyncDisposable
+    {
+        private readonly WebApplication _app;
+        private HttpClient? _client;
+        private int _writes;
+        private int _reads;
+
+        private GateHost(WebApplication app) => _app = app;
+
+        public int WriteExecutions => _writes;
+        public int ReadExecutions => _reads;
+
+        public static async Task<GateHost> StartAsync(string? mode)
+        {
+            var builder = WebApplication.CreateBuilder();
+            builder.WebHost.UseTestServer();
+            if (mode != null)
+            {
+                builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    [$"{CommunicationWriteAuthorizationOptions.SectionName}:Mode"] = mode
+                });
+            }
+
+            builder.Services.AddAuthentication(TestBearerHandler.SchemeName)
+                .AddScheme<AuthenticationSchemeOptions, TestBearerHandler>(TestBearerHandler.SchemeName, null);
+            builder.Services.AddAuthorization(o => o.AddCommunicationAuthorizationPolicies());
+            builder.Services.AddOctoTenantRoleAuthorization();
+            builder.Services.AddCommunicationWriteAuthorization(builder.Configuration);
+
+            var app = builder.Build();
+            var host = new GateHost(app);
+            app.UseRouting();
+            app.UseAuthentication();
+            app.UseAuthorization();
+            app.MapPost("/write", () =>
+            {
+                Interlocked.Increment(ref host._writes);
+                return Results.Ok();
+            }).RequireAuthorization(Constants.TenantCommunicationApiReadWritePolicy);
+            app.MapPost("/read", () =>
+            {
+                Interlocked.Increment(ref host._reads);
+                return Results.Ok();
+            }).RequireAuthorization(Constants.TenantCommunicationApiReadOnlyPolicy);
+
+            await app.StartAsync();
+            host._client = app.GetTestClient();
+            return host;
+        }
+
+        public Task<HttpResponseMessage> SendAsync(string path, Caller caller)
+        {
+            var request = new HttpRequestMessage(HttpMethod.Post, path);
+            request.Headers.TryAddWithoutValidation("Authorization", "Bearer not-a-real-token");
+            request.Headers.TryAddWithoutValidation("X-Claims", caller.ToHeader());
+            return _client!.SendAsync(request);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _client?.Dispose();
+            await _app.StopAsync();
+            await _app.DisposeAsync();
+        }
+    }
+}

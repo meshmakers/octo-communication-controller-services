@@ -77,6 +77,28 @@ internal class SetPipelineDebuggingAsyncTests : AdapterServiceTestsBase
     }
 
     [Test]
+    public async Task SetPipelineDebuggingAsync_AdapterOnline_RePushesWithoutTouchingTheTriggerSchedule()
+    {
+        var rtAdapter = RtEntityCreator.CreateAdapter();
+        var rtDataFlow = RtEntityCreator.CreateDataFlow();
+        var rtPipeline = RtEntityCreator.CreatePipeline();
+        rtPipeline.DeploymentState = RtDeploymentStateEnum.Deployed;
+        rtPipeline.IsDebuggingEnabled = true;
+        ArrangeOnlineAdapter(rtAdapter, rtDataFlow, rtPipeline);
+
+        var appliedLive = await AdapterService.SetPipelineDebuggingAsync(
+            TenantId, rtPipeline.ToRtEntityId(), true);
+
+        using var _ = Assert.Multiple();
+        await Assert.That(appliedLive).IsTrue();
+        await AdapterHubCallbacks.Received(1).AdapterConfigurationUpdatedAsync(TenantId,
+            Arg.Any<AdapterConfigurationDto>());
+        await TriggerManagementService.DidNotReceiveWithAnyArgs().SchedulePipelinesAsync(default!, default!);
+        await TriggerManagementService.DidNotReceiveWithAnyArgs().UnschedulePipelinesAsync(default!, default!);
+        await TriggerManagementService.DidNotReceiveWithAnyArgs().UpdateScheduleAsync(default!);
+    }
+
+    [Test]
     public async Task SetPipelineDebuggingAsync_AdapterOffline_PersistsOnlyAndReturnsFalse()
     {
         // Do NOT register the adapter in the tenant cache -> DeployDataFlowAsync throws AdapterNotLoaded.

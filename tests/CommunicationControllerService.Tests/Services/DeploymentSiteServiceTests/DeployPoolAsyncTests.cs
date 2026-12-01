@@ -584,6 +584,61 @@ internal class DeployPoolAsyncTests : PoolServiceTestsBase
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task DeployWorkloadAsync_HostnameOfAnotherTenant_IsRefusedBeforeNotify(bool isReconciliation)
+    {
+        // AB#10305: the guard's refusal stops the deploy and the reconcile before anything reaches the operator.
+        var (_, application) = await GivenCloudPoolWithApplication(receivesClusterSecrets: false);
+        application.IngressEnabled = true;
+        application.Hostname = "data-other.prod-1.octo-mesh.com";
+        HostnameClaimGuard.CheckAsync(TenantId, application, Arg.Any<CancellationToken>())
+            .Returns(new HostnameClaimCheck(
+                "the hostname 'data-other.prod-1.octo-mesh.com' is reserved for the data app of tenant 'other'", null));
+
+        CommunicationRepository.ClearReceivedCalls();
+
+        var ex = await Assert.ThrowsAsync<Exception>(async () =>
+            await DeploymentSiteService.DeployWorkloadAsync(TenantId, application.RtId, isReconciliation));
+
+        await Assert.That(ex!.Message).Contains("reserved for the data app");
+        await OperatorConnectionManager.DidNotReceiveWithAnyArgs()
+            .NotifyWorkloadDeployedAsync(Arg.Any<WorkloadDeployedDto>());
+        // A refusal never writes a deployment state (any setter, any state): Error or Pending would make the refused
+        // claim an active one and let a refused squatter block the real owner.
+        await Assert.That(DeploymentStateWrites()).IsEmpty();
+    }
+
+    private List<string> DeploymentStateWrites() =>
+        CommunicationRepository.ReceivedCalls()
+            .Select(c => c.GetMethodInfo().Name)
+            .Where(n => n.EndsWith("DeploymentStateAsync", StringComparison.Ordinal))
+            .ToList();
+
+    [Test]
+    public async Task DeployWorkloadAsync_HostnameOwnersUnreadable_IsRefusedWithoutMarkingTheWorkloadFailed()
+    {
+        // AB#10305: a transient read failure of another tenant fails closed but keeps the state, so a Pending
+        // workload is retried by the next reconcile instead of dropping to Error.
+        var (_, application) = await GivenCloudPoolWithApplication(receivesClusterSecrets: false);
+        application.IngressEnabled = true;
+        application.Hostname = "shop.prod-1.octo-mesh.com";
+        application.DeploymentState = RtDeploymentStateEnum.Pending;
+        HostnameClaimGuard.CheckAsync(TenantId, application, Arg.Any<CancellationToken>())
+            .Returns(new HostnameClaimCheck(null, "the owners of its public hostname(s) cannot be checked right now"));
+
+        CommunicationRepository.ClearReceivedCalls();
+
+        var ex = await Assert.ThrowsAsync<Exception>(async () =>
+            await DeploymentSiteService.DeployWorkloadAsync(TenantId, application.RtId, isReconciliation: true));
+
+        await Assert.That(ex!.Message).Contains("cannot be checked");
+        await OperatorConnectionManager.DidNotReceiveWithAnyArgs()
+            .NotifyWorkloadDeployedAsync(Arg.Any<WorkloadDeployedDto>());
+        await Assert.That(DeploymentStateWrites()).IsEmpty();
+    }
+
+    [Test]
     public async Task DeployWorkloadAsync_AdapterIngressDisabledNoHostname_DtoHostnameIsNull()
     {
         // Default values: IngressEnabled=false, Hostname is blank. Controller
