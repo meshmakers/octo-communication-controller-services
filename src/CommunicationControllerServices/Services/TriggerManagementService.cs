@@ -754,9 +754,9 @@ internal class TriggerManagementService(
         return ofFlow;
     }
 
-    private static OctoObjectId ParseRtId(string text, string kind)
+    private static OctoObjectId ParseRtId(string? text, string kind)
     {
-        if (!OctoObjectId.TryParse(text, out var rtId))
+        if (text is null || !OctoObjectId.TryParse(text, out var rtId))
         {
             throw PipelineTriggerSelectionException.Invalid(
                 $"Not a valid {kind} RtId (24 hexadecimal characters): '{Shorten(text)}'. Nothing was changed.");
@@ -765,7 +765,7 @@ internal class TriggerManagementService(
         return rtId;
     }
 
-    private static string Shorten(string text) => text.Length <= 40 ? text : text[..40] + "...";
+    private static string Shorten(string? text) => text is null ? "(null)" : text.Length <= 40 ? text : text[..40] + "...";
 
     /// <summary>
     ///     AB#9387: removes the recurring sends of the selected triggers by schedule id instead of the tenant's whole schedule

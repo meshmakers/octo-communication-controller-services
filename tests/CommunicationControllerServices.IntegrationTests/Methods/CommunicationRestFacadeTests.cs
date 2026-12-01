@@ -631,6 +631,29 @@ public sealed class CommunicationRestFacadeTests(CommunicationControllerFixture 
     }
 
     /// <summary>
+    ///     AB#5701: the REST contract "no body = every trigger" holds end to end after the method path refuses an all-null
+    ///     parameter record: the facade sends <c>{}</c> for a request without a body, and the handler reads it as the
+    ///     tenant-wide call (method path with the role, direct path without it).
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARestCallWithoutABody_IsTheTenantWideCall_OnBothPaths(bool withRole)
+    {
+        var user = Caller(withRole ? [CommunicationManagement] : ["Development"]);
+
+        var deploy = await Trigger(user).DeployTrigger();
+        var undeploy = await Trigger(user).UndeployTrigger();
+
+        StatusOf(deploy).Should().Be(StatusCodes.Status204NoContent);
+        StatusOf(undeploy).Should().Be(StatusCodes.Status204NoContent);
+        await _trigger.Received(1).UpdateScheduleAsync(TenantId);
+        await _trigger.Received(1).RemoveScheduleAsync(TenantId);
+        await _trigger.DidNotReceive().UpdateScheduleAsync(Arg.Any<string>(), Arg.Any<PipelineTriggerSelection>());
+        await _trigger.DidNotReceive().RemoveScheduleAsync(Arg.Any<string>(), Arg.Any<PipelineTriggerSelection>());
+    }
+
+    /// <summary>
     ///     Abuse case of AB#9050: a caller with the declared role but a token of another tenant deploys nothing - not in the
     ///     route tenant, not in the token's tenant (every service call names a tenant; none happened).
     /// </summary>

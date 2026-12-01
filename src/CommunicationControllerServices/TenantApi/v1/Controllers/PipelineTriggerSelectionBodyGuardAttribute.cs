@@ -47,7 +47,9 @@ public sealed class PipelineTriggerSelectionBodyGuardAttribute : Attribute, IAsy
         var request = context.HttpContext.Request;
         request.EnableBuffering();
         string body;
-        using (var reader = new StreamReader(request.Body, Encoding.UTF8, detectEncodingFromByteOrderMarks: false,
+        // An encoding without preamble: StreamReader would otherwise drop a leading byte order mark silently, and a body that
+        // is only a BOM would read as "no body", the tenant-wide call.
+        using (var reader = new StreamReader(request.Body, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: false,
                    bufferSize: 4096, leaveOpen: true))
         {
             body = await reader.ReadToEndAsync(context.HttpContext.RequestAborted);
@@ -55,14 +57,15 @@ public sealed class PipelineTriggerSelectionBodyGuardAttribute : Attribute, IAsy
 
         request.Body.Position = 0;
 
-        // No body at all: the documented way to act on every trigger of the tenant.
+        // No body at all (no byte, whatever Content-Length says): the documented way to act on every trigger of the tenant.
         if (body.Length == 0)
         {
             await next();
             return;
         }
 
-        var refusal = Check(body);
+        // A leading BOM is allowed before a selection; a body that is only a BOM is no JSON object (Check refuses "").
+        var refusal = Check(body.TrimStart('﻿'));
         if (refusal is not null)
         {
             context.Result = new BadRequestObjectResult(new ErrorResponse { ErrorMessage = refusal });

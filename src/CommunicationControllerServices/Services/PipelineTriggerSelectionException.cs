@@ -12,9 +12,10 @@ public sealed class PipelineTriggerSelectionException : Exception
     }
 
     /// <summary>
-    ///     <c>true</c>: the selected pipeline or data flow exists but has no triggers
-    ///     (<c>PIPELINE_TRIGGERS_SELECTION_EMPTY</c>); <c>false</c>: the selection itself is invalid
-    ///     (<c>PIPELINE_TRIGGERS_SELECTION_INVALID</c>).
+    ///     <c>true</c>: the selected pipeline or data flow exists but has no triggers (parameter <c>reason</c>
+    ///     <c>selection-empty</c>); <c>false</c>: the selection itself is invalid (<c>reason</c> <c>selection-invalid</c>). Both
+    ///     on the declared <c>PIPELINE_TRIGGERS_DEPLOY_FAILED</c> / <c>PIPELINE_TRIGGERS_UNDEPLOY_FAILED</c>; there are no codes
+    ///     of their own.
     /// </summary>
     public bool IsEmpty { get; }
 

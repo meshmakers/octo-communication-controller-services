@@ -108,6 +108,11 @@ only a request **without a body** acts on every trigger. A body with a member th
 `triggerIds`, also next to a valid member), an object that sets no member (`{}`, every member `null`), invalid JSON or JSON
 that is no object (`null`, an array, a string, whitespace) answers 400 with an `ErrorResponse` and changes nothing; member
 names compare case-insensitively, as model binding does. The action refuses a bound selection without members as well.
+The guard reads the bytes of the body, whatever `Content-Length` says (a chunked body is checked the same way); a body
+that is only a byte order mark is no JSON object (400), a BOM before a selection is allowed. A known member of the wrong
+JSON type (`{"pipelineRtId":123}`) fails model binding and `[ApiController]` answers 400; duplicate keys bind the last
+value, and when that leaves no member the action answers 400. `PipelineTriggerSelectionHttpTests` drives these cases
+through a real MVC pipeline.
 octo-sdk's REST client and the Studio send no body for the tenant-wide call.
 
 On both paths a token whose `tenant_id` does not name the route tenant (or has none) is answered `403` with

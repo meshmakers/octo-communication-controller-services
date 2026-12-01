@@ -1,4 +1,5 @@
 using static Meshmakers.Octo.Backend.CommunicationControllerServices.Methods.Service.PipelineTriggerSelectionSupport;
+using System.Text.Json;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
 using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.System.Communication.v4;
 using Meshmakers.Octo.Services.Infrastructure.Services;
@@ -285,6 +286,80 @@ internal static class PipelineTriggerSelectionSupport
     public static Task UndeployAsync(ITriggerManagementService service, string tenantId, PipelineTriggerSelection selection) =>
         selection.IsAll ? service.RemoveScheduleAsync(tenantId) : service.RemoveScheduleAsync(tenantId, selection);
 
+    /// <summary>The parameter names of the selection (case-insensitive, as <c>CkMethodJson</c> reads them).</summary>
+    internal static readonly IReadOnlySet<string> SelectionParameters =
+        new HashSet<string>(["triggerRtIds", "pipelineRtId", "dataFlowRtId"], StringComparer.OrdinalIgnoreCase);
+
+    internal const string UnknownParameterMessage =
+        "The call has a parameter other than triggerRtIds, pipelineRtId and dataFlowRtId; nothing was changed. To act on " +
+        "every trigger of the tenant, call the method without parameters.";
+
+    internal const string NoParameterMessage =
+        "The call sets none of triggerRtIds, pipelineRtId and dataFlowRtId to a value; nothing was changed. To act on every " +
+        "trigger of the tenant, call the method without parameters.";
+
+    /// <summary>
+    ///     AB#5701: fail-closed check of the raw parameters of <c>DeployAll-1</c> / <c>UndeployAll-1</c>, before the selection is
+    ///     read. The parameter record ignores unknown members, so a misspelled parameter (<c>{"triggerIds":[...]}</c>) would
+    ///     read as no selection and act on every trigger of the tenant; the GraphQL schema refuses it, other transports (bus,
+    ///     in-process, pipeline) do not. Refused: a member that is no selection parameter, and an object whose members are all
+    ///     <c>null</c>. Only parameters without any member (<c>{}</c>, empty, as the generated clients and the 4.19 document
+    ///     send them) act on every trigger, as before. A payload that is no JSON object never gets here (the host answers
+    ///     <c>METHOD_VALIDATION_FAILED</c> when it cannot read the parameter record).
+    /// </summary>
+    /// <returns>The refusal text, or <c>null</c> when the parameters may be read as a selection.</returns>
+    internal static string? RawSelectionRefusal(string? parametersJson)
+    {
+        if (string.IsNullOrWhiteSpace(parametersJson))
+        {
+            return null;
+        }
+
+        JsonDocument document;
+        try
+        {
+            document = JsonDocument.Parse(parametersJson);
+        }
+        catch (JsonException)
+        {
+            return null; // the host refused it already; nothing is read from it
+        }
+
+        using (document)
+        {
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
+
+            var members = 0;
+            var setsAMember = false;
+            foreach (var member in document.RootElement.EnumerateObject())
+            {
+                if (!SelectionParameters.Contains(member.Name))
+                {
+                    return UnknownParameterMessage;
+                }
+
+                members++;
+                setsAMember |= member.Value.ValueKind != JsonValueKind.Null;
+            }
+
+            return members == 0 || setsAMember ? null : NoParameterMessage;
+        }
+    }
+
+    /// <summary>
+    ///     The method parameters of a REST call without a body: an object without any member (<c>{}</c>), which
+    ///     <see cref="RawSelectionRefusal" /> lets through as every trigger. The generated parameter records serialize every
+    ///     member, also <c>null</c> ones, and an object whose members are all <c>null</c> is refused.
+    /// </summary>
+    internal static readonly object NoSelectionParameters = new Dictionary<string, object?>();
+
+    /// <summary>The declared error for <see cref="RawSelectionRefusal" />'s refusal (<c>reason</c> selection-invalid).</summary>
+    public static CkMethodOutcome RawSelectionFailure(string code, string refusal) =>
+        SelectionFailure(code, PipelineTriggerSelectionException.Invalid(refusal));
+
     /// <summary>Parameter <c>reason</c> of a refused selection.</summary>
     public const string SelectionInvalid = "selection-invalid";
 
@@ -324,6 +399,11 @@ internal sealed class PipelineTriggerDeployAllHandler(
         using var methodCaller = CommunicationMethodCaller.Begin(context);
         try
         {
+            if (RawSelectionRefusal(context.Request.ParametersJson) is { } refusal)
+            {
+                return RawSelectionFailure(CommunicationMethodErrors.PipelineTriggersDeployFailed, refusal);
+            }
+
             await DeployAsync(triggerManagementService, context.TenantId, SelectionOf(context.Parameters))
                 .ConfigureAwait(false);
             return CkMethodOutcome.Ok();
@@ -360,6 +440,11 @@ internal sealed class PipelineTriggerUndeployAllHandler(
         using var methodCaller = CommunicationMethodCaller.Begin(context);
         try
         {
+            if (RawSelectionRefusal(context.Request.ParametersJson) is { } refusal)
+            {
+                return RawSelectionFailure(CommunicationMethodErrors.PipelineTriggersUndeployFailed, refusal);
+            }
+
             await UndeployAsync(triggerManagementService, context.TenantId, SelectionOf(context.Parameters))
                 .ConfigureAwait(false);
             return CkMethodOutcome.Ok();

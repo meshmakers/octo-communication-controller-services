@@ -70,11 +70,15 @@ public class PipelineTriggerController : ControllerBase
             new CommunicationMethodCall(PipelineTriggerCkTypeId, SystemCommunicationCkIds.PipelineTriggerDeployAllMethodId,
                 nameof(DeployTrigger))
             {
-                Parameters = new PipelineTriggerDeployAllParameters
-                {
-                    TriggerRtIds = selection?.TriggerRtIds?.ToList(), PipelineRtId = selection?.PipelineRtId,
-                    DataFlowRtId = selection?.DataFlowRtId
-                }
+                // AB#5701: no body = parameters without any member ({}), the only form the method reads as every
+                // trigger; a record with all members null is refused on the method path (fail closed)
+                Parameters = selection is null
+                    ? PipelineTriggerSelectionSupport.NoSelectionParameters
+                    : new PipelineTriggerDeployAllParameters
+                    {
+                        TriggerRtIds = selection.TriggerRtIds?.ToList(), PipelineRtId = selection.PipelineRtId,
+                        DataFlowRtId = selection.DataFlowRtId
+                    }
             },
             User, BearerOf(HttpContext),
             response => response.Success
@@ -138,11 +142,15 @@ public class PipelineTriggerController : ControllerBase
             new CommunicationMethodCall(PipelineTriggerCkTypeId,
                 SystemCommunicationCkIds.PipelineTriggerUndeployAllMethodId, nameof(UndeployTrigger))
             {
-                Parameters = new PipelineTriggerUndeployAllParameters
-                {
-                    TriggerRtIds = selection?.TriggerRtIds?.ToList(), PipelineRtId = selection?.PipelineRtId,
-                    DataFlowRtId = selection?.DataFlowRtId
-                }
+                // AB#5701: no body = parameters without any member ({}), the only form the method reads as every
+                // trigger; a record with all members null is refused on the method path (fail closed)
+                Parameters = selection is null
+                    ? PipelineTriggerSelectionSupport.NoSelectionParameters
+                    : new PipelineTriggerUndeployAllParameters
+                    {
+                        TriggerRtIds = selection.TriggerRtIds?.ToList(), PipelineRtId = selection.PipelineRtId,
+                        DataFlowRtId = selection.DataFlowRtId
+                    }
             },
             User, BearerOf(HttpContext),
             response => response.Success

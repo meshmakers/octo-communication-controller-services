@@ -82,6 +82,89 @@ public sealed partial class CommunicationMethodHostTests
         await _trigger.DidNotReceive().UpdateScheduleAsync(Arg.Any<string>(), Arg.Any<PipelineTriggerSelection>());
     }
 
+    public static TheoryData<string, string, string> MethodParameterAbuse() => new()
+    {
+        // method id, raw parameters JSON, expected refusal
+        { SystemCommunicationCkIds.PipelineTriggerDeployAllMethodId, """{"triggerIds":["65a1f0c2e4b0a1b2c3d4e5f6"]}""", PipelineTriggerSelectionSupport.UnknownParameterMessage },
+        { SystemCommunicationCkIds.PipelineTriggerUndeployAllMethodId, """{"triggerIds":["65a1f0c2e4b0a1b2c3d4e5f6"]}""", PipelineTriggerSelectionSupport.UnknownParameterMessage },
+        { SystemCommunicationCkIds.PipelineTriggerDeployAllMethodId, """{"pipelineRtId":"65a1f0c2e4b0a1b2c3d4e5f6","dataFlowId":"65a1f0c2e4b0a1b2c3d4e5f7"}""", PipelineTriggerSelectionSupport.UnknownParameterMessage },
+        { SystemCommunicationCkIds.PipelineTriggerUndeployAllMethodId, """{"pipelineRtId":"65a1f0c2e4b0a1b2c3d4e5f6","dataFlowId":"65a1f0c2e4b0a1b2c3d4e5f7"}""", PipelineTriggerSelectionSupport.UnknownParameterMessage },
+        { SystemCommunicationCkIds.PipelineTriggerDeployAllMethodId, """{"triggerRtIds":null,"pipelineRtId":null,"dataFlowRtId":null}""", PipelineTriggerSelectionSupport.NoParameterMessage },
+        { SystemCommunicationCkIds.PipelineTriggerUndeployAllMethodId, """{"triggerRtIds":null,"pipelineRtId":null,"dataFlowRtId":null}""", PipelineTriggerSelectionSupport.NoParameterMessage },
+        { SystemCommunicationCkIds.PipelineTriggerDeployAllMethodId, """{"dataFlowRtId":null}""", PipelineTriggerSelectionSupport.NoParameterMessage },
+        { SystemCommunicationCkIds.PipelineTriggerUndeployAllMethodId, """{"PIPELINERTID":null}""", PipelineTriggerSelectionSupport.NoParameterMessage }
+    };
+
+    [Theory]
+    [MemberData(nameof(MethodParameterAbuse))]
+    public async Task AMethodCall_WithAnUnknownParameterOrOnlyNullParameters_IsRefused_AndNoServiceIsCalled(string methodId,
+        string parametersJson, string refusal)
+    {
+        // AB#5701: the parameter record ignores unknown members, so without the raw check a misspelled parameter or an
+        // all-null call would read as "no selection" and act on every trigger of the tenant (the REST guard's abuse cases on
+        // the method path; GraphQL refuses an unknown field, the bus, in-process and pipeline transports do not).
+        var response = await InvokeRawAsync(methodId, parametersJson);
+
+        response.Success.Should().BeFalse();
+        response.Error!.Code.Should().Be(methodId == SystemCommunicationCkIds.PipelineTriggerDeployAllMethodId
+            ? "PIPELINE_TRIGGERS_DEPLOY_FAILED"
+            : "PIPELINE_TRIGGERS_UNDEPLOY_FAILED");
+        response.Error.Parameters[CommunicationRestFacade.ReasonParameter].Should()
+            .Be(PipelineTriggerSelectionSupport.SelectionInvalid);
+        response.Error.Parameters["message"].Should().Be(refusal);
+        _trigger.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("PipelineTrigger.DeployAll-1", "{}")]
+    [InlineData("PipelineTrigger.UndeployAll-1", "{}")]
+    [InlineData("PipelineTrigger.DeployAll-1", "")]
+    [InlineData("PipelineTrigger.UndeployAll-1", "   ")]
+    public async Task AMethodCall_WithoutAnyParameter_StillActsOnEveryTrigger(string method, string parametersJson)
+    {
+        // The 4.19 document and the generated clients (omitted optional parameters are not sent) send no member.
+        var response = await InvokeRawAsync("System.Communication/" + method, parametersJson);
+
+        response.Success.Should().BeTrue();
+        if (method.StartsWith("PipelineTrigger.DeployAll", StringComparison.Ordinal))
+        {
+            await _trigger.Received(1).UpdateScheduleAsync(TenantId);
+        }
+        else
+        {
+            await _trigger.Received(1).RemoveScheduleAsync(TenantId);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARestCallWithoutABody_SendsTheMethodParametersWithoutAnyMember(bool deploy)
+    {
+        // The REST facade's method parameters for "no body" must be {} (an all-null record is refused on the method path).
+        var json = System.Text.Json.JsonSerializer.Serialize(PipelineTriggerSelectionSupport.NoSelectionParameters,
+            PipelineTriggerSelectionSupport.NoSelectionParameters.GetType(), Meshmakers.Octo.Services.Methods.CkMethodJson.Options);
+
+        json.Should().Be("{}");
+        PipelineTriggerSelectionSupport.RawSelectionRefusal(json).Should().BeNull();
+        var rest = deploy
+            ? await PipelineTriggerController().DeployTrigger()
+            : await PipelineTriggerController().UndeployTrigger();
+        rest.Should().BeOfType<NoContentResult>();
+    }
+
+    private Task<CkMethodResponse> InvokeRawAsync(string methodId, string parametersJson) =>
+        Invoker.InvokeAsync(new CkMethodRequest(TenantId)
+        {
+            InvocationId = Guid.NewGuid(),
+            MethodId = methodId,
+            CkTypeId = methodId[..methodId.LastIndexOf('.')],
+            TargetRtId = null,
+            ParametersJson = parametersJson,
+            CallerAccessToken = Token(),
+            DeadlineUtc = DateTime.UtcNow.AddSeconds(30)
+        }, TestContext.Current.CancellationToken);
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

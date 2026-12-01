@@ -214,6 +214,9 @@ internal class SelectedScheduleTests : TriggerManagementServiceTestsBase
         yield return () => new SelectionCase("unknown trigger id (or one of another tenant)",
             t => new PipelineTriggerSelection(TriggerRtIds:
                 [t._tA1.RtId.ToString(), OctoObjectId.GenerateNewId().ToString()]));
+        // AB#5701 (Teiresias): triggerRtIds [null] used to end in a NullReferenceException and a generic error
+        yield return () => new SelectionCase("a null trigger id",
+            t => new PipelineTriggerSelection(TriggerRtIds: [t._tA1.RtId.ToString(), null!]));
         yield return () => new SelectionCase("a pipeline id given as trigger id",
             t => new PipelineTriggerSelection(TriggerRtIds: [t._pA.RtId.ToString()]));
         yield return () => new SelectionCase("unknown pipeline",
