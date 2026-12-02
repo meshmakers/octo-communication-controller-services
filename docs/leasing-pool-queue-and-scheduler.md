@@ -177,12 +177,10 @@ has nobody waiting at that instant; dropping it would leave the member it just f
 tick — precisely the latency this removes.
 
 The gap is measured with `Stopwatch`, not the wall clock and not an injected `TimeProvider`: it is a
-duration, so it must be monotonic, and `TimeProvider` is registered nowhere in this service — taking
-it as a dependency would be a startup failure the compiler cannot see. `LeaseSchedulerService` itself reads
-its instants (idle window, depth samples, topology age) from an optional `TimeProvider` constructor
-parameter that defaults to the system clock, the pattern `DeploymentSiteService` uses, so the service still
-starts with nothing registered; its unit tests pass a clock they advance (`AdvanceClock`) instead of
-waiting.
+duration, so it must be monotonic. `LeaseSchedulerService` itself reads its instants (idle window, depth
+samples, topology age) from an optional `TimeProvider` constructor parameter: in the service DI injects the
+`TimeProvider.System` that `Program.cs` registers, a construction outside DI gets the system clock as the
+default, and its unit tests pass a clock they advance (`AdvanceClock`) instead of waiting.
 
 Tests: `Services/LeaseSchedulerWakeSignalTests` (coalescing, the pending permit, re-arming, disposal),
 the wake cases in `Services/LeaseServiceTests/ReleaseAndDisconnectTests` (clean, failed, drained,
