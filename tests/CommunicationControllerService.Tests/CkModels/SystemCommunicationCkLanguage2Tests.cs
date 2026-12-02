@@ -31,24 +31,26 @@ internal class SystemCommunicationCkLanguage2Tests
     }
 
     [Test]
-    public async Task EmbeddedModel_IsSystemCommunication_4_21_0_OnCkLanguage2_WithTheCkV2MinEngineVersion()
+    public async Task EmbeddedModel_IsSystemCommunication_4_22_0_OnCkLanguage2_WithTheWriteAccessMinEngineVersion()
     {
         var root = await LoadEmbeddedSystemCommunicationAsync();
 
         // 4.17.0 adds the Adapter / DeployableWorkload / AdapterPool methods, 4.18.0 the Pipeline / DataFlow /
         // chart-version methods, 4.19.0 the deployment site / workload deploy / pool scale / trigger methods (Minor each),
-        // 4.20.0 the optional Secret AiConfiguration.ProviderEndpoint, 4.21.0 the type PostgreSqlConfiguration. Sensitive
-        // parameters, no sensitive result, no execution.mode and no dataAccess, so the minimum engine version stays.
-        await Assert.That(root.ModelId.ToString()).IsEqualTo("System.Communication-4.21.0");
+        // 4.20.0 the optional Secret AiConfiguration.ProviderEndpoint, 4.21.0 the type PostgreSqlConfiguration, 4.22.0 the
+        // writeAccess blocks on DeployableWorkload and HelmRepositoryConfiguration.
+        await Assert.That(root.ModelId.ToString()).IsEqualTo("System.Communication-4.22.0");
         await Assert.That(root.CkLanguage).IsEqualTo(2);
         // The compiler stamps minEngineVersion for a ckLanguage 2 model; the sources never set it. It is the maximum of
         // the model's own features and of its dependencies (CatalogModelResolver). System.Communication itself needs
         // only 3.5.1, but System.Bot (dependency [3.4,4.0)) carries 3.5.67 since its async Dump method (AB#8445,
-        // execution.mode), so the compiled model carries 3.5.67. Pinned exactly: a higher value means every service below
-        // it can no longer import System.Communication. A feature or dependency that raises it is a deliberate rollout
-        // decision and updates this assertion (AB#8773).
+        // execution.mode), so the compiled model carried 3.5.67 up to 4.21.0. 4.22.0 declares writeAccess, which needs
+        // 3.5.71 (CkEngineVersion.WriteAccessMinEngineVersion): an older engine must refuse the model instead of ignoring
+        // the restriction. Pinned exactly: a higher value means every service below it can no longer import
+        // System.Communication. A feature or dependency that raises it is a deliberate rollout decision and updates this
+        // assertion.
         await Assert.That(root.MinEngineVersion).IsNotNull();
-        await Assert.That(Version.Parse(root.MinEngineVersion!)).IsEqualTo(new Version(3, 5, 67));
+        await Assert.That(Version.Parse(root.MinEngineVersion!)).IsEqualTo(new Version(3, 5, 71));
     }
 
     /// <summary>
@@ -158,17 +160,50 @@ internal class SystemCommunicationCkLanguage2Tests
     }
 
     /// <summary>
-    ///     4.17.0, 4.18.0 and 4.19.0 carry no acknowledgement (AB#8595, AB#8596, AB#9050): the SecretDefault.Value tightening was released and acknowledged in
-    ///     the published 4.16.0, and an acknowledgement is valid for one release only - keeping it fails the compile gate
-    ///     with OCTO-CK204 against the published baseline. A new acknowledgement is a deliberate decision that updates this test.
+    ///     An acknowledgement is valid for one release only - keeping it fails the compile gate with OCTO-CK204 against the
+    ///     published baseline (4.17.0 to 4.21.0 carried none). 4.22.0 acknowledges exactly its two writeAccess blocks (row T8);
+    ///     the next release removes them. A new acknowledgement is a deliberate decision that updates this test.
     /// </summary>
     [Test]
-    public async Task NoAcknowledgement_IsCarriedOver()
+    public async Task OnlyTheWriteAccessBlocksOfThisRelease_AreAcknowledged()
     {
         var root = await LoadEmbeddedSystemCommunicationAsync();
 
         var acknowledged = root.Compatibility?.Acknowledge?.Select(a => a.Change).ToList() ?? [];
-        await Assert.That(acknowledged).IsEmpty();
+        await Assert.That(acknowledged).IsEquivalentTo(new[]
+        {
+            "Type:DeployableWorkload-1#Modified:writeAccess", "Type:HelmRepositoryConfiguration-1#Modified:writeAccess"
+        });
+    }
+
+    /// <summary>
+    ///     4.22.0: workloads and Helm repositories are written only by signed-in users and client-credentials
+    ///     services. A pipeline session carries no principal kind and is refused (message 144), so no pipeline can rewrite a
+    ///     workload's chart, values, image or ReceivesClusterSecrets, or its chart repository. The block sits on the abstract
+    ///     base and is inherited by Adapter, Application and AdapterPool; a derived type may narrow it but never widen it,
+    ///     so none declares its own. No other type of the model is restricted: a block elsewhere is a deliberate decision
+    ///     that updates this test.
+    /// </summary>
+    [Test]
+    public async Task WorkloadsAndHelmRepositories_AreWritableOnlyByInteractiveAndClientPrincipals()
+    {
+        var root = await LoadEmbeddedSystemCommunicationAsync();
+
+        var restricted = (root.Types ?? []).Where(t => t.WriteAccess != null)
+            .ToDictionary(t => t.TypeId.Name, t => t.WriteAccess!);
+        await Assert.That(restricted.Keys).IsEquivalentTo(new[] { "DeployableWorkload", "HelmRepositoryConfiguration" });
+        foreach (var (typeName, writeAccess) in restricted)
+        {
+            await Assert.That(writeAccess.Principals ?? []).IsEquivalentTo(new[] { "Interactive", "Client" })
+                .Because(typeName);
+            await Assert.That(writeAccess.Channels ?? []).IsEmpty().Because(typeName);
+        }
+
+        foreach (var derived in new[] { "Adapter", "Application", "AdapterPool" })
+        {
+            var type = (root.Types ?? []).Single(t => t.TypeId.Name == derived);
+            await Assert.That(type.DerivedFromCkTypeId?.ToString()).Contains("DeployableWorkload").Because(derived);
+        }
     }
 
     /// <summary>

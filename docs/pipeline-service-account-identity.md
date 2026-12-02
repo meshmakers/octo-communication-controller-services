@@ -97,6 +97,25 @@ gates must surface identically in the Studio, which renders `ErrorResponse.Error
 regardless of status. The message names cause, work item, pipeline, adapter and **both**
 ways out (link the account on the adapter, or set a per-pipeline override).
 
+**Elevation gate** (`AdapterService.EnsurePipelineElevationAuthorizedAsync`, `PipelineElevationInspector`): a pipeline
+with a node on `identity: ServiceAccount` or `System`, or an unrecognised identity, is deployed only by a caller holding
+`UserManagement`; a system-initiated deploy without a caller (blueprint seeds, the post-provisioning re-deploy) passes and
+is logged. Since System.Communication 4.22.0 the gate also counts the nodes that always write on a system session as a
+`System` elevation, whatever their `identity` says: the deprecated `ApplyChanges@1` and `ImportFromExcel@1`. A system
+session is never restricted by a type's `writeAccess`, so without this a pipeline deployed with `CommunicationManagement`
+alone could rewrite a workload or a Helm repository through such a node. It also counts the nodes that call the MCP
+service with the service account's client token as a `ServiceAccount` elevation: `McpToolCall@1` always, and
+`AnthropicAiQuery@1` / `LlmQuery@1` when `mcpServiceAccountConfigName` is set and the MCP calls are not delegated to the
+caller (an explicit `identity: Caller`, or `mcpDelegateToCaller: true`). A client token is admitted to workloads, so such
+a node could rewrite one through the MCP generic entity tools. `DeployPipeline@1` deploys another pipeline through
+the controller as a service account, so the nested deploy is judged by that account's roles instead of the caller's; it
+counts as a `ServiceAccount` elevation too. `ApplyChanges@2` without an identity runs as the caller
+and is not elevated. Switches (section `ServiceAccountGuard`, both default `true`):
+`OCTO_SERVICEACCOUNTGUARD__CHECKELEVATION=false` turns the whole gate off;
+`OCTO_SERVICEACCOUNTGUARD__IMPLICITELEVATION=false` only stops counting these nodes as elevated (the way back to the
+behaviour before 4.22.0, the rest of the gate stays on). Tests:
+`PipelineElevationInspectorTests`, `DeployPipelineElevationGateTests`.
+
 **Not guarded in `DeploymentSiteService.DeployWorkloadAsync`** (documented in place next to the lifecycle validation): that method also validates `Application`s, which execute no
 pipelines; gating it would be circular, because the account is created on this very path, and
 would make every existing tenant's adapter undeployable ahead of the provisioning phase; and an
