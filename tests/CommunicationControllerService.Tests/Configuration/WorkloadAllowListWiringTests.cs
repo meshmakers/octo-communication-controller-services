@@ -5,6 +5,7 @@ using Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Configuration;
 
@@ -30,12 +31,58 @@ internal class WorkloadAllowListWiringTests
 
     private static IWorkloadAllowListGuard GuardFrom(Dictionary<string, string?> values)
     {
+        return Provider(values).GetRequiredService<IWorkloadAllowListGuard>();
+    }
+
+    private static ServiceProvider Provider(Dictionary<string, string?> values)
+    {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(values).Build();
         var services = new ServiceCollection();
-        // The same two registrations as Program.cs.
-        services.Configure<WorkloadAllowListOptions>(configuration.GetSection(WorkloadAllowListOptions.SectionName));
-        services.AddSingleton<IWorkloadAllowListGuard, WorkloadAllowListGuard>();
-        return services.BuildServiceProvider().GetRequiredService<IWorkloadAllowListGuard>();
+        // The same registration as Program.cs.
+        services.AddWorkloadAllowList(configuration);
+        return services.BuildServiceProvider();
+    }
+
+    [Test]
+    [Arguments("Enfroce")]
+    [Arguments("")]
+    [Arguments("0")]
+    [Arguments("1")]
+    [Arguments("2")]
+    [Arguments("false")]
+    [Arguments("LogOnly")]
+    public async Task InvalidMode_StopsTheStart_InsteadOfAuditing(string mode)
+    {
+        using var provider = Provider(new Dictionary<string, string?> { ["WorkloadAllowList:Mode"] = mode });
+
+        // ValidateOnStart: the host runs the startup validator before it serves anything.
+        var refusal = Assert.Throws<Exception>(() => provider.GetRequiredService<IStartupValidator>().Validate());
+
+        await Assert.That(refusal).IsNotNull();
+    }
+
+    [Test]
+    [Arguments("Audit", WorkloadAllowListMode.Audit)]
+    [Arguments(" enforce ", WorkloadAllowListMode.Enforce)]
+    public async Task ValidMode_Starts(string mode, WorkloadAllowListMode expected)
+    {
+        using var provider = Provider(new Dictionary<string, string?> { ["WorkloadAllowList:Mode"] = mode });
+
+        provider.GetRequiredService<IStartupValidator>().Validate();
+
+        await Assert.That(provider.GetRequiredService<IOptions<WorkloadAllowListOptions>>().Value.Mode)
+            .IsEqualTo(expected);
+    }
+
+    [Test]
+    public async Task MissingMode_StartsInAudit()
+    {
+        using var provider = Provider([]);
+
+        provider.GetRequiredService<IStartupValidator>().Validate();
+
+        await Assert.That(provider.GetRequiredService<IOptions<WorkloadAllowListOptions>>().Value.Mode)
+            .IsEqualTo(WorkloadAllowListMode.Audit);
     }
 
     [Test]
@@ -43,10 +90,7 @@ internal class WorkloadAllowListWiringTests
     {
         var code = await ProgramCodeAsync();
 
-        await Assert.That(Regex.IsMatch(code,
-            @"Configure<WorkloadAllowListOptions>\(\s*builder\.Configuration\.GetSection\(WorkloadAllowListOptions\.SectionName\)\)"))
-            .IsTrue();
-        await Assert.That(code).Contains("AddSingleton<IWorkloadAllowListGuard, WorkloadAllowListGuard>()");
+        await Assert.That(code).Contains("builder.Services.AddWorkloadAllowList(builder.Configuration)");
     }
 
     [Test]

@@ -222,7 +222,9 @@ repository entity cannot widen them:
 - `ClusterSecretCharts`: `ReceivesClusterSecrets = true` only for a listed (repository URL, chart name) pair; adapter
   pools stay forced to `false`.
 
-`Mode` is `Audit` by default: nothing changes, every deploy an enforcing controller would refuse is logged as a warning
+`Mode` is `Audit` only while it is unset; any other value than `Audit` or `Enforce` (a typo, `""`, `0`, `false`)
+stops the controller at start with a configuration error, and the guard enforces any mode other than `Audit`. In
+`Audit` nothing changes, every deploy an enforcing controller would refuse is logged as a warning
 `Workload allow-list (Audit): workload '<name>' (<rtId>) would be refused in Enforce - <rule>: <detail>`. That log is
 the inventory a cluster's lists are built from. `Enforce` refuses with an error naming the rule
 (`WorkloadAllowList:HelmRepositories`, `:ImageRegistries`, `:ClusterSecretCharts`); nothing reaches the operator and,
