@@ -51,7 +51,9 @@ Code: `src/CommunicationControllerServices/Methods/Service/`. User guide: `octo-
   the service's own refusal (`DeploymentSiteServiceException`) becomes the declared error with the REST text; any other
   exception is `METHOD_HANDLER_FAILED` (REST 500 as before). The undeploys are declared not idempotent (a repeated call
   answers "not deployed"). `PipelineTrigger.DeployAll` / `UndeployAll` are static (every trigger of the calling tenant) and
-  leave `Deploy-1` free for a later per-trigger method. The deploys are async candidates for F3.6 (the operator reports the
+  leave `Deploy-1` free for a later per-trigger method. Since System.Communication 4.24.0 (AB#9387) both take an optional
+  selection - `triggerRtIds` (StringArray), `pipelineRtId` or `dataFlowRtId` (String), at most one - and then act on the
+  selected triggers only (see "Trigger selection" below). The deploys are async candidates for F3.6 (the operator reports the
   rollout later in `DeploymentState`). Data beyond the target: `docs/rest-method-facades.md`, "Deployment endpoints".
 - **Roles.** The REST policies ask only for the scope `octo_api`. A method without `roles` admits administrators only
   (default-deny of `CkMethodAuthorizationEvaluator`), so every method declares `roles: [CommunicationManagement]` - the role of
@@ -184,3 +186,47 @@ the parity table: `docs/rest-method-facades.md`.
   facade keeps the REST status codes. A move list is one method call per pipeline; a refusal of the caller ends it with 403.
 - **Controller unit tests** attach the real facade with the switch off (`DirectRestFacade.Attach`, both test projects), so they
   keep testing the REST code itself; `CommunicationMethodHostTests` compares that REST code with the method.
+
+## Trigger selection (AB#9387)
+
+`PipelineTrigger.DeployAll-1` / `UndeployAll-1` (System.Communication 4.24.0) and REST `POST PipelineTrigger/deploy` /
+`undeploy` (optional JSON body `PipelineTriggerSelectionDto` of octo-sdk `Communication.Contracts`) take the same selection:
+`triggerRtIds`, `pipelineRtId` or `dataFlowRtId`. Both paths build a `PipelineTriggerSelection` and call
+`ITriggerManagementService.UpdateScheduleAsync` / `RemoveScheduleAsync(tenantId, selection)`; without a selection they call the
+tenant-wide overloads exactly as before (`PipelineTriggerSelectionSupport`). On REST only a request without a body is the
+tenant-wide call; an unknown member, a body without any member or a body that is no JSON object answers 400 before
+anything runs (`docs/rest-method-facades.md`, AB#5701). On the method path the same holds for the raw parameters
+(`PipelineTriggerSelectionSupport.RawSelectionRefusal`, AB#5701): the parameter record ignores unknown members, so a
+parameter other than the three (`triggerIds`), a parameter named twice (case-insensitive; the host binds the last
+value) or parameters that are all `null` are refused with the declared
+`PIPELINE_TRIGGERS_DEPLOY_FAILED` / `_UNDEPLOY_FAILED`, reason `selection-invalid`, before the service is called. Only
+parameters without any member (`{}`, as the 4.19 document and the generated clients send them) act on every trigger; the
+REST facade sends `{}` for a request without a body (`NoSelectionParameters`). GraphQL already refuses an unknown field;
+the check covers the bus, in-process and pipeline transports.
+
+- **Validation before any write** (`TriggerManagementService.ResolveSelectionAsync`): more than one kind, an empty
+  `triggerRtIds`, a malformed id, an id that is no trigger / pipeline / data flow of the calling tenant (an id of another
+  tenant is unknown here) is refused (`PipelineTriggerSelectionException`, reason `selection-invalid`); a pipeline or data
+  flow without triggers is reported (`selection-empty`). Both answer the declared `PIPELINE_TRIGGERS_DEPLOY_FAILED` /
+  `PIPELINE_TRIGGERS_UNDEPLOY_FAILED` with parameters `message` and `reason`, REST 400 with the same text. No new error
+  code: the compile gate rates a new code a Major (OCTO-CK200, row M8). The selection is resolved against
+  `ICommunicationRepository.GetTriggerTopologyAsync` (every trigger with its data flow and pipelines, enabled or not).
+- **Only the selected schedules change.** A limited call never sends `RemoveRecurringJobsByScheduleGroup` (it would remove
+  the jobs of every trigger of the tenant). It sets the selected triggers `Pending` and cancels their recurring sends by
+  schedule id (`IDistributionEventHubService.CancelScheduledRecurringSendAsync`): `{trigger}-pipeline-{pipeline}`,
+  `{trigger}-lease-{pipeline}`, `{trigger}-wake-{pipeline}` for the pipelines the trigger triggers now and every pipeline of
+  its data flow (so a schedule left from an earlier association is removed too). A deploy then schedules the enabled
+  selected triggers through the same code as the tenant-wide deploy (`ScheduleTriggersAsync`, same schedule ids, same group);
+  a disabled selected trigger is set `Undeployed` on a deploy (as the tenant-wide deploy does, AB#10359) and `Pending` on
+  an undeploy. A trigger that fails to schedule is set `Error` with its error event, the others are still scheduled, and
+  the call fails once at the end (AB#10167). Every other trigger keeps its deployment state, rtVersion and Hangfire job.
+- **A cancel that fails** fails the call (`RemoveScheduleFailed`). A selected trigger no cancel of which returned yet
+  gets its state from before the call back (as the tenant-wide removal: `Pending` would read as paused while its job
+  still runs, AB#10359). A trigger all of whose cancels returned stays `Pending` (`Deployed` would claim a schedule that
+  is gone). The trigger whose cancels were under way is set `Error` with an error event (as AB#10167): a cancel that
+  returned may have hit an id without a job (a lease-routed trigger has no `-pipeline-` job), so some of its sends may
+  still fire. A retry of the call heals all of them.
+- **Known limit.** A schedule of a pipeline that was detached from the trigger AND moved to another data flow since the
+  trigger's last deploy is not among the candidates; the next tenant-wide deploy or undeploy removes it.
+- **Rights** are those of the tenant-wide call: `roles: [CommunicationManagement]`, the token's tenant must be the route
+  tenant (tests `CommunicationMethodHostTests.TriggerSelection`).

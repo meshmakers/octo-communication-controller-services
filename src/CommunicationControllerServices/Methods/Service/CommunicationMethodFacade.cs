@@ -223,8 +223,8 @@ internal sealed class CommunicationMethodFacade(
         async Task<bool> FinishAsync(string outcome)
         {
             logger.LogWarning(
-                "{Operation} in tenant {TenantId} ran on the fallback of {MethodId} (Reason={Reason}), invocation {InvocationId}: {Outcome}",
-                call.Operation, tenantId, call.MethodId, ReasonText(reason), invocationId, outcome);
+                "{Operation} in tenant {TenantId} ran on the fallback of {MethodId} (Reason={Reason}, TokenKind={TokenKind}), invocation {InvocationId}: {Outcome}",
+                call.Operation, tenantId, call.MethodId, ReasonText(reason), TokenKindOf(user), invocationId, outcome);
             return await RecordAsync(new CkMethodAuditRecord
             {
                 TenantId = tenantId,
@@ -236,7 +236,9 @@ internal sealed class CommunicationMethodFacade(
                 Outcome = outcome,
                 CallerSubject = principal?.SubjectId ?? user.FindFirst("client_id")?.Value,
                 CallerName = user.FindFirst("name")?.Value,
-                Duration = Stopwatch.GetElapsedTime(started)
+                Duration = Stopwatch.GetElapsedTime(started),
+                // AB#10054: the same kind as in the WARN line, so the audit can count role-missing calls of service tokens
+                TokenKind = TokenKindOf(user)
             }).ConfigureAwait(false);
         }
     }
@@ -275,6 +277,25 @@ internal sealed class CommunicationMethodFacade(
             return true;
         }
     }
+
+    /// <summary>Value of <c>TokenKind</c> for a token with a subject (a user); the audit's value of the same name.</summary>
+    public const string UserTokenKind = CkMethodAuditTokenKinds.User;
+
+    /// <summary>Value of <c>TokenKind</c> for a client-credentials token (no <c>sub</c> claim); the audit's value of the same name.</summary>
+    public const string ServiceTokenKind = CkMethodAuditTokenKinds.Service;
+
+    /// <summary>
+    ///     The kind of the caller's token for the fallback's WARN line and its audit event (AB#10054): <c>service</c> for a client-credentials token,
+    ///     identified as everywhere in the platform by a missing <c>sub</c> claim (TenantAuthorizationMiddleware, label
+    ///     <c>token_kind</c> of <c>octo.tenant_auth.decisions</c>), otherwise <c>user</c>. The subject is read from the raw
+    ///     <c>sub</c> claim and from <see cref="ClaimTypes.NameIdentifier" />, because inbound claim mapping of the JWT
+    ///     bearer handler renames <c>sub</c> to it (same check as TenantAuthorizationMiddleware). Only the kind is logged,
+    ///     never the subject or the client id.
+    /// </summary>
+    public static string TokenKindOf(ClaimsPrincipal user) =>
+        !user.HasClaim(c => c.Type == "sub" || c.Type == ClaimTypes.NameIdentifier)
+            ? ServiceTokenKind
+            : UserTokenKind;
 
     /// <summary>The fixed token of a reason in the log line and the docs.</summary>
     public static string ReasonText(CommunicationFallbackReason reason) => reason switch

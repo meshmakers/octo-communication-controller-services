@@ -33,10 +33,15 @@ method envelope to its REST answer, and its previous direct code.
    then **exactly one Method audit event** with transport `fallback` (also for a refusal or a fault) and one WARN line:
 
    ```
-   {Operation} in tenant {TenantId} ran on the fallback of {MethodId} (Reason={Reason}), invocation {InvocationId}: {Outcome}
+   {Operation} in tenant {TenantId} ran on the fallback of {MethodId} (Reason={Reason}, TokenKind={TokenKind}), invocation {InvocationId}: {Outcome}
    ```
 
-   The line never names the target id, parameters, user or token. `Reason` is one of:
+   The line never names the target id, parameters, user or token. `TokenKind` is `service` for a client-credentials token
+   (no `sub` claim, neither raw nor mapped to `ClaimTypes.NameIdentifier` by inbound claim mapping; the presence of the claim decides, not its value; the rule of the
+   TenantAuthorizationMiddleware and the `token_kind` label of `octo.tenant_auth.decisions`),
+   otherwise `user` (AB#10054); it makes the role-less service-client usage measurable on its own, as the step before the
+   service-client fallback is closed. The Method audit event of the fallback carries the same kind in its optional member
+   `CkMethodAuditRecord.TokenKind` (metadata key `tokenKind`, octo-common-services); the method path's events carry none. `Reason` is one of:
 
    | Reason | When |
    |---|---|
@@ -51,7 +56,7 @@ method envelope to its REST answer, and its previous direct code.
 
 **Rights (decision B, 2026-11-18).** The REST policy (`octo_api` scope) is not changed and no right is widened or
 narrowed: a caller with the scope but without `CommunicationManagement` keeps the REST behaviour on the guarded direct
-path, measured by `Reason=role-missing`. A follow-up story makes the endpoints require the role once that count is zero.
+path, measured by `Reason=role-missing` (per token kind: `TokenKind=service` / `user`). A follow-up story makes the endpoints require the role once that count is zero.
 The communication types have no data permissions of their own, so neither path checks one.
 
 ## The caller inside the handler
@@ -93,6 +98,23 @@ paths. This also closes the same gap for GraphQL callers of the methods: an elev
 | `POST PipelineTrigger/deploy` | `PipelineTrigger.DeployAll-1` (static) | a failure answers 400 with the caller-safe text of the method (the controller's own exception text, otherwise a fixed text; on the method path it names the invocation id) instead of any exception text, on both paths; timeout 120 s |
 | `POST PipelineTrigger/undeploy` | `PipelineTrigger.UndeployAll-1` (static) | as `deploy` |
 
+Both trigger endpoints take an optional JSON body `PipelineTriggerSelectionDto` (`triggerRtIds` | `pipelineRtId` |
+`dataFlowRtId`, AB#9387) that the facade passes as the method parameters of the same names; without a body they act on
+every trigger of the tenant as before. A refused selection answers 400 with the method's text on both paths
+(`docs/ck-method-service-handlers.md`, "Trigger selection").
+
+The REST body fails closed (AB#5701, `PipelineTriggerSelectionBodyGuardAttribute`, a resource filter before model binding):
+only a request **without a body** acts on every trigger. A body with a member the DTO does not have (a misspelling such as
+`triggerIds`, also next to a valid member), an object that sets no member (`{}`, every member `null`), invalid JSON or JSON
+that is no object (`null`, an array, a string, whitespace) answers 400 with an `ErrorResponse` and changes nothing; member
+names compare case-insensitively, as model binding does. The action refuses a bound selection without members as well.
+The guard reads the bytes of the body, whatever `Content-Length` says (a chunked body is checked the same way); a body
+that is only a byte order mark is no JSON object (400), a BOM before a selection is allowed. A known member of the wrong
+JSON type (`{"pipelineRtId":123}`) fails model binding and `[ApiController]` answers 400; duplicate keys bind the last
+value, and when that leaves no member the action answers 400. `PipelineTriggerSelectionHttpTests` drives these cases
+through a real MVC pipeline.
+octo-sdk's REST client and the Studio send no body for the tenant-wide call.
+
 On both paths a token whose `tenant_id` does not name the route tenant (or has none) is answered `403` with
 `METHOD_FORBIDDEN` / `tenant-not-allowed` and nothing is called. Platform errors map to the documented status codes of
 `CkMethodFacadeResults` (403, 404, 400, 504 for the method timeout, 503 when no handler serves it, 500 otherwise) with an
@@ -120,7 +142,8 @@ On both paths a token whose `tenant_id` does not name the route tenant (or has n
   use; for an adapter pool it refreshes the `LentAdapterPool` mirrors in the borrowing tenants, for an application it
   projects the application's secret defaults into the tenants it serves; `AdapterPool.Scale` writes the requested count
   through the workload lifecycle; `PipelineTrigger.DeployAll` / `UndeployAll` write the deployment state of every trigger
-  of the tenant and the bot service's recurring jobs of the tenant's schedule group. All of it is what the REST endpoints
+  of the tenant and the bot service's recurring jobs of the tenant's schedule group - with a selection (AB#9387) only those
+  of the selected triggers, by schedule id. All of it is what the REST endpoints
   did, with the same services; the two cross-tenant writes (pool mirrors, secret default projection) are the service's own
   provisioning paths, not widened by the method.
 

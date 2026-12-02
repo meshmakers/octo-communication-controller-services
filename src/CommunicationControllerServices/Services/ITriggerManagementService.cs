@@ -56,6 +56,26 @@ public interface ITriggerManagementService
     Task UpdateScheduleAsync(string tenantId);
 
     /// <summary>
+    /// AB#9387: remove the schedules of the selected triggers only and set them Pending. Every other trigger of the tenant
+    /// keeps its schedule and deployment state. <see cref="PipelineTriggerSelection.All" /> is
+    /// <see cref="RemoveScheduleAsync(string)" />.
+    /// </summary>
+    /// <param name="tenantId">The tenant id</param>
+    /// <param name="selection">The triggers to act on</param>
+    /// <exception cref="PipelineTriggerSelectionException">The selection was refused; nothing changed.</exception>
+    Task RemoveScheduleAsync(string tenantId, PipelineTriggerSelection selection);
+
+    /// <summary>
+    /// AB#9387: remove and schedule again the selected triggers only (an enabled trigger is scheduled, a disabled one is set
+    /// Undeployed, as in the tenant-wide deploy, AB#10359). Every other trigger of the tenant keeps its schedule and deployment state.
+    /// <see cref="PipelineTriggerSelection.All" /> is <see cref="UpdateScheduleAsync(string)" />.
+    /// </summary>
+    /// <param name="tenantId">The tenant id</param>
+    /// <param name="selection">The triggers to act on</param>
+    /// <exception cref="PipelineTriggerSelectionException">The selection was refused; nothing changed.</exception>
+    Task UpdateScheduleAsync(string tenantId, PipelineTriggerSelection selection);
+
+    /// <summary>
     /// Update the schedule for the triggers of the tenant, leaving the given paused triggers unscheduled. The trigger
     /// states are not set Pending first, so a concurrent call on another controller still sees the same paused triggers.
     /// </summary>
@@ -64,7 +84,7 @@ public interface ITriggerManagementService
     Task UpdateScheduleAsync(string tenantId, IReadOnlySet<OctoObjectId> pausedTriggerRtIds);
 
     /// <summary>
-    /// The triggers of the tenant that are paused: Pending after <see cref="RemoveScheduleAsync" />
+    /// The triggers of the tenant that are paused: Pending after <see cref="RemoveScheduleAsync(string)" />
     /// </summary>
     /// <param name="tenantId">The tenant id</param>
     Task<IReadOnlySet<OctoObjectId>> GetPausedTriggerRtIdsAsync(string tenantId);

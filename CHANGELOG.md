@@ -17,6 +17,29 @@
   default (nothing changes; every deploy `Enforce` would refuse is logged as a warning naming the rule), `Enforce`
   refuses with the rule in the error and leaves the workload's state alone. No CK change
   (`docs/helm-workload-deploy.md`, "Workload allow-list").
+- AB#5701 Fix: `PipelineTrigger.DeployAll-1` / `UndeployAll-1` fail closed on their raw parameters as REST does: an
+  unknown parameter (`triggerIds`), a repeated parameter name or parameters that are all `null` are refused (`selection-invalid`) instead of
+  acting on every trigger; only `{}` is the tenant-wide call, and the REST facade sends `{}` for a request without a
+  body. The REST body guard no longer reads a body that is only a byte order mark as "no body"; `triggerRtIds` with a
+  `null` entry is refused with `selection-invalid` instead of a generic failure. HTTP-pipeline tests for a wrong-typed
+  member, duplicate keys and chunked bodies.
+- AB#9387 New: `PipelineTrigger.DeployAll-1` / `UndeployAll-1` (System.Communication 4.24.0) and REST
+  `POST PipelineTrigger/deploy` / `undeploy` (optional body `PipelineTriggerSelectionDto`) take an optional selection:
+  `triggerRtIds`, `pipelineRtId` or `dataFlowRtId` (at most one). A limited call sets only the selected triggers `Pending`,
+  cancels only their recurring jobs by schedule id (never the tenant's schedule group) and schedules only the enabled
+  selected triggers again (a disabled selected trigger is set `Undeployed`, as in AB#10359); every other trigger of the tenant keeps its deployment state, rtVersion and Hangfire job. An
+  invalid selection (several kinds, empty or malformed ids, an id that is no trigger / pipeline / data flow of the tenant) or
+  a pipeline / data flow without triggers is refused before anything changes: the declared `*_FAILED` error with
+  `reason=selection-invalid|selection-empty`, REST 400. Without a selection both behave exactly as before; same role
+  (`CommunicationManagement`). The REST body fails closed: only a request without a body acts on every trigger; a body
+  with an unknown (e.g. misspelled) member, without any member (`{}`, all `null`) or that is no JSON object answers 400 and
+  changes nothing (`PipelineTriggerSelectionBodyGuardAttribute`). Docs: `docs/ck-method-service-handlers.md` "Trigger selection".
+- AB#10054 New: the WARN line of the REST facades' guarded direct path names the caller's token kind,
+  `TokenKind=user|service` (`service` = client-credentials token without `sub` claim, raw or mapped to `NameIdentifier`), so the role-less usage by service
+  clients can be measured before their fallback is closed. Only the kind is logged, never the subject or client id. The Method
+  audit event of the fallback carries the same kind (`CkMethodAuditRecord.TokenKind`, metadata key `tokenKind`; needs the
+  octo-common-services package with AB#10054, which merges first); events of the method path are unchanged
+  (`docs/rest-method-facades.md`).
 - AB#10349 Fix (test): `PipelineMethodInvokerTests.APipelineThatOutlivesTheDeadlineIsAMethodTimeout` runs on a
   `FakeTimeProvider` instead of asserting wall-clock time, so a loaded machine cannot fail it. The clock is
   advanced to the 1 s deadline and never towards the 5 s method timeout.

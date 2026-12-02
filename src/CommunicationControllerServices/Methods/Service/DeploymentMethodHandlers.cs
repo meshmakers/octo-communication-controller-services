@@ -1,3 +1,5 @@
+using static Meshmakers.Octo.Backend.CommunicationControllerServices.Methods.Service.PipelineTriggerSelectionSupport;
+using System.Text.Json;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
 using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.System.Communication.v4;
 using Meshmakers.Octo.Services.Infrastructure.Services;
@@ -251,9 +253,144 @@ internal sealed class AdapterPoolScaleHandler(
 }
 
 /// <summary>
+///     AB#9387: the trigger selection of <c>PipelineTrigger.DeployAll-1</c> / <c>UndeployAll-1</c> and its refusal. Shared by
+///     both handlers and the REST facade's direct path, so a selection means the same on every path.
+/// </summary>
+internal static class PipelineTriggerSelectionSupport
+{
+    /// <summary>The selection of a DeployAll call; none of the parameters given is every trigger of the tenant.</summary>
+    public static PipelineTriggerSelection SelectionOf(PipelineTriggerDeployAllParameters? parameters) =>
+        parameters is null
+            ? PipelineTriggerSelection.All
+            : new PipelineTriggerSelection(parameters.TriggerRtIds?.ToList(), parameters.PipelineRtId,
+                parameters.DataFlowRtId);
+
+    /// <summary>The selection of an UndeployAll call; none of the parameters given is every trigger of the tenant.</summary>
+    public static PipelineTriggerSelection SelectionOf(PipelineTriggerUndeployAllParameters? parameters) =>
+        parameters is null
+            ? PipelineTriggerSelection.All
+            : new PipelineTriggerSelection(parameters.TriggerRtIds?.ToList(), parameters.PipelineRtId,
+                parameters.DataFlowRtId);
+
+    /// <summary>
+    ///     Deploys the selection; no selection calls the tenant-wide <see cref="ITriggerManagementService.UpdateScheduleAsync(string)" />
+    ///     exactly as before AB#9387.
+    /// </summary>
+    public static Task DeployAsync(ITriggerManagementService service, string tenantId, PipelineTriggerSelection selection) =>
+        selection.IsAll ? service.UpdateScheduleAsync(tenantId) : service.UpdateScheduleAsync(tenantId, selection);
+
+    /// <summary>
+    ///     Undeploys the selection; no selection calls the tenant-wide <see cref="ITriggerManagementService.RemoveScheduleAsync(string)" />
+    ///     exactly as before AB#9387.
+    /// </summary>
+    public static Task UndeployAsync(ITriggerManagementService service, string tenantId, PipelineTriggerSelection selection) =>
+        selection.IsAll ? service.RemoveScheduleAsync(tenantId) : service.RemoveScheduleAsync(tenantId, selection);
+
+    /// <summary>The parameter names of the selection (case-insensitive, as <c>CkMethodJson</c> reads them).</summary>
+    internal static readonly IReadOnlySet<string> SelectionParameters =
+        new HashSet<string>(["triggerRtIds", "pipelineRtId", "dataFlowRtId"], StringComparer.OrdinalIgnoreCase);
+
+    internal const string UnknownParameterMessage =
+        "The call has a parameter other than triggerRtIds, pipelineRtId and dataFlowRtId; nothing was changed. To act on " +
+        "every trigger of the tenant, call the method without parameters.";
+
+    internal const string DuplicateParameterMessage =
+        "The call names a parameter more than once (names compare case-insensitively); nothing was changed.";
+
+    internal const string NoParameterMessage =
+        "The call sets none of triggerRtIds, pipelineRtId and dataFlowRtId to a value; nothing was changed. To act on every " +
+        "trigger of the tenant, call the method without parameters.";
+
+    /// <summary>
+    ///     AB#5701: fail-closed check of the raw parameters of <c>DeployAll-1</c> / <c>UndeployAll-1</c>, before the selection is
+    ///     read. The parameter record ignores unknown members, so a misspelled parameter (<c>{"triggerIds":[...]}</c>) would
+    ///     read as no selection and act on every trigger of the tenant; the GraphQL schema refuses it, other transports (bus,
+    ///     in-process, pipeline) do not. Refused: a member that is no selection parameter, a parameter named more than once
+    ///     (case-insensitive; the host binds the last value), and an object whose members are all <c>null</c>. Only parameters without any member (<c>{}</c>, empty, as the generated clients and the 4.19 document
+    ///     send them) act on every trigger, as before. A payload that is no JSON object never gets here (the host answers
+    ///     <c>METHOD_VALIDATION_FAILED</c> when it cannot read the parameter record).
+    /// </summary>
+    /// <returns>The refusal text, or <c>null</c> when the parameters may be read as a selection.</returns>
+    internal static string? RawSelectionRefusal(string? parametersJson)
+    {
+        if (string.IsNullOrWhiteSpace(parametersJson))
+        {
+            return null;
+        }
+
+        JsonDocument document;
+        try
+        {
+            document = JsonDocument.Parse(parametersJson);
+        }
+        catch (JsonException)
+        {
+            return null; // the host refused it already; nothing is read from it
+        }
+
+        using (document)
+        {
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var setsAMember = false;
+            foreach (var member in document.RootElement.EnumerateObject())
+            {
+                if (!SelectionParameters.Contains(member.Name))
+                {
+                    return UnknownParameterMessage;
+                }
+
+                // The host binds the last of repeated names; {"pipelineRtId":"..","pipelineRtId":null} would read as no
+                // selection, so a repeated name is refused, whatever its values.
+                if (!seen.Add(member.Name))
+                {
+                    return DuplicateParameterMessage;
+                }
+
+                setsAMember |= member.Value.ValueKind != JsonValueKind.Null;
+            }
+
+            return seen.Count == 0 || setsAMember ? null : NoParameterMessage;
+        }
+    }
+
+    /// <summary>
+    ///     The method parameters of a REST call without a body: an object without any member (<c>{}</c>), which
+    ///     <see cref="RawSelectionRefusal" /> lets through as every trigger. The generated parameter records serialize every
+    ///     member, also <c>null</c> ones, and an object whose members are all <c>null</c> is refused.
+    /// </summary>
+    internal static readonly object NoSelectionParameters = new Dictionary<string, object?>();
+
+    /// <summary>The declared error for <see cref="RawSelectionRefusal" />'s refusal (<c>reason</c> selection-invalid).</summary>
+    public static CkMethodOutcome RawSelectionFailure(string code, string refusal) =>
+        SelectionFailure(code, PipelineTriggerSelectionException.Invalid(refusal));
+
+    /// <summary>Parameter <c>reason</c> of a refused selection.</summary>
+    public const string SelectionInvalid = "selection-invalid";
+
+    /// <summary>Parameter <c>reason</c> of a pipeline or data flow without triggers.</summary>
+    public const string SelectionEmpty = "selection-empty";
+
+    /// <summary>
+    ///     The declared error of the method (<paramref name="code" />: <c>PIPELINE_TRIGGERS_DEPLOY_FAILED</c> or
+    ///     <c>_UNDEPLOY_FAILED</c>) for a refused selection: parameter <c>message</c> with the text (it names only the cause and
+    ///     the given ids) and parameter <c>reason</c> (<see cref="SelectionInvalid" /> / <see cref="SelectionEmpty" />). No code
+    ///     of its own: a new error code is a Major of System.Communication (row M8).
+    /// </summary>
+    public static CkMethodOutcome SelectionFailure(string code, PipelineTriggerSelectionException e) =>
+        CkMethodOutcome.Fail(code,
+            (CommunicationMethodErrors.MessageParameter, e.Message),
+            (CommunicationRestFacade.ReasonParameter, e.IsEmpty ? SelectionEmpty : SelectionInvalid));
+}
+
+/// <summary>
 ///     Handler of the static <c>System.Communication/PipelineTrigger.DeployAll-1</c> (AB#9050). REST parity:
 ///     <c>POST PipelineTrigger/deploy</c> (<c>PipelineTriggerController.DeployTrigger</c>):
-///     <see cref="ITriggerManagementService.UpdateScheduleAsync(string)" /> for the call's tenant.
+///     <see cref="ITriggerManagementService.UpdateScheduleAsync(string, PipelineTriggerSelection)" /> for the call's tenant.
 /// </summary>
 /// <remarks>
 ///     REST answers every failure 400 with the exception text; the method answers <c>PIPELINE_TRIGGERS_DEPLOY_FAILED</c> with
@@ -271,8 +408,18 @@ internal sealed class PipelineTriggerDeployAllHandler(
         using var methodCaller = CommunicationMethodCaller.Begin(context);
         try
         {
-            await triggerManagementService.UpdateScheduleAsync(context.TenantId).ConfigureAwait(false);
+            if (RawSelectionRefusal(context.Request.ParametersJson) is { } refusal)
+            {
+                return RawSelectionFailure(CommunicationMethodErrors.PipelineTriggersDeployFailed, refusal);
+            }
+
+            await DeployAsync(triggerManagementService, context.TenantId, SelectionOf(context.Parameters))
+                .ConfigureAwait(false);
             return CkMethodOutcome.Ok();
+        }
+        catch (PipelineTriggerSelectionException e)
+        {
+            return SelectionFailure(CommunicationMethodErrors.PipelineTriggersDeployFailed, e);
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
@@ -288,7 +435,7 @@ internal sealed class PipelineTriggerDeployAllHandler(
 /// <summary>
 ///     Handler of the static <c>System.Communication/PipelineTrigger.UndeployAll-1</c> (AB#9050). REST parity:
 ///     <c>POST PipelineTrigger/undeploy</c> (<c>PipelineTriggerController.UndeployTrigger</c>):
-///     <see cref="ITriggerManagementService.RemoveScheduleAsync" /> for the call's tenant. Failures as
+///     <see cref="ITriggerManagementService.RemoveScheduleAsync(string, PipelineTriggerSelection)" /> for the call's tenant. Failures as
 ///     <see cref="PipelineTriggerDeployAllHandler" />.
 /// </summary>
 internal sealed class PipelineTriggerUndeployAllHandler(
@@ -302,8 +449,18 @@ internal sealed class PipelineTriggerUndeployAllHandler(
         using var methodCaller = CommunicationMethodCaller.Begin(context);
         try
         {
-            await triggerManagementService.RemoveScheduleAsync(context.TenantId).ConfigureAwait(false);
+            if (RawSelectionRefusal(context.Request.ParametersJson) is { } refusal)
+            {
+                return RawSelectionFailure(CommunicationMethodErrors.PipelineTriggersUndeployFailed, refusal);
+            }
+
+            await UndeployAsync(triggerManagementService, context.TenantId, SelectionOf(context.Parameters))
+                .ConfigureAwait(false);
             return CkMethodOutcome.Ok();
+        }
+        catch (PipelineTriggerSelectionException e)
+        {
+            return SelectionFailure(CommunicationMethodErrors.PipelineTriggersUndeployFailed, e);
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
