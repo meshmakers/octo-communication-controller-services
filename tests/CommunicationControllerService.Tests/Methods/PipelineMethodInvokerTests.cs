@@ -246,27 +246,36 @@ internal class PipelineMethodInvokerTests
         var deadline = TimeSpan.FromSeconds(1);
         var justBeforeDeadline = deadline - TimeSpan.FromMilliseconds(1);
         var fakeClock = new FakeTimeProvider(DateTimeOffset.UtcNow);
-        var pollJustBeforeDeadline = Options.Create(new PipelineMethodOptions
+        var pollWithoutDelay = Options.Create(new PipelineMethodOptions
         {
-            PollInterval = justBeforeDeadline, MaxPollInterval = justBeforeDeadline
+            PollInterval = TimeSpan.Zero, MaxPollInterval = TimeSpan.Zero
         });
-        var invoker = CreateInvoker(fakeClock, pollJustBeforeDeadline);
+        var invoker = CreateInvoker(fakeClock, pollWithoutDelay);
         var firstPoll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var secondPoll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstPollResult =
+            new TaskCompletionSource<RtPipelineExecution?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var laterPollResult =
+            new TaskCompletionSource<RtPipelineExecution?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var pollCount = 0;
         _repository.GetPipelineExecutionAsync(TenantId, _executionId.ToString()).Returns(_ =>
         {
             pollCount++;
-            var pollSignal = pollCount == 1 ? firstPoll : secondPoll;
-            pollSignal.TrySetResult();
-            var neverEndingExecution = RtEntityCreator.CreatePipelineExecution(_executionId.ToString());
-            return Task.FromResult<RtPipelineExecution?>(neverEndingExecution);
+            if (pollCount == 1)
+            {
+                firstPoll.TrySetResult();
+                return firstPollResult.Task;
+            }
+
+            secondPoll.TrySetResult();
+            return laterPollResult.Task;
         });
         var request = Request() with { DeadlineUtc = fakeClock.GetUtcNow().UtcDateTime.Add(deadline) };
 
         var invocation = invoker.InvokeAsync(request);
         await firstPoll.Task.WaitAsync(HangGuard);
         fakeClock.Advance(justBeforeDeadline);
+        firstPollResult.SetResult(RtEntityCreator.CreatePipelineExecution(_executionId.ToString()));
         await secondPoll.Task.WaitAsync(HangGuard);
         var answeredBeforeDeadline = invocation.IsCompleted;
         fakeClock.Advance(deadline - justBeforeDeadline);
