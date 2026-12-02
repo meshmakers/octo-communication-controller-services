@@ -680,7 +680,7 @@ internal class WorkloadHostnameClaimGuardTests
         await Assert.That(WorkloadHostnameClaims.HostOfSchemeLessPublicUri(value)).IsEqualTo(host);
     }
 
-    // ---- per-adapter-type shared hosts adapter-<type>.<platform domain> ------------------------------------------
+    // ---- per-adapter-type shared hosts adapter-<type>.<platform domain>: reserved like adapter.<domain> ----------
 
     [Test]
     [Arguments("adapter-finapi.{{domain.default}}")]
@@ -694,6 +694,21 @@ internal class WorkloadHostnameClaimGuardTests
     }
 
     [Test]
+    [Arguments("adapter-eda.{{domain.DEFAULT}}", "adapter-eda.{{domain.default}}")]
+    [Arguments("adapter-eda.{{domain.default}}", "ADAPTER-EDA.{{DOMAIN.DEFAULT}}")]
+    [Arguments("adapter-eda.{{domain.DEFAULT}}", "adapter-eda.prod-1.octo-mesh.com")]
+    public async Task AdapterTypeHost_IsDecidedOnTheResolvedHost_WhateverThePlaceholderSpelling(string stored,
+        string deploying)
+    {
+        // Blueprints write the placeholder in both cases; the rule works on the resolved, normalised host.
+        Workloads("acme", Adapter(stored));
+
+        using var multiple = Assert.Multiple();
+        await Assert.That(await Check("beta", Adapter(deploying))).IsEqualTo(HostnameClaimCheck.Allowed);
+        await Assert.That((await Check("beta", App(deploying))).Refusal).IsNotNull();
+    }
+
+    [Test]
     public async Task AdapterTypeHost_AnApplicationOrAPoolMayNotJoinAdapters()
     {
         Workloads("acme", Adapter($"adapter-finapi.{Domain}"));
@@ -703,39 +718,33 @@ internal class WorkloadHostnameClaimGuardTests
     }
 
     [Test]
-    public async Task AdapterTypeHost_AnAdapterMayNotJoinAnotherTenantsApplication()
+    public async Task FreeAdapterTypeHost_IsForAdaptersOnly()
     {
-        // The takeover case: naming a host adapter-<something> must not let an adapter of another tenant take a path
-        // on a host an application serves.
-        Workloads("acme", App($"adapter-shop.{Domain}"));
-
-        var check = await Check("beta", Adapter($"adapter-shop.{Domain}"));
-
-        await Assert.That(check.Refusal).IsNotNull();
-        await Assert.That(check.Refusal!).DoesNotContain("acme");
+        // No application host can be named adapter-<something> under a platform domain, so none can be joined.
+        await Assert.That((await Check("beta", App($"adapter-shop.{Domain}"))).Refusal).IsNotNull();
+        await Assert.That((await Check("beta", Pool($"adapter-shop.{Domain}"))).Refusal).IsNotNull();
+        await Assert.That((await Check("beta", Adapter($"adapter-shop.{Domain}"))).Refusal).IsNull();
     }
 
     [Test]
-    public async Task AdapterTypeHost_AnUndeployedApplicationOfAnotherTenant_DoesNotStopTheAdapter()
+    [Arguments(RtDeploymentStateEnum.Deployed)]
+    [Arguments(RtDeploymentStateEnum.Pending)]
+    [Arguments(RtDeploymentStateEnum.Error)]
+    [Arguments(RtDeploymentStateEnum.Undeployed)]
+    public async Task AdapterTypeHost_AnotherTenantsApplication_DoesNotStopTheAdapters(RtDeploymentStateEnum state)
     {
-        Workloads("acme", App($"adapter-finapi.{Domain}", RtDeploymentStateEnum.Undeployed));
+        // A written active state on an application must not take the shared host from every tenant's adapters.
+        Workloads("acme", App($"adapter-finapi.{Domain}", state));
 
         await Assert.That((await Check("beta", Adapter($"adapter-finapi.{Domain}"))).Refusal).IsNull();
     }
 
     [Test]
-    public async Task AdapterTypeHost_ApplicationsOfTwoTenants_AreStillRefused()
+    public async Task AdapterTypeHost_ApplicationsOfTwoTenants_AreRefused()
     {
         Workloads("acme", App($"adapter-finapi.{Domain}"));
 
         await Assert.That((await Check("beta", App($"adapter-finapi.{Domain}"))).Refusal).IsNotNull();
-    }
-
-    [Test]
-    public async Task AdapterTypeHost_IsNotReserved_ASingleApplicationKeepsTheStrictRule()
-    {
-        // Unlike adapter.<domain> the per-type hosts are not reserved: a non-adapter alone there is unchanged.
-        await Assert.That(await Check("beta", App($"adapter-shop.{Domain}"))).IsEqualTo(HostnameClaimCheck.Allowed);
     }
 
     [Test]
@@ -752,6 +761,17 @@ internal class WorkloadHostnameClaimGuardTests
     }
 
     [Test]
+    [Arguments("adapter-finapi.example.test")]
+    [Arguments("finapi-adapter.prod-1.octo-mesh.com")]
+    public async Task ApplicationOnAHostOutsideThePattern_KeepsTheOneTenantRule(string hostname)
+    {
+        await Assert.That(await Check("beta", App(hostname))).IsEqualTo(HostnameClaimCheck.Allowed);
+
+        Workloads("acme", App(hostname));
+        await Assert.That((await Check("beta", Adapter(hostname))).Refusal).IsNotNull();
+    }
+
+    [Test]
     [Arguments("adapter-finapi.prod-1.octo-mesh.com", true)]
     [Arguments("adapter-eda.prod-1.octo-mesh.com", true)]
     [Arguments("adapter-a.prod-1.octo-mesh.com", true)]
@@ -764,6 +784,16 @@ internal class WorkloadHostnameClaimGuardTests
     public async Task IsAdapterTypeHost_MatchesOnlyAdapterDashTypeUnderAPlatformDomain(string host, bool expected)
     {
         await Assert.That(WorkloadHostnameClaims.IsAdapterTypeHost(host, [Domain])).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments("adapter.prod-1.octo-mesh.com", true)]
+    [Arguments("adapter-finapi.prod-1.octo-mesh.com", true)]
+    [Arguments("finapi-adapter.prod-1.octo-mesh.com", false)]
+    [Arguments("adapter.example.test", false)]
+    public async Task IsSharedAdapterHost_CoversThePlatformAndThePerTypeHosts(string host, bool expected)
+    {
+        await Assert.That(WorkloadHostnameClaims.IsSharedAdapterHost(host, [Domain])).IsEqualTo(expected);
     }
 
     [Test]
@@ -785,24 +815,6 @@ internal class WorkloadHostnameClaimGuardTests
         adapter.ValuesYaml = "ingress:\n  hosts:\n    - paths:\n        - path: /\n";
 
         await Assert.That((await Check("beta", adapter)).Refusal).IsNotNull();
-    }
-
-    [Test]
-    public async Task AnotherTenantsAdapterWithItsOwnIngressPath_OnAnAdapterTypeHost_HoldsTheHost()
-    {
-        // Stored before this check: it is not told apart by /<tenantId>, so nobody may share the host with it.
-        Workloads("acme", WithValue(Adapter($"adapter-finapi.{Domain}"), "ingress.hosts[0].paths[0].path", "/"));
-
-        await Assert.That((await Check("beta", Adapter($"adapter-finapi.{Domain}"))).Refusal).IsNotNull();
-    }
-
-    [Test]
-    public async Task ApplicationOnAnAdapterTypeHost_MaySetAnIngressPath_WhenAlone()
-    {
-        // The path rule is for adapters that share by path; a lone application keeps the strict one-tenant rule.
-        var app = WithValue(App($"adapter-shop.{Domain}"), "ingress.hosts[0].paths[0].path", "/");
-
-        await Assert.That(await Check("beta", app)).IsEqualTo(HostnameClaimCheck.Allowed);
     }
 
     private static RtApplication YamlPublicUri(string publicUri)

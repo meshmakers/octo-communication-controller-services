@@ -404,6 +404,7 @@ internal class WorkloadHostnameIndexTests
     [Test]
     [Arguments("adapter-finapi.{{domain.default}}", "adapter-finapi.prod-1.octo-mesh.com")]
     [Arguments("adapter-eda.prod-1.octo-mesh.com", "ADAPTER-EDA.prod-1.octo-mesh.com.")]
+    [Arguments("adapter-eda.{{domain.DEFAULT}}", "adapter-eda.prod-1.octo-mesh.com")]
     public async Task AdapterTypeHost_AdaptersOfTwoTenants_AreBothRoutedByPath_WithoutAConflictWarning(
         string claimed, string requested)
     {
@@ -423,45 +424,50 @@ internal class WorkloadHostnameIndexTests
     }
 
     [Test]
-    public async Task AdapterTypeHost_AnActiveApplicationOfAnotherTenant_RoutesNobody()
+    public async Task AdapterTypeHost_AnActiveApplicationOfAnotherTenant_DoesNotStopTheAdapters()
     {
-        // Not reserved like adapter.<domain>: an active non-adapter there means the strict rule (fails closed), so an
-        // adapter named onto an application's host never takes its requests.
-        GivenTenants("acme", "beta");
-        ApplicationOf("acme", "adapter-shop.prod-1.octo-mesh.com", RtDeploymentStateEnum.Deployed);
-        DeployedAdapterOf("beta", "adapter-shop.prod-1.octo-mesh.com");
+        // Reserved like adapter.<domain>: a written Deployed state on an application cannot take the host from the
+        // adapters of every tenant, and the application itself is not routed there.
+        GivenTenants("acme", "beta", "gamma");
+        var acme = DeployedAdapterOf("acme", "adapter-finapi.prod-1.octo-mesh.com");
+        DeployedAdapterOf("beta", "adapter-finapi.prod-1.octo-mesh.com");
+        ApplicationOf("gamma", "adapter-finapi.prod-1.octo-mesh.com", RtDeploymentStateEnum.Deployed);
 
         await _index.RefreshAsync();
 
         using var multiple = Assert.Multiple();
-        await Assert.That(_index.TryResolve("adapter-shop.prod-1.octo-mesh.com", "/beta", out _)).IsFalse();
-        await Assert.That(_index.TryResolve("adapter-shop.prod-1.octo-mesh.com", "/acme", out _)).IsFalse();
-        await Assert.That(_logger.Entries.Any(e => e.Message.Contains("nobody is routed"))).IsTrue();
+        await Assert.That(_index.TryResolve("adapter-finapi.prod-1.octo-mesh.com", "/acme", out var target)).IsTrue();
+        await Assert.That(target!.WorkloadRtId).IsEqualTo(acme.RtId);
+        await Assert.That(_index.TryResolve("adapter-finapi.prod-1.octo-mesh.com", "/beta", out _)).IsTrue();
+        await Assert.That(_index.TryResolve("adapter-finapi.prod-1.octo-mesh.com", "/gamma", out _)).IsFalse();
     }
 
     [Test]
-    public async Task AdapterTypeHost_ASingleTenantsApplication_IsStillRouted()
-    {
-        GivenTenants("acme");
-        var app = ApplicationOf("acme", "adapter-shop.prod-1.octo-mesh.com", RtDeploymentStateEnum.Deployed);
-
-        await _index.RefreshAsync();
-
-        await Assert.That(_index.TryResolve("adapter-shop.prod-1.octo-mesh.com", "/", out var target)).IsTrue();
-        await Assert.That(target!.WorkloadRtId).IsEqualTo(app.RtId);
-    }
-
-    [Test]
-    public async Task AdapterTypeHost_AnAdapterWithItsOwnIngressPath_IsNoAdapterToShareWith()
+    public async Task AdapterTypeHost_PlaceholderSpellingsOfOneHost_AreOneSharedHost()
     {
         GivenTenants("acme", "beta");
-        var acme = DeployedAdapterOf("acme", "adapter-finapi.prod-1.octo-mesh.com");
-        acme.ValuesYaml = "ingress:\n  hosts:\n    - paths:\n        - path: /\n";
-        DeployedAdapterOf("beta", "adapter-finapi.prod-1.octo-mesh.com");
+        var acme = DeployedAdapterOf("acme", "adapter-eda.{{domain.DEFAULT}}");
+        var beta = DeployedAdapterOf("beta", "adapter-eda.{{domain.default}}");
 
         await _index.RefreshAsync();
 
-        await Assert.That(_index.TryResolve("adapter-finapi.prod-1.octo-mesh.com", "/beta", out _)).IsFalse();
+        using var multiple = Assert.Multiple();
+        await Assert.That(_index.TryResolve("adapter-eda.prod-1.octo-mesh.com", "/acme", out var a)).IsTrue();
+        await Assert.That(a!.WorkloadRtId).IsEqualTo(acme.RtId);
+        await Assert.That(_index.TryResolve("adapter-eda.prod-1.octo-mesh.com", "/beta", out var b)).IsTrue();
+        await Assert.That(b!.WorkloadRtId).IsEqualTo(beta.RtId);
+        await Assert.That(_logger.Entries.Where(e => e.Level == LogLevel.Warning)).IsEmpty();
+    }
+
+    [Test]
+    public async Task AdapterTypeHost_ASingleTenantsApplication_IsNotRouted()
+    {
+        GivenTenants("acme");
+        ApplicationOf("acme", "adapter-shop.prod-1.octo-mesh.com", RtDeploymentStateEnum.Deployed);
+
+        await _index.RefreshAsync();
+
+        await Assert.That(_index.TryResolve("adapter-shop.prod-1.octo-mesh.com", "/acme", out _)).IsFalse();
     }
 
     [Test]

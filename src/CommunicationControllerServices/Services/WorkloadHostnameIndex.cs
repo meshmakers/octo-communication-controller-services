@@ -148,17 +148,7 @@ internal sealed class WorkloadHostnameIndex(
                         claimsByHost[normalizedHost] = claims;
                     }
 
-                    var claim = WorkloadHostnameClaims.ClaimOf(tenantId, workload);
-                    // An adapter that sets its own ingress path or tenant id is not told apart by the
-                    // /<tenantId> path, so on a per-adapter-type host it is no adapter to share with (as in the guard).
-                    if (claim.IsAdapter &&
-                        WorkloadHostnameClaims.IsAdapterTypeHost(normalizedHost, platformDomains) &&
-                        WorkloadHostnameClaims.HostsOf(tenantId, workload, templateResolver).SetsTenantRouting)
-                    {
-                        claim = claim with { IsAdapter = false };
-                    }
-
-                    claims.Add(claim);
+                    claims.Add(WorkloadHostnameClaims.ClaimOf(tenantId, workload));
 
                     if (claimants.Any(c => string.Equals(c.TenantId, tenantId, StringComparison.OrdinalIgnoreCase)))
                     {
@@ -184,9 +174,8 @@ internal sealed class WorkloadHostnameIndex(
             }
         }
 
-        // A host claimed by several tenants is shared only on the platform adapter host
-        // (adapter.<platform domain>) and only by Adapters, one /<tenantId> path each, and on a per-adapter-type host
-        // (adapter-<type>.<platform domain>) while every active claim there is an Adapter. Otherwise it is routed to the
+        // A host claimed by several tenants is shared only on a shared adapter host (adapter.<platform domain> or
+        // adapter-<type>.<platform domain>) and only by Adapters, one /<tenantId> path each. Otherwise it is routed to the
         // one tenant whose workload is Deployed or Pending there, and to nobody while several are (fails closed; the
         // deploy guard refuses such a claim, and condition 4 of AB#10305 lists the ones that predate it).
         foreach (var (host, claims) in claimsByHost)
@@ -224,15 +213,9 @@ internal sealed class WorkloadHostnameIndex(
                 active = adapterTenants;
             }
 
-            // A per-adapter-type host is shared by path only while every active claim on it is an Adapter;
-            // one active non-adapter there and the strict rule applies (one active tenant routed, else nobody).
-            var sharedByPath = sharedAdapterHost ||
-                               (WorkloadHostnameClaims.IsAdapterTypeHost(host, platformDomains) &&
-                                activeClaims.All(c => c.IsAdapter));
-
             var dropped = map[host].RemoveAll(t =>
                 !active.Contains(t.TenantId, StringComparer.OrdinalIgnoreCase) ||
-                (!sharedByPath && active.Count != 1));
+                (!sharedAdapterHost && active.Count != 1));
             if (dropped == 0)
             {
                 continue;
@@ -241,7 +224,7 @@ internal sealed class WorkloadHostnameIndex(
             logger.LogWarning(
                 "Hostname '{Hostname}' is claimed by workloads of several tenants; {Routed}, {Dropped} claim(s) are not " +
                 "routed", host,
-                sharedByPath ? "only active adapters are routed"
+                sharedAdapterHost ? "only active adapters are routed"
                 : active.Count == 1 ? $"only tenant '{active[0]}' is routed" : "nobody is routed", dropped);
         }
 
