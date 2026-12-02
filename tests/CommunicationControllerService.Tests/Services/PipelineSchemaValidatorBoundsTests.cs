@@ -15,7 +15,8 @@ internal class PipelineSchemaValidatorBoundsTests
 {
     /// <summary>
     ///     A runaway guard, not a speed measurement: the allocation budget bounds the work, and a loaded machine
-    ///     stretched a bounded validation of a few seconds to 18 s.
+    ///     stretched a bounded validation of a few seconds to 18 s. The validation runs beside the test, so a
+    ///     validation that never ends fails the test after this time instead of hanging it.
     /// </summary>
     private static readonly TimeSpan Generous = TimeSpan.FromSeconds(60);
     private const long AllocationBudget = 256L * 1024 * 1024;
@@ -24,6 +25,17 @@ internal class PipelineSchemaValidatorBoundsTests
     private readonly string _schema = GeneratorShapedPipelineSchema.Build();
 
     private (IReadOnlyList<string> Findings, TimeSpan Elapsed, long Allocated) Measure(string definition)
+    {
+        var measurement = Task.Run(() => MeasureOnThisThread(definition));
+        if (!measurement.Wait(Generous))
+        {
+            throw new TimeoutException($"The validation did not finish within {Generous.TotalSeconds:F0} s.");
+        }
+
+        return measurement.Result;
+    }
+
+    private (IReadOnlyList<string> Findings, TimeSpan Elapsed, long Allocated) MeasureOnThisThread(string definition)
     {
         var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
         var stopwatch = Stopwatch.StartNew();
