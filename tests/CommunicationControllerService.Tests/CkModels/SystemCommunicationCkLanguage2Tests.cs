@@ -31,15 +31,16 @@ internal class SystemCommunicationCkLanguage2Tests
     }
 
     [Test]
-    public async Task EmbeddedModel_IsSystemCommunication_4_22_0_OnCkLanguage2_WithTheWriteAccessMinEngineVersion()
+    public async Task EmbeddedModel_IsSystemCommunication_4_23_0_OnCkLanguage2_WithTheWriteAccessMinEngineVersion()
     {
         var root = await LoadEmbeddedSystemCommunicationAsync();
 
         // 4.17.0 adds the Adapter / DeployableWorkload / AdapterPool methods, 4.18.0 the Pipeline / DataFlow /
         // chart-version methods, 4.19.0 the deployment site / workload deploy / pool scale / trigger methods (Minor each),
         // 4.20.0 the optional Secret AiConfiguration.ProviderEndpoint, 4.21.0 the type PostgreSqlConfiguration, 4.22.0 the
-        // writeAccess blocks on DeployableWorkload and HelmRepositoryConfiguration.
-        await Assert.That(root.ModelId.ToString()).IsEqualTo("System.Communication-4.22.0");
+        // writeAccess blocks on DeployableWorkload and HelmRepositoryConfiguration, 4.23.0 (AB#10273) the MethodOnly
+        // attribute DeployableWorkload.DeployedChartVersion (no new engine feature, so the minimum engine version stays).
+        await Assert.That(root.ModelId.ToString()).IsEqualTo("System.Communication-4.23.0");
         await Assert.That(root.CkLanguage).IsEqualTo(2);
         // The compiler stamps minEngineVersion for a ckLanguage 2 model; the sources never set it. It is the maximum of
         // the model's own features and of its dependencies (CatalogModelResolver). System.Communication itself needs
@@ -139,7 +140,7 @@ internal class SystemCommunicationCkLanguage2Tests
     ///     deliberate, versioned decision that must update this test.
     /// </summary>
     [Test]
-    public async Task OnlySecretDefaultValue_IsTightened_AndItsDefinitionIsSecuritySensitive()
+    public async Task OnlyTheDeclaredAttributes_AreTightened_AndSecretDefaultValueIsSecuritySensitive()
     {
         var root = await LoadEmbeddedSystemCommunicationAsync();
 
@@ -150,7 +151,12 @@ internal class SystemCommunicationCkLanguage2Tests
             .Where(x => x.Attribute.Access is not null && x.Attribute.Access != CkAttributeAccessDto.ReadWrite)
             .Select(x => $"{x.Type}.{x.Attribute.AttributeName}:{x.Attribute.Access}")
             .ToList();
-        await Assert.That(tightened).IsEquivalentTo(new[] { "SecretDefault.Value:Hidden" });
+        // AB#10273 (4.23.0): DeployedChartVersion is new and MethodOnly from its first version (no tightening of a
+        // published attribute): only the controller writes it, so the version MCP records cannot be forged.
+        await Assert.That(tightened).IsEquivalentTo(new[]
+        {
+            "SecretDefault.Value:Hidden", "DeployableWorkload.DeployedChartVersion:MethodOnly"
+        });
 
         var sensitive = (root.Attributes ?? []).Where(a => a.SecuritySensitive == true)
             .Select(a => a.AttributeId.Name).ToList();
@@ -161,19 +167,17 @@ internal class SystemCommunicationCkLanguage2Tests
 
     /// <summary>
     ///     An acknowledgement is valid for one release only - keeping it fails the compile gate with OCTO-CK204 against the
-    ///     published baseline (4.17.0 to 4.21.0 carried none). 4.22.0 acknowledges exactly its two writeAccess blocks (row T8);
-    ///     the next release removes them. A new acknowledgement is a deliberate decision that updates this test.
+    ///     published baseline (4.17.0 to 4.21.0 carried none). 4.22.0 acknowledged exactly its two writeAccess blocks (row T8);
+    ///     4.23.0 (AB#10273, purely additive) carries none against the published 4.22.0. A new acknowledgement is a deliberate
+    ///     decision that updates this test.
     /// </summary>
     [Test]
-    public async Task OnlyTheWriteAccessBlocksOfThisRelease_AreAcknowledged()
+    public async Task NoAcknowledgement_AfterThe4_22_0Release()
     {
         var root = await LoadEmbeddedSystemCommunicationAsync();
 
         var acknowledged = root.Compatibility?.Acknowledge?.Select(a => a.Change).ToList() ?? [];
-        await Assert.That(acknowledged).IsEquivalentTo(new[]
-        {
-            "Type:DeployableWorkload-1#Modified:writeAccess", "Type:HelmRepositoryConfiguration-1#Modified:writeAccess"
-        });
+        await Assert.That(acknowledged).IsEmpty();
     }
 
     /// <summary>
