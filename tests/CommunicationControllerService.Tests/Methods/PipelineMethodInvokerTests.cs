@@ -54,11 +54,12 @@ internal class PipelineMethodInvokerTests
             .Returns(_ => Task.FromResult(new PipelineExecutionDataDto { Id = _executionId, DateTime = DateTime.UtcNow }));
     }
 
-    private PipelineMethodInvoker CreateInvoker(TimeProvider timeProvider)
+    private PipelineMethodInvoker CreateInvoker(TimeProvider timeProvider,
+        IOptions<PipelineMethodOptions>? options = null)
     {
         var services = new ServiceCollection().AddSingleton(_trigger).BuildServiceProvider();
-        return new PipelineMethodInvoker(_catalog, _repository, services, _instance, _options, timeProvider,
-            Kit.Validator, _logger);
+        return new PipelineMethodInvoker(_catalog, _repository, services, _instance, options ?? _options,
+            timeProvider, Kit.Validator, _logger);
     }
 
     private void ArrangeMethod(PipelineMethodDefinition method) => _catalog.Find(TenantId, MethodId).Returns(method);
@@ -242,14 +243,22 @@ internal class PipelineMethodInvokerTests
     [Test]
     public async Task APipelineThatOutlivesTheDeadlineIsAMethodTimeout()
     {
-        var fakeClock = new FakeTimeProvider(DateTimeOffset.UtcNow);
-        var invoker = CreateInvoker(fakeClock);
         var deadline = TimeSpan.FromSeconds(1);
         var justBeforeDeadline = deadline - TimeSpan.FromMilliseconds(1);
+        var fakeClock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var pollJustBeforeDeadline = Options.Create(new PipelineMethodOptions
+        {
+            PollInterval = justBeforeDeadline, MaxPollInterval = justBeforeDeadline
+        });
+        var invoker = CreateInvoker(fakeClock, pollJustBeforeDeadline);
         var firstPoll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondPoll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pollCount = 0;
         _repository.GetPipelineExecutionAsync(TenantId, _executionId.ToString()).Returns(_ =>
         {
-            firstPoll.TrySetResult();
+            pollCount++;
+            var pollSignal = pollCount == 1 ? firstPoll : secondPoll;
+            pollSignal.TrySetResult();
             var neverEndingExecution = RtEntityCreator.CreatePipelineExecution(_executionId.ToString());
             return Task.FromResult<RtPipelineExecution?>(neverEndingExecution);
         });
@@ -258,6 +267,7 @@ internal class PipelineMethodInvokerTests
         var invocation = invoker.InvokeAsync(request);
         await firstPoll.Task.WaitAsync(HangGuard);
         fakeClock.Advance(justBeforeDeadline);
+        await secondPoll.Task.WaitAsync(HangGuard);
         var answeredBeforeDeadline = invocation.IsCompleted;
         fakeClock.Advance(deadline - justBeforeDeadline);
         var response = await invocation.WaitAsync(HangGuard);
