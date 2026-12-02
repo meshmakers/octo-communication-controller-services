@@ -86,13 +86,14 @@ internal class SelectedScheduleTests : TriggerManagementServiceTestsBase
     }
 
     [Test]
-    public async Task Deploy_ByPipeline_SelectsEveryTriggerOfThePipeline_ADisabledOneStaysPending()
+    public async Task Deploy_ByPipeline_SelectsEveryTriggerOfThePipeline_ADisabledOneIsUndeployed()
     {
         await TriggerManagementService.UpdateScheduleAsync(TenantId,
             new PipelineTriggerSelection(PipelineRtId: _pA.RtId.ToString()));
 
         await AssertScheduledOnly(_tA1, _pA);
-        await AssertStateWrites(deployed: [_tA1], pending: [_tA1, _tA2]);
+        // as the tenant-wide deploy (AB#10359): a disabled trigger is Undeployed, never Pending (= paused)
+        await AssertStateWrites(deployed: [_tA1], pending: [_tA1], undeployed: [_tA2]);
         await AssertTenantGroupNeverRemoved();
         await DistributionEventHubService.DidNotReceive().CancelScheduledRecurringSendAsync(
             Arg.Is<string>(x => x.StartsWith(_tB.RtId.ToString())), Arg.Any<string>());
@@ -120,6 +121,27 @@ internal class SelectedScheduleTests : TriggerManagementServiceTestsBase
             Arg.Any<string>(),
             Arg.Is<RecurringSchedulingOptions>(o =>
                 o.ScheduleId == $"{_tA1.RtId}-pipeline-{_pA.RtId}" && o.ScheduleGroup == ScheduleGroup));
+    }
+
+    [Test]
+    public async Task Deploy_Limited_AFailingTriggerIsError_TheOthersAreStillScheduled_TheCallFailsOnce()
+    {
+        DistributionEventHubService.ScheduleRecurringSendAsync(Arg.Any<PipelineTriggerSchedule>(), Arg.Any<string>(),
+                Arg.Is<RecurringSchedulingOptions>(o => o.ScheduleId.StartsWith(_tA1.RtId.ToString())))
+            .Returns(Task.FromException(new InvalidOperationException("hub down")));
+
+        await Assert.That(async () => await TriggerManagementService.UpdateScheduleAsync(TenantId,
+                new PipelineTriggerSelection(TriggerRtIds: [_tA1.RtId.ToString(), _tB.RtId.ToString()])))
+            .Throws<TriggerManagementServiceException>();
+
+        // AB#10167 as in the tenant-wide deploy: tA1 is Error, tB is still scheduled and Deployed
+        await CommunicationRepository.Received(1)
+            .SetPipelineTriggerDeploymentStateAsync(TenantId, _tA1.RtId, RtDeploymentStateEnum.Error);
+        await CommunicationRepository.Received(1)
+            .SetPipelineTriggerDeploymentStateAsync(TenantId, _tB.RtId, RtDeploymentStateEnum.Deployed);
+        await DistributionEventHubService.Received(1).ScheduleRecurringSendAsync(Arg.Any<PipelineTriggerSchedule>(),
+            Arg.Any<string>(), Arg.Is<RecurringSchedulingOptions>(o => o.ScheduleId == $"{_tB.RtId}-pipeline-{_pB.RtId}"));
+        await AssertTenantGroupNeverRemoved();
     }
 
     // ── limited undeploy ────────────────────────────────────────────────────────
@@ -299,14 +321,18 @@ internal class SelectedScheduleTests : TriggerManagementServiceTestsBase
             Arg.Is<RecurringSchedulingOptions>(o => o.ScheduleId == $"{trigger.RtId}-pipeline-{pipeline.RtId}"));
     }
 
-    private async Task AssertStateWrites(RtPipelineTrigger[] deployed, RtPipelineTrigger[] pending)
+    private async Task AssertStateWrites(RtPipelineTrigger[] deployed, RtPipelineTrigger[] pending,
+        RtPipelineTrigger[]? undeployed = null)
     {
+        undeployed ??= [];
         foreach (var trigger in new[] { _tA1, _tA2, _tB })
         {
             await CommunicationRepository.Received(deployed.Contains(trigger) ? 1 : 0)
                 .SetPipelineTriggerDeploymentStateAsync(TenantId, trigger.RtId, RtDeploymentStateEnum.Deployed);
             await CommunicationRepository.Received(pending.Contains(trigger) ? 1 : 0)
                 .SetPipelineTriggerDeploymentStateAsync(TenantId, trigger.RtId, RtDeploymentStateEnum.Pending);
+            await CommunicationRepository.Received(undeployed.Contains(trigger) ? 1 : 0)
+                .SetPipelineTriggerDeploymentStateAsync(TenantId, trigger.RtId, RtDeploymentStateEnum.Undeployed);
             await CommunicationRepository.DidNotReceive()
                 .SetPipelineTriggerDeploymentStateAsync(TenantId, trigger.RtId, RtDeploymentStateEnum.Error);
         }

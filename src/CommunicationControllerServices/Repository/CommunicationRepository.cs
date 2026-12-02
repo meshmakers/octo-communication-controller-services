@@ -1797,8 +1797,23 @@ internal class CommunicationRepository : ICommunicationRepository
         await SetApplicationDeploymentStateAsync(tenantId, [applicationRtEntityId], deploymentState, stateMessage);
     }
 
-    public async Task SetApplicationDeploymentStateAsync(string tenantId, ICollection<RtEntityId> applicationRtEntityIds,
-        RtDeploymentStateEnum deploymentState, string? stateMessage = null)
+    /// <inheritdoc />
+    public async Task SetApplicationDeployedFromReportAsync(string tenantId, RtEntityId applicationRtEntityId,
+        string? installedChartVersion)
+    {
+        await SetApplicationDeploymentStateAsync(tenantId, [applicationRtEntityId], RtDeploymentStateEnum.Deployed,
+            null, new DeployedChartVersionWrite(installedChartVersion));
+    }
+
+    public Task SetApplicationDeploymentStateAsync(string tenantId, ICollection<RtEntityId> applicationRtEntityIds,
+        RtDeploymentStateEnum deploymentState, string? stateMessage = null) =>
+        SetApplicationDeploymentStateAsync(tenantId, applicationRtEntityIds, deploymentState, stateMessage, null);
+
+    /// <summary>AB#10273: the DeployedChartVersion an operator report sets (its Version null clears it).</summary>
+    private sealed record DeployedChartVersionWrite(string? Version);
+
+    private async Task SetApplicationDeploymentStateAsync(string tenantId, ICollection<RtEntityId> applicationRtEntityIds,
+        RtDeploymentStateEnum deploymentState, string? stateMessage, DeployedChartVersionWrite? chartVersion)
     {
         var tenantRepository = await _systemContext.FindTenantRepositoryAsync(tenantId);
 
@@ -1814,6 +1829,20 @@ internal class CommunicationRepository : ICommunicationRepository
             };
             ApplyDeploymentErrorTracking(rtApplication, deploymentState, stateMessage);
             DeployableStatusTracking.ApplyWorkloadDeployed(rtApplication, deploymentState, DateTime.UtcNow);
+            // AB#10273: in the same update as the Deployed state and its LastSuccessfulStatusAt, so a reader never sees
+            // this report's state next to another deploy's version. Null clears a previous deploy's version (assigned
+            // null on a partial update is an explicit clear).
+            if (chartVersion != null)
+            {
+                rtApplication.DeployedChartVersion = chartVersion.Version;
+            }
+            else if (deploymentState == RtDeploymentStateEnum.Deployed)
+            {
+                // A Deployed write without an operator deploy report (the reverse-sync of a re-registering operator,
+                // DeploymentSiteService) knows no installed version: clear it rather than pair a fresh
+                // LastSuccessfulStatusAt with an older deploy's version (Kassandra, set 2 round 2).
+                rtApplication.DeployedChartVersion = null;
+            }
 
             var entityUpdateInfoList = new List<EntityUpdateInfo<RtApplication>>();
             foreach (var applicationRtEntityId in applicationRtEntityIds)

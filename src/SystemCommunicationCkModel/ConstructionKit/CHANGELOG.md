@@ -1,6 +1,6 @@
 # Changelog
 
-## 4.22.0 - 2026-12-01
+## 4.24.0 - 2026-12-02
 
 _Required bump level: minor._
 
@@ -14,7 +14,50 @@ per call). The other triggers of the tenant keep their schedule, deployment stat
 pipeline or data flow without triggers, answers the declared `PIPELINE_TRIGGERS_DEPLOY_FAILED` /
 `PIPELINE_TRIGGERS_UNDEPLOY_FAILED` with parameter `reason` = `selection-invalid` / `selection-empty` before anything
 changes (no new error code: that would be a Major, row M8). Without a selection both
-methods act on every trigger of the tenant exactly as in 4.21.0. No access changes, no acknowledgement, no migration.
+methods act on every trigger of the tenant exactly as in 4.23.0. No access changes, no acknowledgement, no migration.
+
+## 4.23.0 - 2026-12-01
+
+_Required bump level: minor._
+
+### Added
+
+- Attribute 'DeployedChartVersion-1' added _(minor — purely additive element)_
+- Type 'DeployableWorkload-1': optional attribute 'DeployedChartVersion' added _(minor — optional attribute)_
+
+The chart version helm actually installed with the last successful deploy of a workload (AB#10273, Tyr's condition 2): the
+Communication Operator reports it after `helm upgrade --install` (`WorkloadDeploymentStatusDto.InstalledChartVersion`,
+octo-sdk), and the controller stores it on the workload (today: Applications) in the same update as the Deployed
+state; a successful report without a usable version and a Deployed state set without a report clear it. It differs from `ChartVersion` when that is empty (the newest
+chart of the repository, the starter data app on main-latest tenants). MCP records it in the ActionRecord of a confirmed
+agent deploy. Access `MethodOnly`: readable, but no generic GraphQL mutation, RT import, blueprint seed or migration can
+write it; only the controller writes it through its repository, from an operator report. Limits: the operator hub
+accepts a report for a tenant's workload only from that site's operator when `OperatorHubIdentity:Mode` is `Enforce`
+(under `LogOnly` a tenant client could report a version); `DeploymentState` and `LastSuccessfulStatusAt` stay
+generically writable, so a tenant writer can pair a stored version with a Deployed state it sets itself.
+Runtime state (kept on a blueprint re-apply). Additive only. No access changes, no acknowledgement, no
+migration. Built on the published 4.22.0 (AB#10274 A1); its writeAccess acknowledgements are not repeated (valid for one release
+only).
+
+## 4.22.0 - 2026-12-01
+
+_Required bump level: minor (acknowledged)._
+
+### Changed
+
+- Type 'DeployableWorkload-1': `writeAccess` block added _(minor — requires acknowledge, row T8, restricted)_
+- Type 'HelmRepositoryConfiguration-1': `writeAccess` block added _(minor — requires acknowledge, row T8, restricted)_
+
+Security (AB#10274, piece A1): workloads (Adapter, Application, AdapterPool, inherited from `DeployableWorkload`) and Helm
+repositories are written only by `Interactive` and `Client` principals. A pipeline session in the mesh adapter carries no
+principal kind (`Unknown`) and is refused with message 144 on create, update, replace, delete and on an association change with
+one of these entities at either end; the whole change set is rolled back. So a pipeline session, including one of a pipeline
+deployed by the System Builder, cannot rewrite a workload's chart, values, image keys or `ReceivesClusterSecrets`, or point it at
+another chart repository. System sessions are not restricted: a node on `identity: System`, `ApplyChanges@1` and
+`ImportFromExcel@1` are gated at deploy time by the controller instead, and the controller's CK methods write on system
+sessions. Unchanged: GraphQL, REST and the caller path of ImportRt for signed-in users and client-credentials services, blueprint
+seeds (system import path) and the controller's own system sessions. The block raises the compiled `minEngineVersion` from 3.5.67
+to 3.5.71. No data migration; dependents keep their ranges.
 
 ## 4.21.0 - 2026-11-30
 

@@ -44,4 +44,18 @@ internal class ServiceAccountGuardOptions
     ///     confused-deputy lint (AB#5128 part 2) is advisory and runs independently of this flag.
     /// </summary>
     public bool CheckElevation { get; set; } = true;
+
+    /// <summary>
+    ///     Whether the elevation gate (<see cref="CheckElevation" />) also counts the nodes that are elevated by
+    ///     construction: <c>ApplyChanges@1</c> and <c>ImportFromExcel@1</c> always write on a system session (counted as
+    ///     <c>System</c>), <c>McpToolCall@1</c> and <c>AnthropicAiQuery@1</c> / <c>LlmQuery@1</c> with an MCP service
+    ///     account call the MCP service with the service account's client token, and <c>DeployPipeline@1</c> deploys
+    ///     another pipeline as a service account (counted as <c>ServiceAccount</c>). A
+    ///     system session is never restricted by a type's <c>writeAccess</c>, and a client token is admitted to
+    ///     workloads, so without this a pipeline deployed by a caller without the elevation role could rewrite a
+    ///     workload or a Helm repository through such a node. Default <c>true</c>; set
+    ///     <c>OCTO_SERVICEACCOUNTGUARD__IMPLICITELEVATION=false</c> to deploy such pipelines again without the elevation
+    ///     role (the rest of the gate stays on).
+    /// </summary>
+    public bool ImplicitElevation { get; set; } = true;
 }

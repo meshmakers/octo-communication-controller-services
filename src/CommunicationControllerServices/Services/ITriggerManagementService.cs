@@ -66,14 +66,36 @@ public interface ITriggerManagementService
     Task RemoveScheduleAsync(string tenantId, PipelineTriggerSelection selection);
 
     /// <summary>
-    /// AB#9387: remove and schedule again the selected triggers only (an enabled trigger is scheduled, a disabled one stays
-    /// Pending). Every other trigger of the tenant keeps its schedule and deployment state.
+    /// AB#9387: remove and schedule again the selected triggers only (an enabled trigger is scheduled, a disabled one is set
+    /// Undeployed, as in the tenant-wide deploy, AB#10359). Every other trigger of the tenant keeps its schedule and deployment state.
     /// <see cref="PipelineTriggerSelection.All" /> is <see cref="UpdateScheduleAsync(string)" />.
     /// </summary>
     /// <param name="tenantId">The tenant id</param>
     /// <param name="selection">The triggers to act on</param>
     /// <exception cref="PipelineTriggerSelectionException">The selection was refused; nothing changed.</exception>
     Task UpdateScheduleAsync(string tenantId, PipelineTriggerSelection selection);
+
+    /// <summary>
+    /// Update the schedule for the triggers of the tenant, leaving the given paused triggers unscheduled. The trigger
+    /// states are not set Pending first, so a concurrent call on another controller still sees the same paused triggers.
+    /// </summary>
+    /// <param name="tenantId">The tenant id</param>
+    /// <param name="pausedTriggerRtIds">Triggers that keep their pause (read with <see cref="GetPausedTriggerRtIdsAsync" />)</param>
+    Task UpdateScheduleAsync(string tenantId, IReadOnlySet<OctoObjectId> pausedTriggerRtIds);
+
+    /// <summary>
+    /// The triggers of the tenant that are paused: Pending after <see cref="RemoveScheduleAsync(string)" />
+    /// </summary>
+    /// <param name="tenantId">The tenant id</param>
+    Task<IReadOnlySet<OctoObjectId>> GetPausedTriggerRtIdsAsync(string tenantId);
+
+    /// <summary>
+    /// Set the triggers a rebuild would schedule (enabled, not paused, with a deployed pipeline) to Error, for a rebuild
+    /// that failed after its jobs were removed
+    /// </summary>
+    /// <param name="tenantId">The tenant id</param>
+    /// <param name="pausedTriggerRtIds">Triggers that keep their state</param>
+    Task SetUnpausedTriggersErrorAsync(string tenantId, IReadOnlySet<OctoObjectId> pausedTriggerRtIds);
 
     /// <summary>
     /// Schedule the enabled cron triggers of the given pipelines, leaving the schedules of all other pipelines unchanged

@@ -524,6 +524,7 @@ public class OperatorHub : Hub, IOperatorHub
         var newState = status.Success
             ? RtDeploymentStateEnum.Deployed
             : RtDeploymentStateEnum.Error;
+        var installedChartVersion = status.Success ? InstalledChartVersionOf(status.InstalledChartVersion) : null;
 
         try
         {
@@ -547,8 +548,20 @@ public class OperatorHub : Hub, IOperatorHub
                 case RtApplication:
                     {
                         var rtEntityId = new RtEntityId(SystemCommunicationCkIds.RtCkApplicationTypeId, workloadRtId);
-                        await _communicationRepository.SetApplicationDeploymentStateAsync(
-                            status.TenantId, rtEntityId, newState, status.StatusMessage);
+                        if (status.Success)
+                        {
+                            // AB#10273: Deployed and the installed chart version of THIS report in one update; a
+                            // missing or unusable version clears the previous deploy's, so it is never reported as
+                            // this deploy's.
+                            await _communicationRepository.SetApplicationDeployedFromReportAsync(
+                                status.TenantId, rtEntityId, installedChartVersion);
+                        }
+                        else
+                        {
+                            await _communicationRepository.SetApplicationDeploymentStateAsync(
+                                status.TenantId, rtEntityId, newState, status.StatusMessage);
+                        }
+
                         break;
                     }
                 // 🔴 AB#4924 — before RtAdapter, and present at all. An adapter pool is the third
@@ -598,6 +611,22 @@ public class OperatorHub : Hub, IOperatorHub
                 "Failed to persist deployment status for workload '{WorkloadName}' (tenant '{TenantId}')",
                 status.WorkloadName, status.TenantId);
         }
+    }
+
+    /// <summary>Longest installed chart version taken over from an operator report (a SemVer version is far shorter).</summary>
+    internal const int MaxInstalledChartVersionLength = 128;
+
+    /// <summary>
+    /// AB#10273: the installed chart version of an operator report, trimmed, or null when it is missing, too long or
+    /// holds whitespace or control characters (an operator report is input, not trusted text).
+    /// </summary>
+    internal static string? InstalledChartVersionOf(string? reported)
+    {
+        var version = reported?.Trim();
+        return string.IsNullOrEmpty(version) || version.Length > MaxInstalledChartVersionLength ||
+               version.Any(c => char.IsWhiteSpace(c) || char.IsControl(c))
+            ? null
+            : version;
     }
 
     /// <inheritdoc />

@@ -41,7 +41,8 @@ internal class WorkloadStateMetricsBackgroundServiceTests
             Microsoft.Extensions.Options.Options.Create(new CommunicationControllerOptions()),
             Substitute.For<IAdapterConnectionTracker>(),
             Substitute.For<Meshmakers.Octo.Backend.CommunicationControllerServices.Hubs.IOperatorConnectionManager>(),
-            TimeProvider.System);
+            TimeProvider.System,
+            TestTenantInitializationGate.Completed());
     }
 
     private static readonly DateTimeOffset Start = new(2026, 10, 19, 12, 0, 0, TimeSpan.Zero);

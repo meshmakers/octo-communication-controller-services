@@ -40,6 +40,125 @@ internal class PipelineElevationInspectorTests
         await Assert.That(elevated[1].Identity).IsEqualTo("ServiceAccount");
     }
 
+    /// <summary>
+    ///     ApplyChanges@1 and ImportFromExcel@1 always write on a system session, which a type's writeAccess never
+    ///     restricts, so the gate counts them as a System elevation whatever their identity says. ApplyChanges@2 without
+    ///     an identity runs as the caller and stays unelevated.
+    /// </summary>
+    [Test]
+    public async Task FindElevatedNodes_CountsTheSystemSessionWriteNodesAsSystem()
+    {
+        var nodes = Parse(
+            """
+            transformations:
+              - type: ApplyChanges@1
+                entityUpdatesPath: $.updates
+              - type: ImportFromExcel@1
+              - type: ApplyChanges@2
+                entityUpdatesPath: $.updates
+              - type: ApplyChanges@1
+                identity: Caller
+            """);
+
+        var elevated = PipelineElevationInspector.FindElevatedNodes(nodes);
+
+        using var _ = Assert.Multiple();
+        await Assert.That(elevated.Select(n => n.Label)).IsEquivalentTo(new[]
+        {
+            "ApplyChanges@1[0] (System)", "ImportFromExcel@1[0] (System)", "ApplyChanges@1[1] (System)"
+        });
+    }
+
+    [Test]
+    public async Task FindElevatedNodes_WithTheSwitchOff_LeavesTheSystemSessionWriteNodesAlone()
+    {
+        var nodes = Parse(
+            """
+            transformations:
+              - type: ApplyChanges@1
+                entityUpdatesPath: $.updates
+              - type: ImportFromExcel@1
+            """);
+
+        var elevated = PipelineElevationInspector.FindElevatedNodes(nodes, implicitElevation: false);
+
+        await Assert.That(elevated).IsEmpty();
+    }
+
+    /// <summary>
+    ///     Nodes that call the MCP service with the service account's client token count as a ServiceAccount
+    ///     elevation: a client token is admitted to workloads, so such a node could rewrite one through the MCP
+    ///     generic entity tools. McpToolCall always; AnthropicAiQuery and LlmQuery when an MCP service account is
+    ///     configured and the calls are not delegated to the caller.
+    /// </summary>
+    [Test]
+    public async Task FindElevatedNodes_CountsTheServiceAccountMcpNodesAsServiceAccount()
+    {
+        var nodes = Parse(
+            """
+            transformations:
+              - type: McpToolCall@1
+                toolName: update_entity
+              - type: AnthropicAiQuery@1
+                mcpServiceAccountConfigName: ai-sa
+              - type: LlmQuery@1
+                mcpServiceAccountConfigName: ai-sa
+              - type: LlmQuery@1
+                mcpServiceAccountConfigName: ai-sa
+                identity: Caller
+              - type: AnthropicAiQuery@1
+                mcpServiceAccountConfigName: ai-sa
+                mcpDelegateToCaller: true
+              - type: AnthropicAiQuery@1
+                mcpServerUrl: https://mcp.example.com
+              - type: LlmQuery@1
+              - type: DeployPipeline@1
+                pipelineRtIdPath: $.target
+            """);
+
+        var elevated = PipelineElevationInspector.FindElevatedNodes(nodes);
+
+        await Assert.That(elevated.Select(n => n.Label)).IsEquivalentTo(new[]
+        {
+            "McpToolCall@1[0] (ServiceAccount)", "AnthropicAiQuery@1[0] (ServiceAccount)",
+            "LlmQuery@1[0] (ServiceAccount)", "DeployPipeline@1[0] (ServiceAccount)"
+        });
+    }
+
+    [Test]
+    public async Task FindElevatedNodes_WithTheSwitchOff_LeavesTheServiceAccountMcpNodesAlone()
+    {
+        var nodes = Parse(
+            """
+            transformations:
+              - type: McpToolCall@1
+                toolName: update_entity
+              - type: LlmQuery@1
+                mcpServiceAccountConfigName: ai-sa
+            """);
+
+        await Assert.That(PipelineElevationInspector.FindElevatedNodes(nodes, implicitElevation: false)).IsEmpty();
+    }
+
+    [Test]
+    [Arguments("ApplyChanges@1", true)]
+    [Arguments("applychanges@1", true)]
+    [Arguments(" ApplyChanges @ 1 ", true)]
+    [Arguments("ApplyChanges", true)]
+    [Arguments("ApplyChanges@x", true)]
+    [Arguments("ApplyChanges@0", true)]
+    [Arguments("ApplyChanges@2", false)]
+    [Arguments("ApplyChanges@3", false)]
+    [Arguments("ImportFromExcel@1", true)]
+    [Arguments("ImportFromExcel@2", true)]
+    [Arguments("ApplyChangesExtra@1", false)]
+    [Arguments("GetRtEntitiesById@1", false)]
+    [Arguments("", false)]
+    public async Task IsSystemSessionWriteNode_MatchesByNameAndFailsClosedOnTheVersion(string nodeType, bool expected)
+    {
+        await Assert.That(PipelineElevationInspector.IsSystemSessionWriteNode(nodeType)).IsEqualTo(expected);
+    }
+
     [Test]
     public async Task FindConfusedDeputyHazards_FlagsCallerControlledRoots_AndForEachFullPrefix()
     {

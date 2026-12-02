@@ -112,7 +112,8 @@ internal class TwoControllerPodsTests : AdapterServiceTestsBase
         cache.GetEnabledTenantIds().Returns(new[] { TenantId });
         using var sweep = new AdapterOfflineReconciliationBackgroundService(cache, _podB.Service, _podB.Tracker,
             Clock, Microsoft.Extensions.Options.Options.Create(
-                new Meshmakers.Octo.Backend.CommunicationControllerServices.Options.CommunicationControllerOptions()));
+                new Meshmakers.Octo.Backend.CommunicationControllerServices.Options.CommunicationControllerOptions()),
+            TestTenantInitializationGate.Completed());
 
         await sweep.SweepIfSettledAsync(); // no time has passed: the Offline sweep waits, the heal runs
 

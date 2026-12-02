@@ -54,8 +54,25 @@ System.Communication 4.16.0 is the first `ckLanguage: 2` release of the model, a
   generic GraphQL update, and a `ReadOnly`/`MethodOnly` on an attribute that is not `securitySensitive` in every published
   4.x version is a MAJOR (row T7). The T7a exception is used up: a further tightening in 4.x is a MAJOR. The method stories
   (Adapter/Pipeline/Pool methods) can tighten credentials only together with a method that writes them, in 5.0.
+- **Write access (4.22.0).** `DeployableWorkload` (inherited by Adapter, Application, AdapterPool) and
+  `HelmRepositoryConfiguration` declare `writeAccess: { principals: [Interactive, Client] }` (SemVer row T8, Minor with an
+  acknowledgement each, valid for 4.22.0 only). The engine refuses every non-system session whose principal kind is
+  neither (message 144), so mesh adapter pipeline sessions, which carry no principal kind, cannot write these types, and
+  an association change with one of them at either end counts as a write of it. Blueprint seeds (system path of the RT
+  import) and the controller's own sessions (system sessions) are not restricted; GraphQL, REST and the caller path of
+  ImportRt take the principal kind from the caller's token in the asset repository, the MCP generic entity tools from
+  the caller's token in octo-mcp-service (an agent token stays without a kind there and is refused). A derived type may narrow the block
+  but never widen it. What the block does not cover: a node on `identity: System` and the nodes that always write on a
+  system session (`ApplyChanges@1`, `ImportFromExcel@1`) run on system sessions; the deploy-time elevation gate requires
+  `UserManagement` for them instead (`docs/pipeline-service-account-identity.md`). A node that calls the MCP service
+  with the service account's client token (`McpToolCall@1`; `AnthropicAiQuery@1` / `LlmQuery@1` with an MCP service
+  account) is admitted as `Client` there and reaches the controller's CK methods on system sessions; the gate counts it
+  as a `ServiceAccount` elevation, so it too needs `UserManagement` at deploy. The pipeline side depends on the mesh adapter opening pipeline sessions without a principal kind; a
+  change there that sets `Client` for a pipeline's service account would switch the restriction off for pipelines.
+  Tests: `WorkloadWriteAccessTests` (integration, real MongoDB) and
+  `SystemCommunicationCkLanguage2Tests.WorkloadsAndHelmRepositories_AreWritableOnlyByInteractiveAndClientPrincipals`.
 - **Engine.** The model itself needs `minEngineVersion` 3.5.1, but the compiler stamps the maximum over the model and its
-  dependencies: since System.Bot's async `Dump` method the compiled model carries 3.5.67; the model is published under `ck-models/v3/` only. Keep it there:
+  dependencies: since System.Bot's async `Dump` method the compiled model carried 3.5.67, since 4.22.0 (`writeAccess`) 3.5.71; the model is published under `ck-models/v3/` only. Keep it there:
   an explicit `authorization.dataAccess` on any method raises it to 3.5.40 (`CkEngineVersion.DataAccessMinEngineVersion`), a
   `sensitive` result to 3.5.36, `execution.mode` to 3.5.67. The methods of 4.17.0 therefore leave `dataAccess` at its default
   (`Write`) instead of spelling it out.

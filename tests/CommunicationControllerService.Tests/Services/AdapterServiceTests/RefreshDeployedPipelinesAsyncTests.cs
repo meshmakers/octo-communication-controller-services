@@ -1,10 +1,12 @@
 using System.Diagnostics.CodeAnalysis;
 using Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Helper;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Caches.Adapters;
+using Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.System.Communication.v4;
 using NSubstitute;
+using NSubstitute.ExceptionExtensions;
 
 namespace Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Services.AdapterServiceTests;
 
@@ -303,6 +305,7 @@ internal class RefreshDeployedPipelinesAsyncTests : AdapterServiceTestsBase
         var refreshed = await AdapterService.RefreshDeployedPipelinesAsync("unknownTenant");
 
         await Assert.That(refreshed).IsEqualTo(0);
+        await TriggerManagementService.DidNotReceiveWithAnyArgs().UpdateScheduleAsync(default!, default(IReadOnlySet<OctoObjectId>)!);
     }
 
     [Test]
@@ -423,7 +426,7 @@ internal class RefreshDeployedPipelinesAsyncTests : AdapterServiceTestsBase
     }
     [Test]
     [SuppressMessage("Non-substitutable member", "NS1004:Argument matcher used with a non-virtual member of a class.")]
-    public async Task PipelinePushedAsDeployed_GetsItsCronTriggersScheduled_TheUnchangedOneDoesNot()
+    public async Task PipelinePushed_ReschedulesTheTenantsTriggers()
     {
         var rtDataFlow = RtEntityCreator.CreateDataFlow();
         var running = RtEntityCreator.CreatePipeline(OldDefinition);
@@ -431,23 +434,174 @@ internal class RefreshDeployedPipelinesAsyncTests : AdapterServiceTestsBase
         await ArrangeAdapterRunningAsync(ConnectionId, rtDataFlow, running, "adapter-json",
             RtEntityCreator.CreatePipelineFrom(running), seeded);
 
-        await AdapterService.RefreshDeployedPipelinesAsync(TenantId);
+        var refreshed = await AdapterService.RefreshDeployedPipelinesAsync(TenantId);
 
-        await TriggerManagementService.Received(1).SchedulePipelinesAsync(TenantId,
-            Arg.Is<IReadOnlyCollection<OctoObjectId>>(pipelineRtIds =>
-                pipelineRtIds.SequenceEqual(new[] { seeded.RtId })));
+        await Assert.That(refreshed).IsEqualTo(1);
+        await TriggerManagementService.Received(1).UpdateScheduleAsync(TenantId, Arg.Any<IReadOnlySet<OctoObjectId>>());
+        await TriggerManagementService.DidNotReceiveWithAnyArgs().SchedulePipelinesAsync(default!, default!);
     }
 
     [Test]
     [SuppressMessage("Non-substitutable member", "NS1004:Argument matcher used with a non-virtual member of a class.")]
-    public async Task NothingPushed_SchedulesNothing()
+    public async Task TriggerOnlyChange_NothingPushed_StillReschedulesTheTenantsTriggers()
     {
         var rtDataFlow = RtEntityCreator.CreateDataFlow();
         var running = RtEntityCreator.CreatePipeline(OldDefinition);
         await ArrangeAdapterRunningAsync(ConnectionId, rtDataFlow, running, "adapter-json", running);
 
+        var refreshed = await AdapterService.RefreshDeployedPipelinesAsync(TenantId);
+
+        await Assert.That(refreshed).IsEqualTo(0);
+        await TriggerManagementService.Received(1).UpdateScheduleAsync(TenantId, Arg.Any<IReadOnlySet<OctoObjectId>>());
+    }
+
+    [Test]
+    [Arguments(RtLifecycleModeEnum.OnDemand)]
+    [Arguments(RtLifecycleModeEnum.Leased)]
+    [SuppressMessage("Non-substitutable member", "NS1004:Argument matcher used with a non-virtual member of a class.")]
+    public async Task AdapterWithoutLiveConnection_StillGetsItsTriggersRescheduled(RtLifecycleModeEnum lifecycleMode)
+    {
+        var rtDataFlow = RtEntityCreator.CreateDataFlow();
+        var running = RtEntityCreator.CreatePipeline(OldDefinition);
+        var rtAdapter = await ArrangeAdapterRunningAsync("", rtDataFlow, running, "adapter-json",
+            RtEntityCreator.CreatePipelineFrom(running, NewDefinition));
+        rtAdapter.LifecycleMode = lifecycleMode;
+
+        var refreshed = await AdapterService.RefreshDeployedPipelinesAsync(TenantId);
+
+        await Assert.That(refreshed).IsEqualTo(0);
+        await TriggerManagementService.Received(1).UpdateScheduleAsync(TenantId, Arg.Any<IReadOnlySet<OctoObjectId>>());
+    }
+
+    [Test]
+    [SuppressMessage("Non-substitutable member", "NS1004:Argument matcher used with a non-virtual member of a class.")]
+    public async Task ReschedulingFailsTwice_StoresAnErrorEventNamingDeployTriggers_AndReturnsThePushCount()
+    {
+        var rtDataFlow = RtEntityCreator.CreateDataFlow();
+        var running = RtEntityCreator.CreatePipeline(OldDefinition);
+        await ArrangeAdapterRunningAsync(ConnectionId, rtDataFlow, running, "adapter-json",
+            RtEntityCreator.CreatePipelineFrom(running, NewDefinition));
+        TriggerManagementService.UpdateScheduleAsync(TenantId, Arg.Any<IReadOnlySet<OctoObjectId>>())
+            .ThrowsAsync(new InvalidOperationException("scheduler unreachable"));
+
+        var refreshed = await AdapterService.RefreshDeployedPipelinesAsync(TenantId);
+
+        using var _ = Assert.Multiple();
+        await TriggerManagementService.Received(2).UpdateScheduleAsync(TenantId, Arg.Any<IReadOnlySet<OctoObjectId>>());
+        await CommunicationEventService.Received(1).StoreErrorEventAsync(TenantId,
+            Arg.Is<string>(message => message.Contains("DeployTriggers")));
+        await Assert.That(refreshed).IsEqualTo(1);
+    }
+
+    [Test]
+    [SuppressMessage("Non-substitutable member", "NS1004:Argument matcher used with a non-virtual member of a class.")]
+    public async Task PausedTriggers_AreReadOnceBeforeTheReschedule_AndKeptPausedByTheRetryToo()
+    {
+        var rtDataFlow = RtEntityCreator.CreateDataFlow();
+        var running = RtEntityCreator.CreatePipeline(OldDefinition);
+        await ArrangeAdapterRunningAsync(ConnectionId, rtDataFlow, running, "adapter-json", running);
+        IReadOnlySet<OctoObjectId> pausedTriggerRtIds = new HashSet<OctoObjectId> { OctoObjectId.GenerateNewId() };
+        TriggerManagementService.GetPausedTriggerRtIdsAsync(TenantId).Returns(pausedTriggerRtIds);
+        TriggerManagementService.UpdateScheduleAsync(TenantId, Arg.Any<IReadOnlySet<OctoObjectId>>()).Returns(
+            _ => Task.FromException(new InvalidOperationException("scheduler unreachable")),
+            _ => Task.CompletedTask);
+
         await AdapterService.RefreshDeployedPipelinesAsync(TenantId);
 
-        await TriggerManagementService.DidNotReceiveWithAnyArgs().SchedulePipelinesAsync(default!, default!);
+        using var _ = Assert.Multiple();
+        await TriggerManagementService.Received(1).GetPausedTriggerRtIdsAsync(TenantId);
+        await TriggerManagementService.Received(2).UpdateScheduleAsync(TenantId, pausedTriggerRtIds);
+    }
+
+    [Test]
+    [SuppressMessage("Non-substitutable member", "NS1004:Argument matcher used with a non-virtual member of a class.")]
+    public async Task ReschedulingFailsTwice_SetsTheTriggersThatAreNotPausedToError()
+    {
+        var rtDataFlow = RtEntityCreator.CreateDataFlow();
+        var running = RtEntityCreator.CreatePipeline(OldDefinition);
+        await ArrangeAdapterRunningAsync(ConnectionId, rtDataFlow, running, "adapter-json", running);
+        IReadOnlySet<OctoObjectId> pausedTriggerRtIds = new HashSet<OctoObjectId> { OctoObjectId.GenerateNewId() };
+        TriggerManagementService.GetPausedTriggerRtIdsAsync(TenantId).Returns(pausedTriggerRtIds);
+        TriggerManagementService.UpdateScheduleAsync(TenantId, Arg.Any<IReadOnlySet<OctoObjectId>>())
+            .ThrowsAsync(new InvalidOperationException("repository unreachable"));
+
+        await AdapterService.RefreshDeployedPipelinesAsync(TenantId);
+
+        await TriggerManagementService.Received(1).SetUnpausedTriggersErrorAsync(TenantId, pausedTriggerRtIds);
+    }
+
+    [Test]
+    [SuppressMessage("Non-substitutable member", "NS1004:Argument matcher used with a non-virtual member of a class.")]
+    public async Task PausedTriggersCannotBeRead_LeavesTheScheduleAsItWas_AndNamesDeployTriggers()
+    {
+        var rtDataFlow = RtEntityCreator.CreateDataFlow();
+        var running = RtEntityCreator.CreatePipeline(OldDefinition);
+        await ArrangeAdapterRunningAsync(ConnectionId, rtDataFlow, running, "adapter-json", running);
+        TriggerManagementService.GetPausedTriggerRtIdsAsync(TenantId)
+            .ThrowsAsync(new InvalidOperationException("repository unreachable"));
+
+        await AdapterService.RefreshDeployedPipelinesAsync(TenantId);
+
+        using var _ = Assert.Multiple();
+        await TriggerManagementService.DidNotReceiveWithAnyArgs().UpdateScheduleAsync(default!, default(IReadOnlySet<OctoObjectId>)!);
+        await CommunicationEventService.Received(1).StoreErrorEventAsync(TenantId,
+            Arg.Is<string>(message => message.Contains("DeployTriggers")));
+    }
+
+    [Test]
+    [SuppressMessage("Non-substitutable member", "NS1004:Argument matcher used with a non-virtual member of a class.")]
+    public async Task OnlySomeTriggersFailToSchedule_NoRetryAndNoDeployTriggersEvent()
+    {
+        var rtDataFlow = RtEntityCreator.CreateDataFlow();
+        var running = RtEntityCreator.CreatePipeline(OldDefinition);
+        await ArrangeAdapterRunningAsync(ConnectionId, rtDataFlow, running, "adapter-json", running);
+        TriggerManagementService.UpdateScheduleAsync(TenantId, Arg.Any<IReadOnlySet<OctoObjectId>>()).ThrowsAsync(
+            TriggerManagementServiceException.TriggersNotScheduled(TenantId,
+                new AggregateException(new InvalidOperationException("invalid cron expression"))));
+
+        await AdapterService.RefreshDeployedPipelinesAsync(TenantId);
+
+        using var _ = Assert.Multiple();
+        await TriggerManagementService.Received(1).UpdateScheduleAsync(TenantId, Arg.Any<IReadOnlySet<OctoObjectId>>());
+        await CommunicationEventService.DidNotReceive().StoreErrorEventAsync(TenantId,
+            Arg.Is<string>(message => message.Contains("DeployTriggers")));
+    }
+
+    [Test]
+    [SuppressMessage("Non-substitutable member", "NS1004:Argument matcher used with a non-virtual member of a class.")]
+    public async Task ReschedulingFailsOnce_TheRetryRebuildsTheScheduleWithoutAnErrorEvent()
+    {
+        var rtDataFlow = RtEntityCreator.CreateDataFlow();
+        var running = RtEntityCreator.CreatePipeline(OldDefinition);
+        await ArrangeAdapterRunningAsync(ConnectionId, rtDataFlow, running, "adapter-json", running);
+        TriggerManagementService.UpdateScheduleAsync(TenantId, Arg.Any<IReadOnlySet<OctoObjectId>>()).Returns(
+            _ => Task.FromException(new InvalidOperationException("scheduler unreachable")),
+            _ => Task.CompletedTask);
+
+        await AdapterService.RefreshDeployedPipelinesAsync(TenantId);
+
+        using var _ = Assert.Multiple();
+        await TriggerManagementService.Received(2).UpdateScheduleAsync(TenantId, Arg.Any<IReadOnlySet<OctoObjectId>>());
+        await CommunicationEventService.DidNotReceive().StoreErrorEventAsync(TenantId,
+            Arg.Is<string>(message => message.Contains("DeployTriggers")));
+    }
+
+    [Test]
+    [SuppressMessage("Non-substitutable member", "NS1004:Argument matcher used with a non-virtual member of a class.")]
+    public async Task PushInformationEventCannotBeStored_StillReschedulesAndReturnsThePushCount()
+    {
+        var rtDataFlow = RtEntityCreator.CreateDataFlow();
+        var running = RtEntityCreator.CreatePipeline(OldDefinition);
+        await ArrangeAdapterRunningAsync(ConnectionId, rtDataFlow, running, "adapter-json",
+            RtEntityCreator.CreatePipelineFrom(running, NewDefinition));
+        CommunicationEventService.StoreInformationEventAsync(TenantId,
+                Arg.Is<string>(message => message.StartsWith("Pipeline definitions changed")))
+            .ThrowsAsync(new InvalidOperationException("event store unreachable"));
+
+        var refreshed = await AdapterService.RefreshDeployedPipelinesAsync(TenantId);
+
+        using var _ = Assert.Multiple();
+        await Assert.That(refreshed).IsEqualTo(1);
+        await TriggerManagementService.Received(1).UpdateScheduleAsync(TenantId, Arg.Any<IReadOnlySet<OctoObjectId>>());
     }
 }

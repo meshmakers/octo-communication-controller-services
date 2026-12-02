@@ -51,7 +51,7 @@ Code: `src/CommunicationControllerServices/Methods/Service/`. User guide: `octo-
   the service's own refusal (`DeploymentSiteServiceException`) becomes the declared error with the REST text; any other
   exception is `METHOD_HANDLER_FAILED` (REST 500 as before). The undeploys are declared not idempotent (a repeated call
   answers "not deployed"). `PipelineTrigger.DeployAll` / `UndeployAll` are static (every trigger of the calling tenant) and
-  leave `Deploy-1` free for a later per-trigger method. Since System.Communication 4.22.0 (AB#9387) both take an optional
+  leave `Deploy-1` free for a later per-trigger method. Since System.Communication 4.24.0 (AB#9387) both take an optional
   selection - `triggerRtIds` (StringArray), `pipelineRtId` or `dataFlowRtId` (String), at most one - and then act on the
   selected triggers only (see "Trigger selection" below). The deploys are async candidates for F3.6 (the operator reports the
   rollout later in `DeploymentState`). Data beyond the target: `docs/rest-method-facades.md`, "Deployment endpoints".
@@ -189,7 +189,7 @@ the parity table: `docs/rest-method-facades.md`.
 
 ## Trigger selection (AB#9387)
 
-`PipelineTrigger.DeployAll-1` / `UndeployAll-1` (System.Communication 4.22.0) and REST `POST PipelineTrigger/deploy` /
+`PipelineTrigger.DeployAll-1` / `UndeployAll-1` (System.Communication 4.24.0) and REST `POST PipelineTrigger/deploy` /
 `undeploy` (optional JSON body `PipelineTriggerSelectionDto` of octo-sdk `Communication.Contracts`) take the same selection:
 `triggerRtIds`, `pipelineRtId` or `dataFlowRtId`. Both paths build a `PipelineTriggerSelection` and call
 `ITriggerManagementService.UpdateScheduleAsync` / `RemoveScheduleAsync(tenantId, selection)`; without a selection they call the
@@ -217,7 +217,9 @@ the check covers the bus, in-process and pipeline transports.
   `{trigger}-lease-{pipeline}`, `{trigger}-wake-{pipeline}` for the pipelines the trigger triggers now and every pipeline of
   its data flow (so a schedule left from an earlier association is removed too). A deploy then schedules the enabled
   selected triggers through the same code as the tenant-wide deploy (`ScheduleTriggersAsync`, same schedule ids, same group);
-  a disabled selected trigger stays `Pending`. Every other trigger keeps its deployment state, rtVersion and Hangfire job.
+  a disabled selected trigger is set `Undeployed` on a deploy (as the tenant-wide deploy does, AB#10359) and `Pending` on
+  an undeploy. A trigger that fails to schedule is set `Error` with its error event, the others are still scheduled, and
+  the call fails once at the end (AB#10167). Every other trigger keeps its deployment state, rtVersion and Hangfire job.
 - **Known limit.** A schedule of a pipeline that was detached from the trigger AND moved to another data flow since the
   trigger's last deploy is not among the candidates; the next tenant-wide deploy or undeploy removes it.
 - **Rights** are those of the tenant-wide call: `roles: [CommunicationManagement]`, the token's tenant must be the route

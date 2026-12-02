@@ -215,15 +215,80 @@ internal class ReportWorkloadDeploymentStatusAsyncTests : IDisposable
             Success = true,
         });
 
-        await _repository.Received(1).SetApplicationDeploymentStateAsync(
+        // AB#10273: a successful Application report sets Deployed together with the installed chart version (none here).
+        await _repository.Received(1).SetApplicationDeployedFromReportAsync(
             TenantId,
             Arg.Is<RtEntityId>(id =>
                 id.CkTypeId == SystemCommunicationCkIds.RtCkApplicationTypeId
                 && id.RtId.ToString() == WorkloadRtId),
-            RtDeploymentStateEnum.Deployed,
             null);
         await _repository.DidNotReceiveWithAnyArgs().SetAdapterDeploymentStateAsync(
             Arg.Any<string>(), Arg.Any<RtEntityId>(), Arg.Any<RtDeploymentStateEnum>(), Arg.Any<string?>());
+    }
+
+    // ---- AB#10273: the installed chart version of a successful deploy is stored with the Deployed state --------------
+
+    private Task ReportAsync(bool success, string? installedChartVersion) =>
+        _hub.ReportWorkloadDeploymentStatusAsync(new WorkloadDeploymentStatusDto
+        {
+            TenantId = TenantId,
+            WorkloadName = "data-app",
+            WorkloadRtId = WorkloadRtId,
+            Success = success,
+            StatusMessage = success ? null : "chart not found",
+            InstalledChartVersion = installedChartVersion,
+        });
+
+    [Test]
+    public async Task Success_WithInstalledChartVersion_StoresIt_InTheDeployedUpdate()
+    {
+        GivenApplicationInRepository();
+
+        await ReportAsync(true, " 0.1.261201005 ");
+
+        await _repository.Received(1).SetApplicationDeployedFromReportAsync(TenantId,
+            Arg.Is<RtEntityId>(id => id.RtId.ToString() == WorkloadRtId), "0.1.261201005");
+        await _repository.DidNotReceiveWithAnyArgs().SetApplicationDeploymentStateAsync(
+            Arg.Any<string>(), Arg.Any<RtEntityId>(), Arg.Any<RtDeploymentStateEnum>(), Arg.Any<string?>());
+    }
+
+    [Test]
+    public async Task Failure_StoresNoInstalledChartVersion_AndKeepsTheStoredOne()
+    {
+        GivenApplicationInRepository();
+
+        await ReportAsync(false, "0.1.1");
+
+        await _repository.DidNotReceiveWithAnyArgs()
+            .SetApplicationDeployedFromReportAsync(default!, default, default);
+        await _repository.Received(1).SetApplicationDeploymentStateAsync(TenantId, Arg.Any<RtEntityId>(),
+            RtDeploymentStateEnum.Error, "chart not found");
+    }
+
+    /// <summary>
+    ///     Kassandra (blocking, AB#10273 set 2): a successful report without a usable version must clear the previous
+    ///     deploy's version, else MCP would record that one as installed by this deploy.
+    /// </summary>
+    [Test]
+    [Arguments(null)]
+    [Arguments("")]
+    [Arguments("1.0.0 extra")]
+    [Arguments("1.0.0\nInjected: line")]
+    public async Task Success_WithoutAUsableVersion_ClearsTheStoredOne_WithTheDeployedState(string? reported)
+    {
+        GivenApplicationInRepository();
+
+        await ReportAsync(true, reported);
+
+        await _repository.Received(1).SetApplicationDeployedFromReportAsync(TenantId, Arg.Any<RtEntityId>(), null);
+    }
+
+    [Test]
+    public async Task OverlongVersion_IsNotTakenOver()
+    {
+        await Assert.That(OperatorHub.InstalledChartVersionOf(
+            new string('1', OperatorHub.MaxInstalledChartVersionLength + 1))).IsNull();
+        await Assert.That(OperatorHub.InstalledChartVersionOf("3.5.91")).IsEqualTo("3.5.91");
     }
 
     [Test]

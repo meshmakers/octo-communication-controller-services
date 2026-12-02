@@ -8,11 +8,11 @@
   body. The REST body guard no longer reads a body that is only a byte order mark as "no body"; `triggerRtIds` with a
   `null` entry is refused with `selection-invalid` instead of a generic failure. HTTP-pipeline tests for a wrong-typed
   member, duplicate keys and chunked bodies.
-- AB#9387 New: `PipelineTrigger.DeployAll-1` / `UndeployAll-1` (System.Communication 4.22.0) and REST
+- AB#9387 New: `PipelineTrigger.DeployAll-1` / `UndeployAll-1` (System.Communication 4.24.0) and REST
   `POST PipelineTrigger/deploy` / `undeploy` (optional body `PipelineTriggerSelectionDto`) take an optional selection:
   `triggerRtIds`, `pipelineRtId` or `dataFlowRtId` (at most one). A limited call sets only the selected triggers `Pending`,
   cancels only their recurring jobs by schedule id (never the tenant's schedule group) and schedules only the enabled
-  selected triggers again; every other trigger of the tenant keeps its deployment state, rtVersion and Hangfire job. An
+  selected triggers again (a disabled selected trigger is set `Undeployed`, as in AB#10359); every other trigger of the tenant keeps its deployment state, rtVersion and Hangfire job. An
   invalid selection (several kinds, empty or malformed ids, an id that is no trigger / pipeline / data flow of the tenant) or
   a pipeline / data flow without triggers is refused before anything changes: the declared `*_FAILED` error with
   `reason=selection-invalid|selection-empty`, REST 400. Without a selection both behave exactly as before; same role
@@ -25,6 +25,57 @@
   audit event of the fallback carries the same kind (`CkMethodAuditRecord.TokenKind`, metadata key `tokenKind`; needs the
   octo-common-services package with AB#10054, which merges first); events of the method path are unchanged
   (`docs/rest-method-facades.md`).
+- AB#10349 Fix (test): `PipelineMethodInvokerTests.APipelineThatOutlivesTheDeadlineIsAMethodTimeout` runs on a
+  `FakeTimeProvider` instead of asserting wall-clock time, so a loaded machine cannot fail it. The clock is
+  advanced to the 1 s deadline and never towards the 5 s method timeout.
+- AB#10359 Fix: `DeployTriggers` and a tenant start set a disabled cron trigger `Undeployed` instead of `Pending`,
+  so once it is enabled, the next blueprint update schedules it instead of taking it as paused. `UndeployAll` still
+  sets it `Pending`, so a trigger enabled while the tenant is paused stays paused
+  (`docs/tenant-enable-disable.md`).
+- AB#10167 Fix: a blueprint update reschedules the tenant's cron triggers. The refresh of the deployed pipelines
+  ends with the full reschedule of `DeployTriggers` (`UpdateScheduleAsync`) instead of scheduling only the pipelines
+  it pushed, so a trigger changed alone (cron, a trigger added to an unchanged pipeline) gets its job and a removed
+  trigger loses it. This closes two known limitations of AB#9818: pipelines on adapters without a live connection
+  (a hibernated OnDemand adapter gets its co-wake, a Leased adapter its lease-queue job) are scheduled too, and
+  scheduling no longer stops at the first failing trigger: in `UpdateScheduleAsync` and `SchedulePipelinesAsync` a
+  failing trigger is set `Error` with its error event, the others are still scheduled, and the call throws once at the
+  end. A failed reschedule after the refresh is retried once; when the retry fails too, it is logged as an error and
+  the tenant gets an error event naming `DeployTriggers`, and the refresh still reports its push count; when only some
+  triggers failed, they read `Error` with their own events and there is no retry and no such event. A tenant event
+  that cannot be stored around the reschedule is logged and neither skips it nor causes a retry; when every trigger
+  that tried to schedule fails, it counts as a failed rebuild, and after the second failed attempt the triggers it
+  would have scheduled (enabled, not paused, with a deployed pipeline) read `Error`. Triggers paused with `PipelineTrigger.UndeployAll` stay paused through a blueprint
+  update; `RemoveScheduleAsync` restores the trigger states when it cannot remove the jobs, so an interrupted
+  `DeployTriggers` does not look like a pause (`docs/blueprint-update-and-seeded-pipelines.md`).
+- AB#10274 Fix (security): System.Communication 4.22.0 restricts who may write workloads and Helm repositories.
+  `DeployableWorkload` (so Adapter, Application and AdapterPool) and `HelmRepositoryConfiguration` declare
+  `writeAccess: { principals: [Interactive, Client] }`. A pipeline session in the mesh adapter carries no principal kind and
+  is refused with message 144 (create, update, replace, delete, and an association change with such an entity at either
+  end; the whole change set is rolled back), whether it runs as the adapter's service account or as a caller. So an
+  `ApplyChanges@2` node on a pipeline session, also in a pipeline deployed by the System Builder, cannot rewrite a
+  workload's chart, values, image keys or `ReceivesClusterSecrets`, or point it at another chart repository. Unchanged:
+  GraphQL, REST and the caller path of ImportRt for signed-in users and client-credentials services, blueprint seeds and
+  the controller's own system sessions. The MCP generic entity tools need octo-mcp-service with the principal-kind fix
+  (same work item, merged first): before it they open sessions without a principal kind and are refused too. The
+  compiled model needs engine 3.5.71 (was 3.5.67). Not covered by the block: CK methods the controller runs write on
+  system sessions.
+- AB#10274 Fix (security): the deploy-time elevation gate counts nodes that are elevated by construction.
+  `ApplyChanges@1` and `ImportFromExcel@1` always write on a system session, which `writeAccess` never restricts: a
+  `System` elevation. `McpToolCall@1`, and `AnthropicAiQuery@1` / `LlmQuery@1` with an MCP service account whose MCP
+  calls are not delegated to the caller, call the MCP service with the service account's client token, which may write
+  workloads through the generic entity tools, and `DeployPipeline@1` deploys another pipeline as a service account
+  (the nested deploy is judged by that account's roles): a `ServiceAccount` elevation. A pipeline with such a node now needs a caller
+  holding `UserManagement` to deploy (a system-initiated deploy without a caller, such as a blueprint seed, still passes).
+  Switch: `OCTO_SERVICEACCOUNTGUARD__IMPLICITELEVATION` (default `true`); `false` restores the previous behaviour for
+  these nodes only. Migrate `ApplyChanges@1` to `ApplyChanges@2`.
+- AB#10273 New (Tyr's condition 2): the operator's report of a successful deploy carries the chart version helm
+  actually installed (`WorkloadDeploymentStatusDto.InstalledChartVersion`, octo-sdk), and the controller stores it on
+  the Application as `DeployedChartVersion` (System.Communication 4.23.0, MethodOnly) in the same update as the
+  `Deployed` state and its `LastSuccessfulStatusAt` (`SetApplicationDeployedFromReportAsync`), so a reader never pairs
+  this state with another deploy's version. The value is trimmed and taken over only without whitespace or control
+  characters and up to 128 characters; a successful report without a usable version (or from an older operator)
+  clears it, and so does a Deployed state set without a report (the reverse-sync of a re-registering operator); a
+  failed deploy leaves it unchanged. MCP records it in the ActionRecord of a confirmed agent deploy.
 - AB#10273 Fix: an Application reported `Deployed` by the operator gets `LastSuccessfulStatusAt` (and
   `ConsecutiveStatusFailures` 0), the time of the latest Deployed report (a redeploy or restore moves it forward). Until now only pipelines had it
   (AB#5618 status lines), so the time-to-first-app evaluation (octo-ai-services `ttfa_eval`) never saw a real
@@ -56,6 +107,20 @@
   are Undeployed and seeded by a platform blueprint (`RtBlueprintSource` starting with `System.`). Those Applications
   stay Undeployed. A tenant-made or deployed Application, or a second adapter, still means "not fresh". The MCP
   `create_tenant starter=true` applies the same rule.
+- AB#10297 Fix: per-tenant CK model upgrades no longer block the Kestrel bind. The controller runs its startup
+  initialization in the background (`RunTenantInitializationInBackground()`, octo-common-services): `/healthz/live`
+  answers at once, `/healthz/ready` stays 503 until the initialization pass ended (a tenant whose setup fails goes to the
+  background retry and does not keep the pod unready). On r3.5.90 the startup probe
+  killed the pod after 10 minutes of upgrades on test-2 and the release failed. The hosted services that touch tenants
+  or the bus, or judge adapters and operators by their reconnects, wait for the end of the pass before their first run
+  (`ITenantInitializationGate`): `PipelineMethodHeartbeatService`, `ExecutionCleanupBackgroundService`, the adapter and
+  deployment-site offline reconciliations (their startup grace counts from the end of the pass, so a long pass no
+  longer writes adapters and sites Offline before they could reconnect), `WorkloadLifecycleWatchdogBackgroundService`,
+  `WorkloadStateMetricsBackgroundService`, `LeaseSchedulerBackgroundService` (no pool resize or ceiling event while
+  no member can reconnect) and `WorkloadHostnameIndexBackgroundService` (its first build and warmup polling start after
+  the pass, so every started tenant is in the HTTP activator's index when the pod turns ready). The system event "Communication Controller Services started." is written
+  after the pass, not at the Kestrel bind. Needs the octo-common-services release with AB#10297
+  (`docs/startup-and-readiness.md`).
 - AB#10270 Fix: `GET {tenantId}/v1/pipelineDebug/{pipeline}/{execution}` returns the complete debug tree of deep
   pipelines. The response failed with HTTP 500 and a truncated body once the tree was deeper than 16 levels (MVC
   default JSON depth 32, two JSON levels per tree level). The route now serialises with a copy of the MVC options with

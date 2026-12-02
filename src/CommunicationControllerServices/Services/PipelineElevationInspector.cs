@@ -114,16 +114,60 @@ internal static class PipelineElevationInspector
     };
 
     /// <summary>
+    /// Nodes that write arbitrary entities on a system session by design, whatever their <c>identity</c> says: the
+    /// deprecated <c>ApplyChanges@1</c> (frozen as "system by decision"; <c>ApplyChanges@2</c> carries an identity) and
+    /// <c>ImportFromExcel@1</c> (construction kit types and names come from the sheet). A system session is never
+    /// restricted by a type's <c>writeAccess</c>, so such a node could rewrite a workload or a Helm repository; the
+    /// deploy gate therefore treats it as a <c>System</c> elevation. Matched by name, ignoring case; the version only
+    /// excludes <c>ApplyChanges@2</c> and later, and a missing or unreadable version counts as the system variant
+    /// (fail closed).
+    /// </summary>
+    private static readonly (string Name, int? FirstSafeVersion)[] SystemSessionWriteNodes =
+    [
+        ("ApplyChanges", 2),
+        ("ImportFromExcel", null)
+    ];
+
+    /// <summary>
+    /// Nodes that always call the platform with the token of a service account, whatever their <c>identity</c> says:
+    /// <c>McpToolCall</c> calls the MCP service (a client token, so the MCP session counts as <c>Client</c> and may
+    /// write what a client may write, workloads included); <c>DeployPipeline</c> deploys another pipeline through the
+    /// controller as that account, so the deploy gate judges the account's roles instead of the caller's. Both are a
+    /// <c>ServiceAccount</c> elevation. Matched by name, any version.
+    /// </summary>
+    private static readonly string[] ServiceAccountTokenNodes = ["McpToolCall", "DeployPipeline"];
+
+    /// <summary>
+    /// LLM nodes that open an MCP session with the service account's token when an MCP service account is configured
+    /// (<see cref="McpServiceAccountKey" />) and the node does not delegate the MCP calls to the caller (an explicit
+    /// <c>identity: Caller</c>, or <c>mcpDelegateToCaller: true</c>). Absent identity means the service account for
+    /// both. Matched by name, any version.
+    /// </summary>
+    private static readonly string[] ServiceAccountMcpLlmNodes = ["AnthropicAiQuery", "LlmQuery"];
+
+    private const string McpServiceAccountKey = "mcpServiceAccountConfigName";
+    private const string McpDelegateToCallerKey = "mcpDelegateToCaller";
+
+    /// <summary>
     /// Returns the elevated nodes among the parsed nodes, in document order: <c>ServiceAccount</c>, <c>System</c> and
     /// every unrecognised identity value (fail closed, see <see cref="FindUnrecognisedIdentityNodes" />). Only an
-    /// absent identity, <c>Caller</c> or <c>0</c> is not elevated.
+    /// absent identity, <c>Caller</c> or <c>0</c> is not elevated. With <paramref name="implicitElevation" /> (the
+    /// default) nodes elevated by construction count too (<see cref="ReadImplicitElevation" />): a node that always
+    /// writes on a system session is a <c>System</c> elevation, a node that calls the MCP service with the service
+    /// account's token a <c>ServiceAccount</c> elevation.
     /// </summary>
-    public static IReadOnlyList<ElevatedNode> FindElevatedNodes(IReadOnlyList<PipelineNodeProperties> nodes)
+    public static IReadOnlyList<ElevatedNode> FindElevatedNodes(IReadOnlyList<PipelineNodeProperties> nodes,
+        bool implicitElevation = true)
     {
         var result = new List<ElevatedNode>();
         foreach (var node in nodes)
         {
             var identity = ReadElevatedIdentity(node);
+            if (identity == null && implicitElevation)
+            {
+                identity = ReadImplicitElevation(node);
+            }
+
             if (identity != null)
             {
                 result.Add(new ElevatedNode(node.NodeType, node.NodeIndex, identity));
@@ -131,6 +175,110 @@ internal static class PipelineElevationInspector
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// The elevation a node has by construction, whatever its <c>identity</c> says: <c>System</c> for a node that
+    /// always writes on a system session (<see cref="IsSystemSessionWriteNode" />), <c>ServiceAccount</c> for a node
+    /// that calls the MCP service with the service account's token (<see cref="CallsMcpAsServiceAccount" />), else
+    /// <c>null</c>.
+    /// </summary>
+    internal static string? ReadImplicitElevation(PipelineNodeProperties node)
+    {
+        if (IsSystemSessionWriteNode(node.NodeType))
+        {
+            return SystemIdentity;
+        }
+
+        return CallsMcpAsServiceAccount(node) ? ServiceAccountIdentity : null;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="nodeType" /> (<c>Name@Version</c>, as parsed) names a node that always writes on a
+    /// system session (<see cref="SystemSessionWriteNodes" />).
+    /// </summary>
+    internal static bool IsSystemSessionWriteNode(string? nodeType)
+    {
+        var (name, version) = SplitNodeType(nodeType);
+        if (name == null)
+        {
+            return false;
+        }
+
+        foreach (var (systemName, firstSafeVersion) in SystemSessionWriteNodes)
+        {
+            if (!string.Equals(name, systemName, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            // A version at or above the first safe one is not the system variant; anything else is (fail closed).
+            return firstSafeVersion == null || version == null || version < firstSafeVersion;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Whether the node calls the platform with a service-account token: <c>McpToolCall</c> and <c>DeployPipeline</c>
+    /// always; <c>AnthropicAiQuery</c> and <c>LlmQuery</c> when an MCP service account is configured (any non-blank
+    /// value, a non-text value counts as configured) and the MCP calls are not delegated to the caller.
+    /// </summary>
+    internal static bool CallsMcpAsServiceAccount(PipelineNodeProperties node)
+    {
+        var (name, _) = SplitNodeType(node.NodeType);
+        if (name == null)
+        {
+            return false;
+        }
+
+        if (ServiceAccountTokenNodes.Any(n => string.Equals(name, n, StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        if (!ServiceAccountMcpLlmNodes.Any(n => string.Equals(name, n, StringComparison.OrdinalIgnoreCase)))
+        {
+            return false;
+        }
+
+        var serviceAccountConfigured = PropertiesNamed(node, McpServiceAccountKey)
+            .Any(v => v != null && (v is not string text || !string.IsNullOrWhiteSpace(text)));
+        if (!serviceAccountConfigured)
+        {
+            return false;
+        }
+
+        // Delegation to the caller only counts when it is stated unambiguously: an explicit identity of Caller (absent
+        // means the service account for these nodes), or mcpDelegateToCaller: true.
+        var explicitCaller = PropertiesNamed(node, IdentityKey).Any() &&
+                             ReadIdentity(node, out _) == NodeIdentity.Caller;
+        var delegateFlag = PropertiesNamed(node, McpDelegateToCallerKey).Any(v =>
+            v is true || (v is string text && string.Equals(text.Trim(), "true", StringComparison.OrdinalIgnoreCase)));
+        return !(explicitCaller || delegateFlag);
+    }
+
+    private static IEnumerable<object?> PropertiesNamed(PipelineNodeProperties node, string key) =>
+        node.Properties.Where(p => string.Equals(p.Key, key, StringComparison.OrdinalIgnoreCase)).Select(p => p.Value);
+
+    private static (string? Name, int? Version) SplitNodeType(string? nodeType)
+    {
+        if (string.IsNullOrWhiteSpace(nodeType))
+        {
+            return (null, null);
+        }
+
+        var trimmed = nodeType.Trim();
+        var at = trimmed.IndexOf('@');
+        var name = at < 0 ? trimmed : trimmed[..at].Trim();
+        int? version = null;
+        if (at >= 0 && int.TryParse(trimmed[(at + 1)..].Trim(), System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var parsed))
+        {
+            version = parsed;
+        }
+
+        return (name, version);
     }
 
     /// <summary>

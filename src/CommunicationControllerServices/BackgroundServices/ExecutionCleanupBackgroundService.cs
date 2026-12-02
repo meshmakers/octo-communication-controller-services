@@ -15,6 +15,7 @@ internal class ExecutionCleanupBackgroundService : BackgroundService
     private readonly ILeaseSchedulerService _leaseScheduler;
     private readonly IPipelineExecutionService _pipelineExecutionService;
     private readonly CommunicationControllerOptions _options;
+    private readonly ITenantInitializationGate _initializationGate;
     private static readonly Logger Logger = LogManager.GetCurrentClassLogger();
 
     // Retention cleanup (deleting old records) runs at most once per day.
@@ -32,17 +33,27 @@ internal class ExecutionCleanupBackgroundService : BackgroundService
         IAdapterCache adapterCache,
         ILeaseSchedulerService leaseScheduler,
         IPipelineExecutionService pipelineExecutionService,
-        IOptions<CommunicationControllerOptions> options)
+        IOptions<CommunicationControllerOptions> options,
+        ITenantInitializationGate initializationGate)
     {
         _adapterCache = adapterCache;
         _leaseScheduler = leaseScheduler;
         _pipelineExecutionService = pipelineExecutionService;
         _options = options.Value;
+        _initializationGate = initializationGate;
     }
 
     /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        // The startup initialization pass runs in the background. Wait for it, so the startup delay below
+        // counts from the end of the pass (as before the change, when the port bound only after the pass).
+        if (!await _initializationGate.WaitForTenantInitializationAsync(nameof(ExecutionCleanupBackgroundService),
+                stoppingToken))
+        {
+            return;
+        }
+
         Logger.Info(
             "Execution cleanup background service starting with fold retention of {RetentionHours} hours, " +
             "orphan retention of {RetentionDays} days, stuck grace period of {GraceMinutes} minutes and " +
