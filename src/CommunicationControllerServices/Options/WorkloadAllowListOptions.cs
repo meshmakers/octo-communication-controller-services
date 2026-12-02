@@ -46,7 +46,7 @@ internal class WorkloadAllowListOptions
     public const string SectionName = "WorkloadAllowList";
 
     /// <summary>
-    ///     Enforcement mode; <see cref="WorkloadAllowListMode.Audit" /> by default.
+    ///     Enforcement mode; <see cref="WorkloadAllowListMode.Audit" /> by default. Any value other than Audit enforces.
     /// </summary>
     public WorkloadAllowListMode Mode { get; set; } = WorkloadAllowListMode.Audit;
 

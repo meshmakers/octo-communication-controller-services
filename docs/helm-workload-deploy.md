@@ -213,10 +213,12 @@ repository entity cannot widen them:
   `*registry` keys are composed with its `repository` / `repo` as a chart composes them; a map or list of such
   mappings; a text under `registry`, `privateRegistry` or `*imageRegistry` anywhere else (it must be a whole allowed
   registry). A reference without a registry counts as Docker Hub (`docker.io/...`), whatever registry the operator
-  projects. A tag or digest alone changes no identity; `pullSecrets` and `pullPolicy` keys are skipped. Refused as
+  projects. A YAML null (`~`, `null`) counts as `""`, as Helm deletes such a key. A tag or digest alone changes no
+  identity; only `pullSecrets`, `imagePullSecrets`, `pullPolicy` and `imagePullPolicy` keys are skipped. Refused as
   unreadable (fail closed): a secret override on an image path, an empty registry key without a repository (it clears
   the cluster's registry), a `ValuesYaml` above 64 KiB, deeper than 32 levels, with more than one document, duplicate
-  keys, anchors, aliases or merge keys, or one that cannot be parsed.
+  keys, anchors, aliases, merge keys or explicit tags other than a string tag (Helm decodes `!!binary` keys), or one
+  that cannot be parsed.
 - `ClusterSecretCharts`: `ReceivesClusterSecrets = true` only for a listed (repository URL, chart name) pair; adapter
   pools stay forced to `false`.
 

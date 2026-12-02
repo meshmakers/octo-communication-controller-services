@@ -21,8 +21,11 @@ internal sealed record WorkloadAllowListViolation(string Rule, string Detail)
 internal sealed record WorkloadAllowListCheck(WorkloadAllowListMode Mode,
     IReadOnlyList<WorkloadAllowListViolation> Violations)
 {
-    /// <summary>True when the deploy must be refused: it breaks a rule and the mode is Enforce.</summary>
-    public bool Refused => Mode == WorkloadAllowListMode.Enforce && Violations.Count > 0;
+    /// <summary>
+    ///     True when the deploy must be refused: it breaks a rule and the mode is not Audit (any other value, also one
+    ///     outside the enum, enforces).
+    /// </summary>
+    public bool Refused => Mode != WorkloadAllowListMode.Audit && Violations.Count > 0;
 }
 
 /// <summary>
@@ -342,6 +345,13 @@ internal static class WorkloadAllowList
                 return new ReadResult(null, "its ValuesYaml uses YAML anchors, aliases or merge keys, so the images it sets are not read safely");
             }
 
+            // Helm's YAML reader honours tags (a !!binary key decodes to its text), this reader keeps the raw text: a
+            // tagged node could hide an image key, so any explicit tag other than a string tag fails closed.
+            if (UsesExplicitTags(rootNode, 0))
+            {
+                return new ReadResult(null, "its ValuesYaml uses explicit YAML tags, so the images it sets are not read safely");
+            }
+
             return ToTree(rootNode) is Dictionary<string, object?> mapping
                 ? new ReadResult(mapping, null)
                 : new ReadResult(null, "its ValuesYaml is not a mapping, so the images it sets are unknown");
@@ -352,6 +362,30 @@ internal static class WorkloadAllowList
         }
     }
 
+    private const string StringTag = "tag:yaml.org,2002:str";
+
+    private static readonly string[] NullLiterals = ["", "~", "null", "Null", "NULL"];
+
+    private static bool UsesExplicitTags(YamlNode node, int depth)
+    {
+        if (depth > 64 || (!node.Tag.IsEmpty && !node.Tag.IsNonSpecific && node.Tag.Value != StringTag))
+        {
+            return true;
+        }
+
+        return node switch
+        {
+            YamlMappingNode mapping => mapping.Children.Any(child =>
+                UsesExplicitTags(child.Key, depth + 1) || UsesExplicitTags(child.Value, depth + 1)),
+            YamlSequenceNode sequence => sequence.Children.Any(child => UsesExplicitTags(child, depth + 1)),
+            _ => false
+        };
+    }
+
+    /// <summary>
+    ///     The values as plain maps, lists and texts. A YAML null (plain <c>~</c>, <c>null</c> or nothing) becomes
+    ///     <c>""</c>: Helm deletes a key set to null, which clears it as <c>""</c> does, and the rules treat both alike.
+    /// </summary>
     private static object? ToTree(YamlNode node) => node switch
     {
         YamlMappingNode mapping => mapping.Children.ToDictionary(
@@ -359,7 +393,9 @@ internal static class WorkloadAllowList
             child => ToTree(child.Value),
             StringComparer.Ordinal),
         YamlSequenceNode sequence => sequence.Children.Select(ToTree).ToList(),
-        YamlScalarNode scalar => scalar.Value,
+        YamlScalarNode { Style: ScalarStyle.Plain or ScalarStyle.Any } scalar
+            when NullLiterals.Contains(scalar.Value ?? string.Empty) => string.Empty,
+        YamlScalarNode scalar => scalar.Value ?? string.Empty,
         _ => null
     };
 
@@ -406,10 +442,12 @@ internal static class WorkloadAllowList
         key.Equals("repository", StringComparison.OrdinalIgnoreCase) ||
         key.Equals("repo", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Keys inside an image mapping that name no image (pull secrets and policies).</summary>
+    /// <summary>Keys inside an image mapping that name no image: the pull secrets and the pull policy, nothing else.</summary>
     private static bool IsImageSettingKey(string key) =>
-        key.Contains("secret", StringComparison.OrdinalIgnoreCase) ||
-        key.Contains("policy", StringComparison.OrdinalIgnoreCase);
+        key.Equals("pullSecrets", StringComparison.OrdinalIgnoreCase) ||
+        key.Equals("imagePullSecrets", StringComparison.OrdinalIgnoreCase) ||
+        key.Equals("pullPolicy", StringComparison.OrdinalIgnoreCase) ||
+        key.Equals("imagePullPolicy", StringComparison.OrdinalIgnoreCase);
 
     private static string Join(string path, string key) => path.Length == 0 ? key : $"{path}.{key}";
 
@@ -522,8 +560,8 @@ internal static class WorkloadAllowList
                 var composed = registryValues.Where(r => !string.IsNullOrWhiteSpace(r.Value)).ToList();
                 if (composed.Count == 0)
                 {
-                    // No registry key, or one set to "": the chart takes the repository as it is (Docker Hub when no
-                    // other registry applies), so it is judged that way.
+                    // No registry key, or one set to "" or null: the chart takes the repository as it is (Docker Hub
+                    // when no other registry applies), so it is judged that way.
                     CheckReference(repository.Value!, repository.Path, violations, registries);
                 }
 

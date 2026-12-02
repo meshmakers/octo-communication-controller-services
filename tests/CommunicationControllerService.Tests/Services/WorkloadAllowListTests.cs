@@ -173,6 +173,69 @@ internal class WorkloadAllowListTests
     }
 
     [Test]
+    public async Task AbuseCase6_TaggedKeyHidingAnImage_IsRefused()
+    {
+        // Helm decodes the !!binary key to "image"; this reader would keep the raw text.
+        var violations = Check(Deploy("!!binary aW1hZ2U=:\n  privateRegistry: \"\"\n  repository: evil.io/x\n"));
+
+        await Assert.That(violations.Single().Detail).Contains("explicit YAML tags");
+    }
+
+    [Test]
+    public async Task AbuseCase6_TaggedValue_IsRefused()
+    {
+        await AssertRefusedBy(Deploy("image:\n  repository: !!binary ZXZpbC5pby94\n"), WorkloadAllowList.ImageRegistriesRule);
+    }
+
+    [Test]
+    public async Task StringTag_IsAccepted()
+    {
+        await Assert.That(Check(Deploy("image:\n  repository: !!str meshmakers/octo-mesh-adapter\n"))).IsEmpty();
+    }
+
+    [Test]
+    [Arguments("~")]
+    [Arguments("null")]
+    [Arguments("NULL")]
+    [Arguments("")]
+    public async Task AbuseCase2_NullRegistry_JudgesTheRepositoryAlone(string nullLiteral)
+    {
+        // Helm deletes a key set to null, so the chart renders the repository as it is: evil.io/x, not docker.io/~/evil.io/x.
+        var options = Options();
+        options.ImageRegistries = ["docker.io"];
+
+        var violations = Check(Deploy($"image:\n  privateRegistry: {nullLiteral}\n  repository: evil.io/x\n"), options);
+
+        await Assert.That(violations.Single().Detail).Contains("'evil.io/x'");
+    }
+
+    [Test]
+    public async Task AbuseCase4_MapOfImagesWithASecretLikeName_IsRefused()
+    {
+        await AssertRefusedBy(Deploy("images:\n  secretSync:\n    repository: evil.io/x\n"),
+            WorkloadAllowList.ImageRegistriesRule);
+    }
+
+    [Test]
+    public async Task PullSecretsAndPolicy_AreNotReadAsImages()
+    {
+        var yaml = "image:\n  repository: meshmakers/a\n  pullPolicy: Always\n  pullSecrets:\n    - regcred\n    - name: other\n";
+
+        await Assert.That(Check(Deploy(yaml))).IsEmpty();
+    }
+
+    [Test]
+    public async Task Guard_ModeOutsideTheEnum_Enforces()
+    {
+        var options = Options();
+        options.Mode = (WorkloadAllowListMode)2;
+
+        var check = new WorkloadAllowListGuard(() => options).Check(Deploy(repositoryUrl: "https://attacker.example/charts"));
+
+        await Assert.That(check.Refused).IsTrue();
+    }
+
+    [Test]
     public async Task AbuseCase7_SecretOverrideOnAnImagePath_IsRefused_WithoutItsValue()
     {
         var violations = Check(Deploy(values:
