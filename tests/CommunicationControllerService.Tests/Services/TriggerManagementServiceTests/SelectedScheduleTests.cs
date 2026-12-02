@@ -166,6 +166,33 @@ internal class SelectedScheduleTests : TriggerManagementServiceTestsBase
         await AssertTenantGroupNeverRemoved();
     }
 
+    [Test]
+    public async Task Undeploy_Limited_ACancelThatFailsLater_KeepsTheTriggersWithCancelledJobsPending()
+    {
+        _tA1.DeploymentState = RtDeploymentStateEnum.Deployed;
+        _tB.DeploymentState = RtDeploymentStateEnum.Deployed;
+        // every cancel of tA1 succeeds; the cancel of tB's lease job fails after its pipeline job was cancelled
+        DistributionEventHubService.CancelScheduledRecurringSendAsync($"{_tB.RtId}-lease-{_pB.RtId}", Arg.Any<string>())
+            .Returns(Task.FromException(new InvalidOperationException("bus down")));
+
+        await Assert.That(async () => await TriggerManagementService.RemoveScheduleAsync(TenantId,
+                new PipelineTriggerSelection(TriggerRtIds: [_tA1.RtId.ToString(), _tB.RtId.ToString()])))
+            .Throws<TriggerManagementServiceException>();
+
+        // Deployed would claim a schedule that is gone: both stay Pending, a retry of the call heals them
+        await CommunicationRepository.DidNotReceive()
+            .SetPipelineTriggerDeploymentStateAsync(TenantId, _tA1.RtId, RtDeploymentStateEnum.Deployed);
+        await CommunicationRepository.DidNotReceive()
+            .SetPipelineTriggerDeploymentStateAsync(TenantId, _tB.RtId, RtDeploymentStateEnum.Deployed);
+        await CommunicationRepository.Received(1)
+            .SetPipelineTriggerDeploymentStateAsync(TenantId, _tA1.RtId, RtDeploymentStateEnum.Pending);
+        await CommunicationRepository.Received(1)
+            .SetPipelineTriggerDeploymentStateAsync(TenantId, _tB.RtId, RtDeploymentStateEnum.Pending);
+        await DistributionEventHubService.Received(1)
+            .CancelScheduledRecurringSendAsync($"{_tB.RtId}-pipeline-{_pB.RtId}", ScheduleGroup);
+        await AssertTenantGroupNeverRemoved();
+    }
+
     // ── limited undeploy ────────────────────────────────────────────────────────
 
     [Test]

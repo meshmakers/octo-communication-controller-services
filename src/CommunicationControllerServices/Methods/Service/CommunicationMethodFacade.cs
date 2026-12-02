@@ -293,7 +293,7 @@ internal sealed class CommunicationMethodFacade(
     ///     never the subject or the client id.
     /// </summary>
     public static string TokenKindOf(ClaimsPrincipal user) =>
-        string.IsNullOrEmpty(user.FindFirst("sub")?.Value) && string.IsNullOrEmpty(user.FindFirst(ClaimTypes.NameIdentifier)?.Value)
+        !user.HasClaim(c => c.Type == "sub" || c.Type == ClaimTypes.NameIdentifier)
             ? ServiceTokenKind
             : UserTokenKind;
 

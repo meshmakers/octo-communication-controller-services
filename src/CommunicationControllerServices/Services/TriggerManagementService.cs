@@ -934,6 +934,9 @@ internal class TriggerManagementService(
                     foreach (var scheduleId in ScheduleIds(entry.Trigger.RtId, pipelineRtId))
                     {
                         await distributionEventHubService.CancelScheduledRecurringSendAsync(scheduleId, scheduleGroup);
+                        // a cancelled job does not come back: from here on the trigger stays Pending on a failure,
+                        // restoring Deployed would claim a schedule that is (partly) gone
+                        statesBeforeRemoval.Remove(entry.Trigger.RtId);
                     }
                 }
             }
@@ -943,7 +946,8 @@ internal class TriggerManagementService(
         }
         catch (Exception e)
         {
-            // as the tenant-wide removal: a trigger left Pending would read as paused (AB#10359) while its job still runs
+            // as the tenant-wide removal: a trigger left Pending would read as paused (AB#10359) while its job still runs;
+            // only triggers none of whose jobs was cancelled yet get their state back
             await RestoreTriggerStatesAsync(tenantId, statesBeforeRemoval);
             throw TriggerManagementServiceException.RemoveScheduleFailed(tenantId, e);
         }
