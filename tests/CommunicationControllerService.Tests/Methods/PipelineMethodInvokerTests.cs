@@ -245,12 +245,13 @@ internal class PipelineMethodInvokerTests
     {
         var deadline = TimeSpan.FromSeconds(1);
         var justBeforeDeadline = deadline - TimeSpan.FromMilliseconds(1);
-        var fakeClock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var fakeClock = new FakeTimeProvider(new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var recordingClock = new TimerRecordingTimeProvider(fakeClock);
         var pollWithoutDelay = Options.Create(new PipelineMethodOptions
         {
             PollInterval = TimeSpan.Zero, MaxPollInterval = TimeSpan.Zero
         });
-        var invoker = CreateInvoker(fakeClock, pollWithoutDelay);
+        var invoker = CreateInvoker(recordingClock, pollWithoutDelay);
         var firstPoll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var secondPoll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var firstPollResult =
@@ -279,10 +280,10 @@ internal class PipelineMethodInvokerTests
         await secondPoll.Task.WaitAsync(HangGuard);
         await Assert.That(invocation.IsCompleted).IsFalse()
             .Because("the invoker must still be polling 1 ms before the deadline");
+        await Assert.That(recordingClock.CreatedTimerDueTimes).Contains(deadline)
+            .Because("the deadline must be a timer on the fake clock, not on the wall clock");
         fakeClock.Advance(deadline - justBeforeDeadline);
-        await Assert.That(invocation.IsCompleted).IsTrue()
-            .Because("the deadline must fire on the fake clock, not on the wall clock");
-        var response = await invocation;
+        var response = await invocation.WaitAsync(HangGuard);
 
         await Assert.That(response.Error!.Code).IsEqualTo(CkMethodErrorCodes.MethodTimeout);
         await Assert.That(response.Error.Parameters["timeoutSeconds"]).IsEqualTo("5");
