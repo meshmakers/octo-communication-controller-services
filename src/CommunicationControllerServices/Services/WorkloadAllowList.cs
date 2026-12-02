@@ -79,7 +79,7 @@ internal sealed class WorkloadAllowListGuard : IWorkloadAllowListGuard
 ///         paths the way the operator sets them) are read as one tree. Every image identity in it must lie under an
 ///         entry of <see cref="WorkloadAllowListOptions.ImageRegistries" />: a text under a key named <c>image</c> or
 ///         ending in <c>Image</c> (a full reference), a mapping under such a key (its <c>registry</c>-like keys and its
-///         <c>repository</c> / <c>repo</c>, composed as the chart composes them), and a text under a key ending in
+///         <c>repository</c> / <c>repo</c>, each judged alone and composed with every registry key, since the chart decides which one it reads), and a text under a key ending in
 ///         <c>registry</c> anywhere else (a registry without a repository must be a whole allowed registry). A tag or a
 ///         digest alone changes no identity. A reference without a registry is a Docker Hub reference
 ///         (<c>docker.io</c>), whatever registry the operator projects, so a repository-only override is judged as if it
@@ -475,6 +475,17 @@ internal static class WorkloadAllowList
 
     private static string Join(string path, string key) => path.Length == 0 ? key : $"{path}.{key}";
 
+    private static string LastSegment(string path)
+    {
+        var dot = path.LastIndexOf('.');
+        var segment = dot >= 0 ? path[(dot + 1)..] : path;
+        var bracket = segment.IndexOf('[');
+        return bracket >= 0 ? segment[..bracket] : segment;
+    }
+
+    private static bool IsPluralImageKey(string key) =>
+        key.Equals("images", StringComparison.OrdinalIgnoreCase) || key.EndsWith("Images", StringComparison.Ordinal);
+
     /// <summary>Walks a part of the values that is not an image specification.</summary>
     private static void Walk(object? node, string path, List<string> violations,
         IReadOnlyCollection<string> registries, int depth)
@@ -585,12 +596,11 @@ internal static class WorkloadAllowList
             foreach (var repository in repositories)
             {
                 var composed = registryValues.Where(r => !string.IsNullOrWhiteSpace(r.Value)).ToList();
-                if (composed.Count == 0)
-                {
-                    // No registry key, or one set to "" or null: the chart takes the repository as it is (Docker Hub
-                    // when no other registry applies), so it is judged that way.
-                    CheckReference(repository.Value!, repository.Path, violations, registries);
-                }
+
+                // Always judged alone too: which registry key a chart reads (and whether it reads one at all) is the
+                // chart's business, so a set registry key may be a decoy while the chart renders the repository as it
+                // is (Docker Hub when no other registry applies).
+                CheckReference(repository.Value!, repository.Path, violations, registries);
 
                 foreach (var registry in composed)
                 {
@@ -637,6 +647,11 @@ internal static class WorkloadAllowList
             else if (value is Dictionary<string, object?> or List<object?>)
             {
                 // A map of images (images: {app: {repository: …}}) or a nested section.
+                CheckImage(value, childPath, violations, registries, depth + 1);
+            }
+            else if (IsPluralImageKey(LastSegment(path)))
+            {
+                // A map of image texts (images: {app: "registry/name:tag"}).
                 CheckImage(value, childPath, violations, registries, depth + 1);
             }
             else if (value is SecretValue && repositories.Count == 0 && registryValues.Count == 0)

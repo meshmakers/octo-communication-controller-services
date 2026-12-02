@@ -276,6 +276,37 @@ internal class WorkloadAllowListTests
     }
 
     [Test]
+    [Arguments("  registry: docker.io/meshmakers\n  privateRegistry: \"\"\n")]
+    [Arguments("  registry: docker.io/meshmakers\n  privateRegistry: ~\n")]
+    [Arguments("  registry: docker.io/meshmakers\n")]
+    public async Task AbuseCase2_DecoyRegistryKey_DoesNotHideTheRepository(string registryLines)
+    {
+        // A chart that reads only privateRegistry renders evil.io/x; the allowed decoy key must not cover it.
+        var violations = Check(Deploy($"image:\n{registryLines}  repository: evil.io/x\n"));
+
+        await Assert.That(violations.Select(v => v.Detail)).Contains(d => d.Contains("'evil.io/x'"));
+    }
+
+    [Test]
+    public async Task AbuseCase2_DecoyRegistryOverride_DoesNotHideTheRepository()
+    {
+        var violations = Check(Deploy(values:
+        [
+            new ValueOverrideDto { Path = "image.registry", Value = "docker.io/meshmakers" },
+            new ValueOverrideDto { Path = "image.privateRegistry", Value = "" },
+            new ValueOverrideDto { Path = "image.repository", Value = "evil.io/x" }
+        ]));
+
+        await Assert.That(violations.Select(v => v.Detail)).Contains(d => d.Contains("'evil.io/x'"));
+    }
+
+    [Test]
+    public async Task AbuseCase4_MapOfImageTexts_IsRefused()
+    {
+        await AssertRefusedBy(Deploy("images:\n  app: evil.io/x:1\n"), WorkloadAllowList.ImageRegistriesRule);
+    }
+
+    [Test]
     public async Task AbuseCase7_SecretOverrideOnAnImagePath_IsRefused_WithoutItsValue()
     {
         var violations = Check(Deploy(values:

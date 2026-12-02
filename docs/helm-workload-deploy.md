@@ -210,8 +210,9 @@ repository entity cannot widen them:
   the way the operator sets them) must lie under an entry (a registry, or a registry/namespace prefix, on segment
   boundaries; `docker.io/meshmakers` admits `docker.io/meshmakers/x`, not `docker.io/meshmakers-evil/x`). Read as an
   image: a text under a key `image`, `images` or ending in `Image` (a full reference); a mapping under such a key, whose
-  `*registry` keys are composed with its `repository` / `repo` as a chart composes them; a map or list of such
-  mappings; a text under `registry`, `privateRegistry` or `*imageRegistry` anywhere else (it must be a whole allowed
+  `repository` / `repo` is judged alone and composed with every `*registry` key (the chart decides which key it
+  reads, so a registry key can be a decoy); a map or list of such mappings, or a map of image texts under `images`;
+  a text under `registry`, `privateRegistry` or `*imageRegistry` anywhere else (it must be a whole allowed
   registry). A reference without a registry counts as Docker Hub (`docker.io/...`), whatever registry the operator
   projects. A YAML null (`~`, `null`) counts as `""`, as Helm deletes such a key. A tag or digest alone changes no
   identity; only `pullSecrets`, `imagePullSecrets`, `pullPolicy` and `imagePullPolicy` keys are skipped. Refused as
