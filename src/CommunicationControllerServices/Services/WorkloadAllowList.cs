@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Options;
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
 using Microsoft.Extensions.Options;
@@ -82,8 +83,9 @@ internal sealed class WorkloadAllowListGuard : IWorkloadAllowListGuard
 ///         <c>registry</c> anywhere else (a registry without a repository must be a whole allowed registry). A tag or a
 ///         digest alone changes no identity. A reference without a registry is a Docker Hub reference
 ///         (<c>docker.io</c>), whatever registry the operator projects, so a repository-only override is judged as if it
-///         ran on a cluster without a private registry. Fails closed: a secret value on an image path, a ValuesYaml that
-///         is too large, too deep or not readable, and YAML anchors, aliases or merge keys are violations.
+///         ran on a cluster without a private registry. Fails closed: a secret value on an image path, a boolean or
+///         number where an image or registry is expected, a ValuesYaml that is too large, too deep or not readable, and
+///         YAML anchors, aliases, merge keys or explicit tags other than a string tag are violations.
 ///     </para>
 ///     <para>
 ///         <b>D, cluster secrets:</b> <c>ReceivesClusterSecrets</c> only for a (normalised repository URL, chart name) pair
@@ -106,6 +108,15 @@ internal static class WorkloadAllowList
     private sealed class SecretValue
     {
         internal static readonly SecretValue Instance = new();
+    }
+
+    /// <summary>
+    ///     Marks a plain YAML scalar that Helm reads as a boolean or a number (<c>false</c>, <c>no</c>, <c>0</c>, …): a
+    ///     chart's <c>if</c> treats a false one as unset and prints a true one as text, so it never counts as a registry.
+    /// </summary>
+    private sealed class NonTextValue
+    {
+        internal static readonly NonTextValue Instance = new();
     }
 
     /// <summary>Every rule <paramref name="deploy" /> breaks under <paramref name="options" />.</summary>
@@ -366,6 +377,17 @@ internal static class WorkloadAllowList
 
     private static readonly string[] NullLiterals = ["", "~", "null", "Null", "NULL"];
 
+    /// <summary>The plain scalars Helm's YAML 1.1 reader resolves to a boolean.</summary>
+    private static readonly string[] BooleanLiterals =
+    [
+        "y", "Y", "yes", "Yes", "YES", "n", "N", "no", "No", "NO", "true", "True", "TRUE", "false", "False", "FALSE",
+        "on", "On", "ON", "off", "Off", "OFF"
+    ];
+
+    private static bool IsBooleanOrNumber(string text) =>
+        BooleanLiterals.Contains(text) ||
+        Regex.IsMatch(text, @"^[-+]?(0b[01_]+|0x[0-9a-fA-F_]+|0o?[0-7_]+|[0-9][0-9_]*|([0-9][0-9_]*)?\.[0-9_]*([eE][-+]?[0-9]+)?|\.(inf|Inf|INF)|\.(nan|NaN|NAN))$");
+
     private static bool UsesExplicitTags(YamlNode node, int depth)
     {
         if (depth > 64 || (!node.Tag.IsEmpty && !node.Tag.IsNonSpecific && node.Tag.Value != StringTag))
@@ -394,7 +416,9 @@ internal static class WorkloadAllowList
             StringComparer.Ordinal),
         YamlSequenceNode sequence => sequence.Children.Select(ToTree).ToList(),
         YamlScalarNode { Style: ScalarStyle.Plain or ScalarStyle.Any } scalar
-            when NullLiterals.Contains(scalar.Value ?? string.Empty) => string.Empty,
+            when scalar.Tag.IsEmpty && NullLiterals.Contains(scalar.Value ?? string.Empty) => string.Empty,
+        YamlScalarNode { Style: ScalarStyle.Plain or ScalarStyle.Any } scalar
+            when scalar.Tag.IsEmpty && IsBooleanOrNumber(scalar.Value ?? string.Empty) => NonTextValue.Instance,
         YamlScalarNode scalar => scalar.Value ?? string.Empty,
         _ => null
     };
@@ -506,6 +530,9 @@ internal static class WorkloadAllowList
         {
             case SecretValue:
                 violations.Add($"the value at '{path}' names an image and must not be secret");
+                break;
+            case NonTextValue:
+                violations.Add($"the value at '{path}' names an image and must be text");
                 break;
             case string reference when !string.IsNullOrWhiteSpace(reference):
                 CheckReference(reference, path, violations, registries);
@@ -632,6 +659,9 @@ internal static class WorkloadAllowList
         {
             case SecretValue:
                 violations.Add($"the value at '{path}' names an image registry and must not be secret");
+                return;
+            case NonTextValue:
+                violations.Add($"the value at '{path}' names an image registry and must be text");
                 return;
             case null:
                 return;

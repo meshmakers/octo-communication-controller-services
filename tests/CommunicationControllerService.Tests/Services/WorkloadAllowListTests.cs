@@ -184,7 +184,41 @@ internal class WorkloadAllowListTests
     [Test]
     public async Task AbuseCase6_TaggedValue_IsRefused()
     {
-        await AssertRefusedBy(Deploy("image:\n  repository: !!binary ZXZpbC5pby94\n"), WorkloadAllowList.ImageRegistriesRule);
+        var violations = Check(Deploy("image:\n  repository: !!binary ZXZpbC5pby94\n"));
+
+        await Assert.That(violations.Single().Detail).Contains("explicit YAML tags");
+    }
+
+    [Test]
+    [Arguments("false")]
+    [Arguments("no")]
+    [Arguments("off")]
+    [Arguments("0")]
+    [Arguments("true")]
+    public async Task AbuseCase2_BooleanOrNumberRegistry_IsRefused(string literal)
+    {
+        // Helm reads these as a boolean or number: the chart skips a false registry and renders evil.io/x.
+        var options = Options();
+        options.ImageRegistries = ["docker.io"];
+
+        var violations = Check(Deploy($"image:\n  privateRegistry: {literal}\n  repository: evil.io/x\n"), options);
+
+        await Assert.That(violations.Select(v => v.Detail)).Contains(d => d.Contains("must be text"));
+    }
+
+    [Test]
+    public async Task NonSpecificTaggedNull_IsReadAsText()
+    {
+        // `! null` is the string "null" for Helm, so the chart renders null/meshmakers/x - a Docker Hub namespace.
+        var violations = Check(Deploy("image:\n  privateRegistry: ! null\n  repository: meshmakers/x\n"));
+
+        await Assert.That(violations.Single().Detail).Contains("null/meshmakers/x");
+    }
+
+    [Test]
+    public async Task QuotedFalseRegistry_IsText()
+    {
+        await AssertRefusedBy(Deploy("global:\n  imageRegistry: \"false\"\n"), WorkloadAllowList.ImageRegistriesRule);
     }
 
     [Test]
