@@ -130,6 +130,12 @@ These rules bind new and changed code. Known exceptions in existing code are nam
 - **A workload deploy or undeploy notification for a deployment site without an operator is queued in memory and
   replayed on registration, never dropped while the controller runs; a progress report writes `Pending` only.**
   `docs/helm-workload-deploy.md`; tests `OperatorConnectionManagerTests`, `ReportWorkloadDeploymentProgressAsyncTests`.
+- **A workload deploy reaches the operator only through `DeploymentSiteService.DeployWorkloadAsync`, which checks the
+  final deploy event with `IWorkloadAllowListGuard` right before `NotifyWorkloadDeployedAsync`**: Helm repository,
+  image identities in the values and `ReceivesClusterSecrets` against the `WorkloadAllowList` options, never tenant
+  data. `Mode` defaults to `Audit` and is switched to `Enforce` by configuration, never in code; a refusal leaves the
+  workload's state alone. `docs/helm-workload-deploy.md`; tests `WorkloadAllowListTests`,
+  `DeployWorkloadAllowListTests`.
 - **An endpoint or method that creates operator-managed resources checks `CommunicationEnabledGate.RefusalAsync` and
   answers 409 on a disabled tenant; undeploy stays open.** Exception: `UseOctoTenants()` is not registered here.
   `docs/tenant-enable-disable.md`; test `PoolControllerDeployGateTests`.

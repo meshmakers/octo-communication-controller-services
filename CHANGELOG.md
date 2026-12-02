@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- AB#10274 Fix (security, pieces B and D): a workload allow-list per cluster. Every workload deploy (Deploy-1, REST,
+  starter, pending re-dispatch) is checked, right before the operator is told, against controller configuration
+  `WorkloadAllowList` (helm values `services.communication.workloadAllowList`): the resolved Helm repository URL must be
+  on `HelmRepositories`, every image identity in `ValuesYaml` and `Values[]` (any depth, sub-charts, container lists,
+  registry keys) under an entry of `ImageRegistries`, and `ReceivesClusterSecrets` only for a (repository, chart) pair on
+  `ClusterSecretCharts`. A tenant's own `HelmRepositoryConfiguration` cannot widen the lists. `Mode` is `Audit` by
+  default (nothing changes; every deploy `Enforce` would refuse is logged as a warning naming the rule), `Enforce`
+  refuses with the rule in the error and leaves the workload's state alone. No CK change
+  (`docs/helm-workload-deploy.md`, "Workload allow-list").
 - AB#5701 Fix: `PipelineTrigger.DeployAll-1` / `UndeployAll-1` fail closed on their raw parameters as REST does: an
   unknown parameter (`triggerIds`), a repeated parameter name or parameters that are all `null` are refused (`selection-invalid`) instead of
   acting on every trigger; only `{}` is the tenant-wide call, and the REST facade sends `{}` for a request without a
