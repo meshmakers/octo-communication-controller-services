@@ -3,9 +3,11 @@
 ## Unreleased
 
 - AB#10362 New: a paused cron trigger has a state of its own, System.Communication 4.25.0 adds the `DeploymentState`
-  value `Paused`. `PipelineTrigger.UndeployAll` and a tenant stop set the triggers `Paused`; `DeployTriggers`, a
-  data-flow deploy and a tenant start end the pause; a blueprint install or update leaves `Paused` triggers
-  unscheduled and schedules the others. `Pending` on a trigger means only that its schedule is being rebuilt, so a
+  value `Paused`. `PipelineTrigger.UndeployAll` sets the triggers `Paused`; only `DeployTriggers` and a data-flow
+  deploy end the pause. A blueprint install or update, a tenant stop and a tenant start (also the controller
+  restart of a release) leave `Paused` triggers unscheduled and schedule the others: the tenant lifecycle uses its
+  own entry points (`StartScheduleAsync`, `StopScheduleAsync`) instead of the operator's, and a tenant stop sets
+  the triggers `Pending` without pausing them, so a disable and enable registers the crons again. `Pending` on a trigger means only that its schedule is being rebuilt, so a
   rebuild that died after removing the schedule group (pod crash, MongoDB election) no longer leaves the tenant
   without cron jobs after the next blueprint update. Upgrade: a trigger stored `Pending` before 4.25.0 reads as not
   paused and is scheduled by the next blueprint update; pause such a tenant again with `UndeployAll`

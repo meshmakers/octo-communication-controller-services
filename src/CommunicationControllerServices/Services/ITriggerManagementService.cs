@@ -42,23 +42,30 @@ public interface ITriggerManagementService
         Meshmakers.Octo.Communication.Contracts.MessageObjects.ExecutePipelineMethodInvocation? methodInvocation = null);
     
     /// <summary>
-    /// Remove the schedule for the triggers of the tenant and set them Paused, so a blueprint install or update leaves
-    /// them unscheduled until <see cref="UpdateScheduleAsync(string)" /> or <see cref="SchedulePipelinesAsync" /> ends
-    /// the pause
+    /// The operator's UndeployAll: remove the schedule for the triggers of the tenant and set them Paused. The pause
+    /// holds through blueprint updates, tenant stops and starts until <see cref="UpdateScheduleAsync(string)" /> or
+    /// <see cref="SchedulePipelinesAsync" /> ends it
     /// </summary>
     /// <param name="tenantId">The tenant id</param>
     /// <returns></returns>
     Task RemoveScheduleAsync(string tenantId);
-    
+
     /// <summary>
-    /// Update the schedule for the triggers of the tenant; the triggers read Pending while it runs, and a pause ends
+    /// Tenant stop: remove the schedule for the triggers of the tenant without pausing them; Paused triggers stay Paused
+    /// </summary>
+    /// <param name="tenantId">The tenant id</param>
+    Task StopScheduleAsync(string tenantId);
+
+    /// <summary>
+    /// The operator's DeployAll: rebuild the schedule for every trigger of the tenant and end a pause; the triggers read
+    /// Pending while it runs
     /// </summary>
     /// <param name="tenantId">The tenant id</param>
     /// <returns></returns>
     Task UpdateScheduleAsync(string tenantId);
 
     /// <summary>
-    /// AB#9387: remove the schedules of the selected triggers only and set them Pending. Every other trigger of the tenant
+    /// AB#9387: remove the schedules of the selected triggers only and set them Paused. Every other trigger of the tenant
     /// keeps its schedule and deployment state. <see cref="PipelineTriggerSelection.All" /> is
     /// <see cref="RemoveScheduleAsync(string)" />.
     /// </summary>
@@ -76,6 +83,13 @@ public interface ITriggerManagementService
     /// <param name="selection">The triggers to act on</param>
     /// <exception cref="PipelineTriggerSelectionException">The selection was refused; nothing changed.</exception>
     Task UpdateScheduleAsync(string tenantId, PipelineTriggerSelection selection);
+
+    /// <summary>
+    /// Tenant start: rebuild the schedule like <see cref="UpdateScheduleAsync(string)" />, but Paused triggers keep
+    /// their state and stay unscheduled
+    /// </summary>
+    /// <param name="tenantId">The tenant id</param>
+    Task StartScheduleAsync(string tenantId);
 
     /// <summary>
     /// Update the schedule for the triggers of the tenant, leaving the given paused triggers unscheduled. The trigger

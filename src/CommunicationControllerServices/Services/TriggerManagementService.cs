@@ -362,12 +362,20 @@ internal class TriggerManagementService(
         return new PipelineExecutionDataDto { Id = executionId, DateTime = queuedAt };
     }
 
-    public Task RemoveScheduleAsync(string tenantId) =>
-        RemoveScheduleAsync(tenantId, enabledTriggerState: RtDeploymentStateEnum.Paused,
-            disabledTriggerState: RtDeploymentStateEnum.Paused);
+    public Task RemoveScheduleAsync(string tenantId) => RemoveScheduleAsync(tenantId, PausedState);
 
-    private async Task RemoveScheduleAsync(string tenantId, RtDeploymentStateEnum enabledTriggerState,
-        RtDeploymentStateEnum disabledTriggerState)
+    public Task StopScheduleAsync(string tenantId) => RemoveScheduleAsync(tenantId, RebuildStateKeepingThePause);
+
+    private static RtDeploymentStateEnum? PausedState(RtPipelineTrigger trigger) => RtDeploymentStateEnum.Paused;
+
+    private static RtDeploymentStateEnum? RebuildState(RtPipelineTrigger trigger) =>
+        trigger.Enabled == true ? RtDeploymentStateEnum.Pending : RtDeploymentStateEnum.Undeployed;
+
+    private static RtDeploymentStateEnum? RebuildStateKeepingThePause(RtPipelineTrigger trigger) =>
+        trigger.DeploymentState == RtDeploymentStateEnum.Paused ? null : RebuildState(trigger);
+
+    private async Task RemoveScheduleAsync(string tenantId,
+        Func<RtPipelineTrigger, RtDeploymentStateEnum?> stateDuringRemovalOf)
     {
         logger.LogInformation("[{TenantId}] Removing triggers of tenant", tenantId);
 
@@ -377,10 +385,14 @@ internal class TriggerManagementService(
             var triggers = await communicationRepository.GetTriggersAsync(tenantId);
             foreach (var rtPipelineTrigger in triggers)
             {
-                var isTriggerDisabled = rtPipelineTrigger.Enabled != true;
-                var stateDuringRemoval = isTriggerDisabled ? disabledTriggerState : enabledTriggerState;
+                var stateDuringRemoval = stateDuringRemovalOf(rtPipelineTrigger);
+                if (stateDuringRemoval == null)
+                {
+                    continue;
+                }
+
                 await communicationRepository.SetPipelineTriggerDeploymentStateAsync(tenantId,
-                    rtPipelineTrigger.RtId, stateDuringRemoval);
+                    rtPipelineTrigger.RtId, stateDuringRemoval.Value);
                 statesBeforeRemoval[rtPipelineTrigger.RtId] = rtPipelineTrigger.DeploymentState;
             }
 
@@ -452,9 +464,14 @@ internal class TriggerManagementService(
     }
 
     public Task UpdateScheduleAsync(string tenantId) =>
-        RebuildScheduleAsync(tenantId, new HashSet<OctoObjectId>(),
-            () => RemoveScheduleAsync(tenantId, enabledTriggerState: RtDeploymentStateEnum.Pending,
-                disabledTriggerState: RtDeploymentStateEnum.Undeployed));
+        RebuildScheduleAsync(tenantId, new HashSet<OctoObjectId>(), () => RemoveScheduleAsync(tenantId, RebuildState));
+
+    public async Task StartScheduleAsync(string tenantId)
+    {
+        var pausedTriggerRtIds = await GetPausedTriggerRtIdsAsync(tenantId);
+        await RebuildScheduleAsync(tenantId, pausedTriggerRtIds,
+            () => RemoveScheduleAsync(tenantId, RebuildStateKeepingThePause));
+    }
 
     public Task UpdateScheduleAsync(string tenantId, IReadOnlySet<OctoObjectId> pausedTriggerRtIds) =>
         RebuildScheduleAsync(tenantId, pausedTriggerRtIds, () => RemoveScheduledJobsKeepingTriggerStatesAsync(tenantId));

@@ -77,6 +77,63 @@ internal class PausedTriggerStateTests : TriggerManagementServiceTestsBase
     }
 
     [Test]
+    public async Task TenantStopThenTenantStart_WithoutAPause_RegistersTheJobsAgain()
+    {
+        _trigger.DeploymentState = RtDeploymentStateEnum.Deployed;
+
+        await TriggerManagementService.StopScheduleAsync(TenantId);
+        await Assert.That(_trigger.DeploymentState).IsEqualTo(RtDeploymentStateEnum.Pending);
+        await TriggerManagementService.StartScheduleAsync(TenantId);
+
+        using var _ = Assert.Multiple();
+        await AssertTheTriggerWasScheduledAsync(1);
+        await Assert.That(_trigger.DeploymentState).IsEqualTo(RtDeploymentStateEnum.Deployed);
+    }
+
+    [Test]
+    public async Task UndeployAll_ThenAControllerRestart_KeepsThePause()
+    {
+        _trigger.DeploymentState = RtDeploymentStateEnum.Deployed;
+        await TriggerManagementService.RemoveScheduleAsync(TenantId);
+
+        await TriggerManagementService.StartScheduleAsync(TenantId);
+
+        using var _ = Assert.Multiple();
+        await AssertTheTriggerWasScheduledAsync(0);
+        await Assert.That(_trigger.DeploymentState).IsEqualTo(RtDeploymentStateEnum.Paused);
+    }
+
+    [Test]
+    public async Task UndeployAll_ThenTenantDisableAndEnable_KeepsThePause()
+    {
+        _trigger.DeploymentState = RtDeploymentStateEnum.Deployed;
+        await TriggerManagementService.RemoveScheduleAsync(TenantId);
+
+        await TriggerManagementService.StopScheduleAsync(TenantId);
+        await TriggerManagementService.StartScheduleAsync(TenantId);
+
+        using var _ = Assert.Multiple();
+        await AssertTheTriggerWasScheduledAsync(0);
+        await Assert.That(_trigger.DeploymentState).IsEqualTo(RtDeploymentStateEnum.Paused);
+        await CommunicationRepository.DidNotReceive().SetPipelineTriggerDeploymentStateAsync(TenantId,
+            _trigger.RtId, RtDeploymentStateEnum.Pending);
+    }
+
+    [Test]
+    public async Task TenantStop_SetsADisabledTriggerUndeployedAndNeverPaused()
+    {
+        _trigger.DeploymentState = RtDeploymentStateEnum.Deployed;
+        _trigger.Enabled = false;
+
+        await TriggerManagementService.StopScheduleAsync(TenantId);
+
+        using var _ = Assert.Multiple();
+        await Assert.That(_trigger.DeploymentState).IsEqualTo(RtDeploymentStateEnum.Undeployed);
+        await CommunicationRepository.DidNotReceive().SetPipelineTriggerDeploymentStateAsync(TenantId,
+            _trigger.RtId, RtDeploymentStateEnum.Paused);
+    }
+
+    [Test]
     public async Task DeployDataFlow_EndsThePauseOfTheFlowsTriggers()
     {
         _trigger.DeploymentState = RtDeploymentStateEnum.Paused;
