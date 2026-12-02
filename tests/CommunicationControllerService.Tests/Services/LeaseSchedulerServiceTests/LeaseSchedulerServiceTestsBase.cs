@@ -52,6 +52,9 @@ internal abstract class LeaseSchedulerServiceTestsBase
     protected readonly IDeploymentSiteService DeploymentSiteService = Substitute.For<IDeploymentSiteService>();
 
     protected readonly CommunicationControllerOptions Options = new();
+
+    /// <summary>The scheduler's clock. It stands still until a test advances it.</summary>
+    protected readonly FixedTimeProvider Clock = new(DateTime.UtcNow);
     protected readonly ILeaseSchedulerService Scheduler;
 
     /// <summary>Every (tenant, executionId) the scheduler actually took out of a queue, in order.</summary>
@@ -74,7 +77,12 @@ internal abstract class LeaseSchedulerServiceTestsBase
         ArrangeLeaseServiceStub();
 
         Scheduler = new LeaseSchedulerService(AdapterCache, CommunicationRepository, ConnectionManager,
-            EventService, LeaseService, DeploymentSiteService, new OptionsWrapper<CommunicationControllerOptions>(Options));
+            EventService, LeaseService, DeploymentSiteService, new OptionsWrapper<CommunicationControllerOptions>(Options), Clock);
+    }
+
+    protected void AdvanceClock(TimeSpan elapsed)
+    {
+        Clock.UtcNow += elapsed;
     }
 
     /// <summary>
@@ -106,8 +114,8 @@ internal abstract class LeaseSchedulerServiceTestsBase
             AdapterPoolTenantId = LenderTenantId,
             AdapterPoolRtId = AdapterPoolRtId.ToString(),
             ExecutionId = $"busy-execution-{index}",
-            GrantedAtUtc = DateTime.UtcNow.AddMinutes(-1),
-            ExpiresAtUtc = expiresAtUtc ?? DateTime.UtcNow.AddMinutes(14)
+            GrantedAtUtc = Clock.UtcNow.AddMinutes(-1),
+            ExpiresAtUtc = expiresAtUtc ?? Clock.UtcNow.AddMinutes(14)
         });
         return connectionId;
     }
@@ -147,12 +155,12 @@ internal abstract class LeaseSchedulerServiceTestsBase
     /// <summary>
     ///     A queue entry. Arrival is expressed in minutes ago so "older" reads as a larger number.
     /// </summary>
-    protected static QueuedExecution Entry(string executionId, int minutesAgo,
+    protected QueuedExecution Entry(string executionId, int minutesAgo,
         int executionClass = QueuedExecution.BatchClass, OctoObjectId? pipelineRtId = null,
         string? inputData = null)
     {
         return new QueuedExecution(executionId, OctoObjectId.GenerateNewId(),
-            DateTime.UtcNow.AddMinutes(-minutesAgo), pipelineRtId ?? OctoObjectId.GenerateNewId(),
+            Clock.UtcNow.AddMinutes(-minutesAgo), pipelineRtId ?? OctoObjectId.GenerateNewId(),
             $"pipeline-{executionId}", executionClass, inputData);
     }
 
@@ -264,8 +272,8 @@ internal abstract class LeaseSchedulerServiceTestsBase
                     AdapterPoolRtId = poolRtId.ToString(),
                     AdapterRtId = request.BorrowerAdapterRtId.ToString(),
                     ExecutionId = request.ExecutionId ?? string.Empty,
-                    GrantedAtUtc = DateTime.UtcNow,
-                    ExpiresAtUtc = DateTime.UtcNow + (request.Ttl ?? ILeaseService.DefaultLeaseTtl)
+                    GrantedAtUtc = Clock.UtcNow,
+                    ExpiresAtUtc = Clock.UtcNow + (request.Ttl ?? ILeaseService.DefaultLeaseTtl)
                 };
 
                 var member = ConnectionManager.TryClaimMember(lenderTenantId, poolRtId.ToString(), lease);

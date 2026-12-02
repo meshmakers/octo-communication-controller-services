@@ -13,7 +13,11 @@ namespace Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Services;
 /// </summary>
 internal class PipelineSchemaValidatorBoundsTests
 {
-    private static readonly TimeSpan Generous = TimeSpan.FromSeconds(10);
+    /// <summary>
+    ///     A runaway guard, not a speed measurement: the allocation budget bounds the work, and a loaded machine
+    ///     stretched a bounded validation of a few seconds to 18 s.
+    /// </summary>
+    private static readonly TimeSpan Generous = TimeSpan.FromSeconds(60);
     private const long AllocationBudget = 256L * 1024 * 1024;
 
     private readonly PipelineSchemaValidator _validator = new();

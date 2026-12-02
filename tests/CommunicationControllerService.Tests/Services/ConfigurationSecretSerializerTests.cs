@@ -1,7 +1,6 @@
 using System.Text.Json.Nodes;
 using Meshmakers.Common.Shared;
 using Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Helper;
-using Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Services.DeploymentSiteServiceTests;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
@@ -244,7 +243,7 @@ internal class ConfigurationSecretSerializerTests
     }
 
     [Test]
-    [NotInParallel(nameof(DeployWorkloadServiceAccountCredentialsTests))]
+    [NotInParallel(nameof(NLog.LogManager))]
     public async Task UndecryptableSecret_ShipsAsNotSet_KeepsTheRest_AndLogsNoValue()
     {
         // Encrypted under another installation's key (decision 5: cross-environment restore).
@@ -285,7 +284,7 @@ internal class ConfigurationSecretSerializerTests
     }
 
     [Test]
-    [NotInParallel(nameof(DeployWorkloadServiceAccountCredentialsTests))]
+    [NotInParallel(nameof(NLog.LogManager))]
     public async Task SecretWithUnknownKeyId_ShipsAsNotSet_AndLogsTheKeyIdButNoValue()
     {
         // Decisions 2026-10-06, item 2: restored from another environment - the key id is not in the ring.
