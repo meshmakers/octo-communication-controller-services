@@ -96,7 +96,8 @@ public class ApplicationDeployedStatusTests(CommunicationControllerFixture fixtu
             .ImportTextAsync(tenantRepository, yaml, ImportStrategy.Upsert);
 
         (await import.Should().ThrowAsync<Exception>("a MethodOnly attribute is written by no import"))
-            .Which.ToString().Should().Contain("DeployedChartVersion", "the refusal names the restricted attribute");
+            .Which.ToString().Should().Contain("DeployedChartVersion", "the refusal names the restricted attribute")
+            .And.Contain("only a CK method may write", "message 139: the access rule (MethodOnly) is the cause, not an unknown attribute");
         var app = new RtEntityId(SystemCommunicationCkIds.RtCkApplicationTypeId, rtId);
         using (var session = await tenantRepository.GetSessionAsync())
         {

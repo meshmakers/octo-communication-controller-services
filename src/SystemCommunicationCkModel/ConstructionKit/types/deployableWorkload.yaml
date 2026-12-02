@@ -21,9 +21,11 @@ types:
       isOptional: true
     # AB#10273 (4.23.0): MethodOnly - readable, but never written by a generic GraphQL mutation (Studio, MCP update_entity),
     # an RT import, a blueprint seed or update or a migration step (engine AttributeAccess, AB#5668/AB#7767). Only the
-    # communication controller writes it, through its repository with the operator's report of a successful deploy
-    # (CommunicationRepository.SetApplicationDeployedFromReportAsync, together with the Deployed state), which the access rules do not guard - so a tenant
-    # writer cannot forge the version MCP records in the ActionRecord of a confirmed agent deploy.
+    # communication controller writes it, through its repository from the operator's report of a successful deploy
+    # (CommunicationRepository.SetApplicationDeployedFromReportAsync, together with the Deployed state). Limits: the
+    # operator hub binds a report to the site's own operator only with OperatorHubIdentity:Mode Enforce (LogOnly logs
+    # only), and DeploymentState / LastSuccessfulStatusAt stay generically writable, so a tenant writer can pair a stored
+    # version with a Deployed state of its own.
     - id: ${this}/DeployedChartVersion
       name: DeployedChartVersion
       isOptional: true
