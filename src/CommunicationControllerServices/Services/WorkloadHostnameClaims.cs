@@ -514,7 +514,7 @@ internal static class WorkloadHostnameClaims
             : host;
     }
 
-    private static bool UsesAnchorsOrMergeKeys(YamlNode node, int depth)
+    internal static bool UsesAnchorsOrMergeKeys(YamlNode node, int depth)
     {
         if (depth > 64 || !node.Anchor.IsEmpty)
         {

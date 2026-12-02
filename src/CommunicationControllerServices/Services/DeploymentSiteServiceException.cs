@@ -111,6 +111,15 @@ internal class DeploymentSiteServiceException : Exception
             "A public hostname belongs to one tenant; choose another 'Hostname' or disable 'Ingress Enabled'.");
     }
 
+    internal static Exception WorkloadNotOnAllowList(string tenantId, OctoObjectId workloadRtId, string? workloadName,
+        IEnumerable<WorkloadAllowListViolation> violations)
+    {
+        return new DeploymentSiteServiceException(
+            $"[{tenantId}] Cannot deploy workload '{workloadName ?? workloadRtId.ToString()}': it breaks the workload " +
+            $"allow-list of this cluster ({string.Join("; ", violations)}). Use a chart, image and cluster-secret setting " +
+            "the platform allows, or ask a platform administrator to add it to services.communication.workloadAllowList.");
+    }
+
     internal static Exception WorkloadIngressEnabledButHostnameEmpty(string tenantId, OctoObjectId workloadRtId,
         string? workloadName)
     {

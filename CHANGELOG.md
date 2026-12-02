@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- AB#10274 Fix (security, pieces B and D): a workload allow-list per cluster. Every workload deploy (Deploy-1, REST,
+  starter, pending re-dispatch) is checked, right before the operator is told, against controller configuration
+  `WorkloadAllowList` (helm values `services.communication.workloadAllowList`): the resolved Helm repository URL must be
+  on `HelmRepositories`, every image identity in `ValuesYaml` and `Values[]` (any depth, sub-charts, container lists,
+  registry keys) under an entry of `ImageRegistries`, and `ReceivesClusterSecrets` only for a (repository, chart) pair on
+  `ClusterSecretCharts`. A tenant's own `HelmRepositoryConfiguration` cannot widen the lists. `Mode` is `Audit` by
+  default (nothing changes; every deploy `Enforce` would refuse is logged as a warning naming the rule), `Enforce`
+  refuses with the rule in the error and leaves the workload's state alone. No CK change
+  (`docs/helm-workload-deploy.md`, "Workload allow-list").
 - AB#10349 Fix (test): `PipelineMethodInvokerTests.APipelineThatOutlivesTheDeadlineIsAMethodTimeout` runs on a
   `FakeTimeProvider` instead of asserting wall-clock time, so a loaded machine cannot fail it. The clock is
   advanced to the 1 s deadline and never towards the 5 s method timeout.
