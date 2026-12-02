@@ -71,8 +71,9 @@
   (`ITenantInitializationGate`): `PipelineMethodHeartbeatService`, `ExecutionCleanupBackgroundService`, the adapter and
   deployment-site offline reconciliations (their startup grace counts from the end of the pass, so a long pass no
   longer writes adapters and sites Offline before they could reconnect), `WorkloadLifecycleWatchdogBackgroundService`,
-  `WorkloadStateMetricsBackgroundService` and `LeaseSchedulerBackgroundService` (no pool resize or ceiling event while
-  no member can reconnect). The system event "Communication Controller Services started." is written
+  `WorkloadStateMetricsBackgroundService`, `LeaseSchedulerBackgroundService` (no pool resize or ceiling event while
+  no member can reconnect) and `WorkloadHostnameIndexBackgroundService` (its first build and warmup polling start after
+  the pass, so every started tenant is in the HTTP activator's index when the pod turns ready). The system event "Communication Controller Services started." is written
   after the pass, not at the Kestrel bind. Needs the octo-common-services release with AB#10297
   (`docs/startup-and-readiness.md`).
 - AB#10270 Fix: `GET {tenantId}/v1/pipelineDebug/{pipeline}/{execution}` returns the complete debug tree of deep

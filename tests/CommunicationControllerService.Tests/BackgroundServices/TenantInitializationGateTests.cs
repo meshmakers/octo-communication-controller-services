@@ -243,6 +243,40 @@ internal class TenantInitializationGateTests
         await scheduler.DidNotReceiveWithAnyArgs().RunSchedulingRoundAsync(default);
     }
 
+    private static Microsoft.Extensions.Options.IOptions<CommunicationControllerOptions> ActivatorOptions() =>
+        Microsoft.Extensions.Options.Options.Create(new CommunicationControllerOptions { ActivatorEnabled = true });
+
+    [Test]
+    public async Task WorkloadHostnameIndex_BuildsTheIndexOnlyAfterThePassCompleted()
+    {
+        var index = Substitute.For<IWorkloadHostnameIndex>();
+        using var service = new WorkloadHostnameIndexBackgroundService(index, ActivatorOptions(), _gate);
+
+        await service.StartAsync(CancellationToken.None);
+        await _gate.WaitUntilReachedAsync();
+        await index.DidNotReceiveWithAnyArgs().RefreshAsync(default);
+
+        _gate.Complete();
+        await WaitUntilAsync(() => index.ReceivedCalls().Any());
+
+        await index.ReceivedWithAnyArgs().RefreshAsync(default);
+        await service.StopAsync(CancellationToken.None).WaitAsync(Deadline);
+    }
+
+    [Test]
+    public async Task WorkloadHostnameIndex_AFailedPassEndsItWithoutBuildingTheIndex()
+    {
+        _gate.Fail();
+        var index = Substitute.For<IWorkloadHostnameIndex>();
+        using var service = new WorkloadHostnameIndexBackgroundService(index, ActivatorOptions(), _gate);
+
+        await service.StartAsync(CancellationToken.None);
+        // without the gate the loop would build the index at once and then poll every 15 s
+        await service.ExecuteTask!.WaitAsync(Deadline);
+
+        await index.DidNotReceiveWithAnyArgs().RefreshAsync(default);
+    }
+
     private static async Task WaitUntilAsync(Func<bool> condition)
     {
         var until = DateTime.UtcNow + Deadline;
