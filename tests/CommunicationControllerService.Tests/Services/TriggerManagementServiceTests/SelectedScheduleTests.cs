@@ -167,11 +167,12 @@ internal class SelectedScheduleTests : TriggerManagementServiceTestsBase
     }
 
     [Test]
-    public async Task Undeploy_Limited_ACancelThatFailsLater_KeepsTheTriggersWithCancelledJobsPending()
+    public async Task Undeploy_Limited_ACancelThatFailsLater_TheRemovedTriggerStaysPending_ThePartlyRemovedOneIsError()
     {
         _tA1.DeploymentState = RtDeploymentStateEnum.Deployed;
         _tB.DeploymentState = RtDeploymentStateEnum.Deployed;
-        // every cancel of tA1 succeeds; the cancel of tB's lease job fails after its pipeline job was cancelled
+        // every cancel of tA1 returns; the cancel of tB's lease job fails after its pipeline id was cancelled - for a
+        // lease-routed trigger that first cancel hits no job and its lease job still fires
         DistributionEventHubService.CancelScheduledRecurringSendAsync($"{_tB.RtId}-lease-{_pB.RtId}", Arg.Any<string>())
             .Returns(Task.FromException(new InvalidOperationException("bus down")));
 
@@ -179,17 +180,25 @@ internal class SelectedScheduleTests : TriggerManagementServiceTestsBase
                 new PipelineTriggerSelection(TriggerRtIds: [_tA1.RtId.ToString(), _tB.RtId.ToString()])))
             .Throws<TriggerManagementServiceException>();
 
-        // Deployed would claim a schedule that is gone: both stay Pending, a retry of the call heals them
+        // tA1: all its sends are gone, Pending is true - Deployed would claim a schedule that is gone
+        await CommunicationRepository.Received(1)
+            .SetPipelineTriggerDeploymentStateAsync(TenantId, _tA1.RtId, RtDeploymentStateEnum.Pending);
         await CommunicationRepository.DidNotReceive()
             .SetPipelineTriggerDeploymentStateAsync(TenantId, _tA1.RtId, RtDeploymentStateEnum.Deployed);
         await CommunicationRepository.DidNotReceive()
+            .SetPipelineTriggerDeploymentStateAsync(TenantId, _tA1.RtId, RtDeploymentStateEnum.Error);
+        // tB: neither Deployed nor Pending (= paused) is true, it is Error with an event (as AB#10167); a retry heals it
+        Received.InOrder(() =>
+        {
+            CommunicationRepository.SetPipelineTriggerDeploymentStateAsync(TenantId, _tB.RtId,
+                RtDeploymentStateEnum.Pending);
+            CommunicationRepository.SetPipelineTriggerDeploymentStateAsync(TenantId, _tB.RtId,
+                RtDeploymentStateEnum.Error);
+        });
+        await CommunicationRepository.DidNotReceive()
             .SetPipelineTriggerDeploymentStateAsync(TenantId, _tB.RtId, RtDeploymentStateEnum.Deployed);
-        await CommunicationRepository.Received(1)
-            .SetPipelineTriggerDeploymentStateAsync(TenantId, _tA1.RtId, RtDeploymentStateEnum.Pending);
-        await CommunicationRepository.Received(1)
-            .SetPipelineTriggerDeploymentStateAsync(TenantId, _tB.RtId, RtDeploymentStateEnum.Pending);
-        await DistributionEventHubService.Received(1)
-            .CancelScheduledRecurringSendAsync($"{_tB.RtId}-pipeline-{_pB.RtId}", ScheduleGroup);
+        await CommunicationEventService.Received(1).StoreErrorEventAsync(TenantId,
+            Arg.Is<string>(m => m.Contains(_tB.RtId.ToString()) && m.Contains("partly removed")));
         await AssertTenantGroupNeverRemoved();
     }
 

@@ -907,6 +907,7 @@ internal class TriggerManagementService(
         var scheduleGroup = CreateScheduleGroup(tenantId);
 
         var statesBeforeRemoval = new Dictionary<OctoObjectId, RtDeploymentStateEnum>();
+        OctoObjectId? partlyCancelledTrigger = null;
         try
         {
             var pipelinesOfFlow = new Dictionary<OctoObjectId, IReadOnlyCollection<OctoObjectId>>();
@@ -934,11 +935,17 @@ internal class TriggerManagementService(
                     foreach (var scheduleId in ScheduleIds(entry.Trigger.RtId, pipelineRtId))
                     {
                         await distributionEventHubService.CancelScheduledRecurringSendAsync(scheduleId, scheduleGroup);
-                        // a cancelled job does not come back: from here on the trigger stays Pending on a failure,
-                        // restoring Deployed would claim a schedule that is (partly) gone
-                        statesBeforeRemoval.Remove(entry.Trigger.RtId);
+                        // a cancel that returned may have removed a job (or hit an id without one): the trigger's
+                        // schedule is unknown until all its cancels returned, so it is no longer restored
+                        if (statesBeforeRemoval.Remove(entry.Trigger.RtId))
+                        {
+                            partlyCancelledTrigger = entry.Trigger.RtId;
+                        }
                     }
                 }
+
+                // every send of the trigger is cancelled: Pending (or the disabled state) is true
+                partlyCancelledTrigger = null;
             }
 
             logger.LogInformation("[{TenantId}] Removal of {Count} selected trigger(s) completed", tenantId,
@@ -946,9 +953,17 @@ internal class TriggerManagementService(
         }
         catch (Exception e)
         {
-            // as the tenant-wide removal: a trigger left Pending would read as paused (AB#10359) while its job still runs;
-            // only triggers none of whose jobs was cancelled yet get their state back
+            // as the tenant-wide removal: a trigger left Pending would read as paused (AB#10359) while its job still runs,
+            // so the triggers no cancel of which returned yet get their state back
             await RestoreTriggerStatesAsync(tenantId, statesBeforeRemoval);
+            if (partlyCancelledTrigger is { } partlyCancelled)
+            {
+                // some of its sends may still fire, others are gone: neither Deployed nor Pending is true (as AB#10167)
+                await SetTriggerStateBestEffortAsync(tenantId, partlyCancelled, RtDeploymentStateEnum.Error);
+                await StoreScheduleEventBestEffortAsync(tenantId, () => eventService.StoreErrorEventAsync(tenantId,
+                    $"Trigger '{partlyCancelled}' was only partly removed from the schedule: {e.Message}"));
+            }
+
             throw TriggerManagementServiceException.RemoveScheduleFailed(tenantId, e);
         }
     }

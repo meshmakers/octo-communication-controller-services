@@ -220,10 +220,12 @@ the check covers the bus, in-process and pipeline transports.
   a disabled selected trigger is set `Undeployed` on a deploy (as the tenant-wide deploy does, AB#10359) and `Pending` on
   an undeploy. A trigger that fails to schedule is set `Error` with its error event, the others are still scheduled, and
   the call fails once at the end (AB#10167). Every other trigger keeps its deployment state, rtVersion and Hangfire job.
-- **A cancel that fails** fails the call (`RemoveScheduleFailed`). A selected trigger none of whose recurring sends was
-  cancelled yet gets its state from before the call back (as the tenant-wide removal: `Pending` would read as paused
-  while its job still runs, AB#10359). A trigger with at least one cancelled send stays `Pending`: `Deployed` would claim
-  a schedule that is (partly) gone. A retry of the call heals both.
+- **A cancel that fails** fails the call (`RemoveScheduleFailed`). A selected trigger no cancel of which returned yet
+  gets its state from before the call back (as the tenant-wide removal: `Pending` would read as paused while its job
+  still runs, AB#10359). A trigger all of whose cancels returned stays `Pending` (`Deployed` would claim a schedule that
+  is gone). The trigger whose cancels were under way is set `Error` with an error event (as AB#10167): a cancel that
+  returned may have hit an id without a job (a lease-routed trigger has no `-pipeline-` job), so some of its sends may
+  still fire. A retry of the call heals all of them.
 - **Known limit.** A schedule of a pipeline that was detached from the trigger AND moved to another data flow since the
   trigger's last deploy is not among the candidates; the next tenant-wide deploy or undeploy removes it.
 - **Rights** are those of the tenant-wide call: `roles: [CommunicationManagement]`, the token's tenant must be the route
