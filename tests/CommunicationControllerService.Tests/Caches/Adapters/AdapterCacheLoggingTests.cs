@@ -1,4 +1,3 @@
-using Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Services.DeploymentSiteServiceTests;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Caches.Adapters;
 using Meshmakers.Octo.Services.Contracts.DistributionEventHub.Messages;
 using Meshmakers.Octo.Services.Contracts.DistributionEventHub.Messages.Payloads;
@@ -12,7 +11,7 @@ namespace Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Caches.Ad
 internal class AdapterCacheLoggingTests
 {
     [Test]
-    [NotInParallel(nameof(DeployWorkloadServiceAccountCredentialsTests))]
+    [NotInParallel(nameof(NLog.LogManager))]
     public async Task ReloadConfiguration_LogsNoSerialisedConfiguration()
     {
         var memoryTarget = new NLog.Targets.MemoryTarget("adapter-cache-probe") { Layout = "${message}" };

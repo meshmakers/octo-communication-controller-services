@@ -64,7 +64,7 @@ internal class IdlePoolShrinkTests : LeaseSchedulerServiceTestsBase
     private async Task RunPastTheIdleWindowAsync()
     {
         await Scheduler.RunSchedulingRoundAsync();
-        await Task.Delay(TimeSpan.FromSeconds(WindowSeconds + 0.3));
+        AdvanceClock(TimeSpan.FromSeconds(WindowSeconds + 0.3));
         await Scheduler.RunSchedulingRoundAsync();
     }
 
@@ -172,7 +172,7 @@ internal class IdlePoolShrinkTests : LeaseSchedulerServiceTestsBase
     {
         // Arrange
         ArrangeIdlePool(minReplicas: 1, members: 2);
-        await Task.Delay(TimeSpan.FromSeconds(WindowSeconds + 0.3));
+        AdvanceClock(TimeSpan.FromSeconds(WindowSeconds + 0.3));
 
         // Act
         await Scheduler.RunSchedulingRoundAsync();
@@ -184,7 +184,7 @@ internal class IdlePoolShrinkTests : LeaseSchedulerServiceTestsBase
         await LeaseService.DidNotReceive().DrainMemberAsync(Arg.Any<string>(), Arg.Any<string>());
 
         // And the delay really was long enough — the seeding is what held it, not the clock.
-        await Task.Delay(TimeSpan.FromSeconds(WindowSeconds + 0.3));
+        AdvanceClock(TimeSpan.FromSeconds(WindowSeconds + 0.3));
         await Scheduler.RunSchedulingRoundAsync();
         await DeploymentSiteService.Received(1).ScaleAdapterPoolAsync(LenderTenantId, AdapterPoolRtId, 1);
     }
@@ -368,7 +368,7 @@ internal class IdlePoolShrinkTests : LeaseSchedulerServiceTestsBase
 
             // And now the same pool with a window it has already passed.
             Options.LeaseIdleShrinkWindowSeconds = WindowSeconds;
-            await Task.Delay(TimeSpan.FromSeconds(WindowSeconds + 0.3));
+            AdvanceClock(TimeSpan.FromSeconds(WindowSeconds + 0.3));
             await Scheduler.RunSchedulingRoundAsync();
 
             var afterShrinking = LinesAboutThisPool(memoryTarget);

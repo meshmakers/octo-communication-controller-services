@@ -22,6 +22,7 @@ internal class LeaseSchedulerService : ILeaseSchedulerService
     private readonly ILeaseService _leaseService;
     private readonly CommunicationControllerOptions _options;
     private readonly IDeploymentSiteService _deploymentSiteService;
+    private readonly TimeProvider _timeProvider;
 
     /// <summary>
     ///     Which borrower tenants each pool serves. Rebuilt on a slower cadence than the scheduling
@@ -134,7 +135,8 @@ internal class LeaseSchedulerService : ILeaseSchedulerService
         ICommunicationEventService eventService,
         ILeaseService leaseService,
         IDeploymentSiteService poolService,
-        IOptions<CommunicationControllerOptions> options)
+        IOptions<CommunicationControllerOptions> options,
+        TimeProvider? timeProvider = null)
     {
         _adapterCache = adapterCache;
         _communicationRepository = communicationRepository;
@@ -143,7 +145,10 @@ internal class LeaseSchedulerService : ILeaseSchedulerService
         _leaseService = leaseService;
         _deploymentSiteService = poolService;
         _options = options.Value;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
+
+    private DateTime UtcNow => _timeProvider.GetUtcNow().UtcDateTime;
 
     /// <inheritdoc />
     public void InvalidateTopology()
@@ -160,7 +165,7 @@ internal class LeaseSchedulerService : ILeaseSchedulerService
         // cleanup service's minutes.
         try
         {
-            await _leaseService.SweepLostLeasesAsync(DateTime.UtcNow);
+            await _leaseService.SweepLostLeasesAsync(UtcNow);
         }
         catch (Exception e)
         {
@@ -200,7 +205,7 @@ internal class LeaseSchedulerService : ILeaseSchedulerService
     /// <inheritdoc />
     public async Task<int> ReapExpiredLeasesAsync(CancellationToken cancellationToken = default)
     {
-        var now = DateTime.UtcNow;
+        var now = UtcNow;
         var reaped = 0;
 
         foreach (var member in _connectionManager.GetAllMembers())
@@ -401,7 +406,7 @@ internal class LeaseSchedulerService : ILeaseSchedulerService
 
         var oldestWait = depth == 0
             ? TimeSpan.Zero
-            : DateTime.UtcNow - byTenant.Values.SelectMany(i => i).Min(i => i.Queued.QueuedAtUtc);
+            : UtcNow - byTenant.Values.SelectMany(i => i).Min(i => i.Queued.QueuedAtUtc);
 
         var members = _connectionManager.GetMembers(key.LenderTenantId, key.AdapterPoolRtId);
 
@@ -461,7 +466,7 @@ internal class LeaseSchedulerService : ILeaseSchedulerService
             // condition lasted — which is precisely when nobody can read the log. The continuous
             // signal is octo.lease.pool.members / octo.lease.queue.depth; this line only says when
             // it started.
-            if (_exhaustedAdapterPools.TryAdd(key, DateTime.UtcNow))
+            if (_exhaustedAdapterPools.TryAdd(key, UtcNow))
             {
                 Logger.Info(
                     "Adapter pool {AdapterPoolRtId} of tenant '{LenderTenantId}' has {Depth} work item(s) queued and no " +
@@ -548,7 +553,7 @@ internal class LeaseSchedulerService : ILeaseSchedulerService
                 // measure from. Per borrowing tenant, because an equal served-count with a wildly
                 // unequal wait is not fairness.
                 AdapterLeasingMetrics.RecordQueueWait(tenantId, key.LenderTenantId, key.AdapterPoolRtId,
-                    DateTime.UtcNow - candidate.Queued.QueuedAtUtc);
+                    UtcNow - candidate.Queued.QueuedAtUtc);
 
                 items.RemoveAt(0);
                 activePerTenant[tenantId] = activePerTenant.GetValueOrDefault(tenantId) + 1;
@@ -586,7 +591,7 @@ internal class LeaseSchedulerService : ILeaseSchedulerService
     /// </remarks>
     private DateTime NoteLeaseActivity(AdapterPoolKey key, IReadOnlyCollection<PoolMemberConnection> members)
     {
-        var now = DateTime.UtcNow;
+        var now = UtcNow;
 
         // First sight = idle since now, never idle since DateTime.MinValue. See the field's remarks:
         // a controller restart must not let the first round shrink a pool that grew seconds ago.
@@ -681,7 +686,7 @@ internal class LeaseSchedulerService : ILeaseSchedulerService
         }
 
         var idleTimeout = ResolveIdleShrinkWindow(pool);
-        if (DateTime.UtcNow - idleSinceUtc < idleTimeout)
+        if (UtcNow - idleSinceUtc < idleTimeout)
         {
             return;
         }
@@ -756,7 +761,7 @@ internal class LeaseSchedulerService : ILeaseSchedulerService
     /// </remarks>
     private void SweepStaleRefusals()
     {
-        var now = DateTime.UtcNow;
+        var now = UtcNow;
         var cutoff = now - TimeSpan.FromSeconds(
             Math.Max(1, _options.LeaseSchedulerIntervalSeconds) * StaleRefusalRounds);
 
@@ -832,7 +837,7 @@ internal class LeaseSchedulerService : ILeaseSchedulerService
                 return await _communicationRepository.TryClaimQueuedExecutionAsync(candidate.Borrower.TenantId,
                     candidate.Queued.ExecutionId,
                     new LeaseClaim(lease.LeaseId, key.LenderTenantId, adapterPoolRtId.ToString(), member.MemberId,
-                        DateTime.UtcNow, candidate.Queued.ExecutionRtId));
+                        UtcNow, candidate.Queued.ExecutionRtId));
             });
 
         if (result.Granted)
@@ -842,7 +847,7 @@ internal class LeaseSchedulerService : ILeaseSchedulerService
             // AB#5256: the pool's idle clock restarts here. Stamped on the grant rather than on the
             // release, because a member that is holding a lease is not idle either and a long-running
             // work item must not age the pool towards a shrink while it runs.
-            _lastLeaseActivityUtc[key] = DateTime.UtcNow;
+            _lastLeaseActivityUtc[key] = UtcNow;
             return (result.MemberId, false);
         }
 
@@ -869,7 +874,7 @@ internal class LeaseSchedulerService : ILeaseSchedulerService
         // than the enum alone.
         var firstOrChanged = !_refusedExecutions.TryGetValue(candidate.Queued.ExecutionId, out var previous)
                              || previous.Reason != result.Reason;
-        _refusedExecutions[candidate.Queued.ExecutionId] = new RefusalMemo(result.Reason, DateTime.UtcNow);
+        _refusedExecutions[candidate.Queued.ExecutionId] = new RefusalMemo(result.Reason, UtcNow);
 
         if (firstOrChanged)
         {
@@ -1003,7 +1008,7 @@ internal class LeaseSchedulerService : ILeaseSchedulerService
             return ScaleUpEvaluation.Unknown;
         }
 
-        var now = DateTime.UtcNow;
+        var now = UtcNow;
         var window = ResolveAveragingWindow(pool);
 
         var samples = _depthSamples.GetOrAdd(key, _ => []);
@@ -1225,7 +1230,7 @@ internal class LeaseSchedulerService : ILeaseSchedulerService
         CancellationToken cancellationToken)
     {
         var refresh = TimeSpan.FromSeconds(Math.Max(5, _options.LeaseTopologyRefreshSeconds));
-        if (DateTime.UtcNow - _topologyBuiltAtUtc < refresh)
+        if (UtcNow - _topologyBuiltAtUtc < refresh)
         {
             return _topology;
         }
@@ -1233,7 +1238,7 @@ internal class LeaseSchedulerService : ILeaseSchedulerService
         await _topologyLock.WaitAsync(cancellationToken);
         try
         {
-            if (DateTime.UtcNow - _topologyBuiltAtUtc < refresh)
+            if (UtcNow - _topologyBuiltAtUtc < refresh)
             {
                 return _topology;
             }
@@ -1300,10 +1305,10 @@ internal class LeaseSchedulerService : ILeaseSchedulerService
                         // stops being read. Same shape as the refusal memo and the pool-exhaustion
                         // line above — first occurrence WARN, repeats DEBUG.
                         var memoKey = $"{tenantId}|{adapter.RtId}";
-                        var firstTime = _adaptersNamingNoPool.TryAdd(memoKey, DateTime.UtcNow);
+                        var firstTime = _adaptersNamingNoPool.TryAdd(memoKey, UtcNow);
                         if (!firstTime)
                         {
-                            _adaptersNamingNoPool[memoKey] = DateTime.UtcNow;
+                            _adaptersNamingNoPool[memoKey] = UtcNow;
                         }
 
                         const string message = "[{TenantId}] Leased adapter '{AdapterName}' names no usable pool " +
@@ -1339,7 +1344,7 @@ internal class LeaseSchedulerService : ILeaseSchedulerService
             }
 
             _topology = built.ToDictionary(kv => kv.Key, kv => (IReadOnlyList<AdapterPoolBorrower>)kv.Value);
-            _topologyBuiltAtUtc = DateTime.UtcNow;
+            _topologyBuiltAtUtc = UtcNow;
             return _topology;
         }
         finally
