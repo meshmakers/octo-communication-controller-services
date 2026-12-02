@@ -305,7 +305,7 @@ internal class RefreshDeployedPipelinesAsyncTests : AdapterServiceTestsBase
         var refreshed = await AdapterService.RefreshDeployedPipelinesAsync("unknownTenant");
 
         await Assert.That(refreshed).IsEqualTo(0);
-        await TriggerManagementService.DidNotReceiveWithAnyArgs().UpdateScheduleAsync(default!);
+        await TriggerManagementService.DidNotReceiveWithAnyArgs().UpdateScheduleAsync(default!, default!);
     }
 
     [Test]
@@ -437,7 +437,7 @@ internal class RefreshDeployedPipelinesAsyncTests : AdapterServiceTestsBase
         var refreshed = await AdapterService.RefreshDeployedPipelinesAsync(TenantId);
 
         await Assert.That(refreshed).IsEqualTo(1);
-        await TriggerManagementService.Received(1).UpdateScheduleAsync(TenantId);
+        await TriggerManagementService.Received(1).UpdateScheduleAsync(TenantId, Arg.Any<IReadOnlySet<OctoObjectId>>());
         await TriggerManagementService.DidNotReceiveWithAnyArgs().SchedulePipelinesAsync(default!, default!);
     }
 
@@ -452,7 +452,7 @@ internal class RefreshDeployedPipelinesAsyncTests : AdapterServiceTestsBase
         var refreshed = await AdapterService.RefreshDeployedPipelinesAsync(TenantId);
 
         await Assert.That(refreshed).IsEqualTo(0);
-        await TriggerManagementService.Received(1).UpdateScheduleAsync(TenantId);
+        await TriggerManagementService.Received(1).UpdateScheduleAsync(TenantId, Arg.Any<IReadOnlySet<OctoObjectId>>());
     }
 
     [Test]
@@ -470,7 +470,7 @@ internal class RefreshDeployedPipelinesAsyncTests : AdapterServiceTestsBase
         var refreshed = await AdapterService.RefreshDeployedPipelinesAsync(TenantId);
 
         await Assert.That(refreshed).IsEqualTo(0);
-        await TriggerManagementService.Received(1).UpdateScheduleAsync(TenantId);
+        await TriggerManagementService.Received(1).UpdateScheduleAsync(TenantId, Arg.Any<IReadOnlySet<OctoObjectId>>());
     }
 
     [Test]
@@ -481,16 +481,54 @@ internal class RefreshDeployedPipelinesAsyncTests : AdapterServiceTestsBase
         var running = RtEntityCreator.CreatePipeline(OldDefinition);
         await ArrangeAdapterRunningAsync(ConnectionId, rtDataFlow, running, "adapter-json",
             RtEntityCreator.CreatePipelineFrom(running, NewDefinition));
-        TriggerManagementService.UpdateScheduleAsync(TenantId)
+        TriggerManagementService.UpdateScheduleAsync(TenantId, Arg.Any<IReadOnlySet<OctoObjectId>>())
             .ThrowsAsync(new InvalidOperationException("scheduler unreachable"));
 
         var refreshed = await AdapterService.RefreshDeployedPipelinesAsync(TenantId);
 
         using var _ = Assert.Multiple();
-        await TriggerManagementService.Received(2).UpdateScheduleAsync(TenantId);
+        await TriggerManagementService.Received(2).UpdateScheduleAsync(TenantId, Arg.Any<IReadOnlySet<OctoObjectId>>());
         await CommunicationEventService.Received(1).StoreErrorEventAsync(TenantId,
             Arg.Is<string>(message => message.Contains("DeployTriggers")));
         await Assert.That(refreshed).IsEqualTo(1);
+    }
+
+    [Test]
+    [SuppressMessage("Non-substitutable member", "NS1004:Argument matcher used with a non-virtual member of a class.")]
+    public async Task PausedTriggers_AreReadOnceBeforeTheReschedule_AndKeptPausedByTheRetryToo()
+    {
+        var rtDataFlow = RtEntityCreator.CreateDataFlow();
+        var running = RtEntityCreator.CreatePipeline(OldDefinition);
+        await ArrangeAdapterRunningAsync(ConnectionId, rtDataFlow, running, "adapter-json", running);
+        IReadOnlySet<OctoObjectId> pausedTriggerRtIds = new HashSet<OctoObjectId> { OctoObjectId.GenerateNewId() };
+        TriggerManagementService.GetPausedTriggerRtIdsAsync(TenantId).Returns(pausedTriggerRtIds);
+        TriggerManagementService.UpdateScheduleAsync(TenantId, Arg.Any<IReadOnlySet<OctoObjectId>>()).Returns(
+            _ => Task.FromException(new InvalidOperationException("scheduler unreachable")),
+            _ => Task.CompletedTask);
+
+        await AdapterService.RefreshDeployedPipelinesAsync(TenantId);
+
+        using var _ = Assert.Multiple();
+        await TriggerManagementService.Received(1).GetPausedTriggerRtIdsAsync(TenantId);
+        await TriggerManagementService.Received(2).UpdateScheduleAsync(TenantId, pausedTriggerRtIds);
+    }
+
+    [Test]
+    [SuppressMessage("Non-substitutable member", "NS1004:Argument matcher used with a non-virtual member of a class.")]
+    public async Task PausedTriggersCannotBeRead_LeavesTheScheduleAsItWas_AndNamesDeployTriggers()
+    {
+        var rtDataFlow = RtEntityCreator.CreateDataFlow();
+        var running = RtEntityCreator.CreatePipeline(OldDefinition);
+        await ArrangeAdapterRunningAsync(ConnectionId, rtDataFlow, running, "adapter-json", running);
+        TriggerManagementService.GetPausedTriggerRtIdsAsync(TenantId)
+            .ThrowsAsync(new InvalidOperationException("repository unreachable"));
+
+        await AdapterService.RefreshDeployedPipelinesAsync(TenantId);
+
+        using var _ = Assert.Multiple();
+        await TriggerManagementService.DidNotReceiveWithAnyArgs().UpdateScheduleAsync(default!, default!);
+        await CommunicationEventService.Received(1).StoreErrorEventAsync(TenantId,
+            Arg.Is<string>(message => message.Contains("DeployTriggers")));
     }
 
     [Test]
@@ -500,14 +538,14 @@ internal class RefreshDeployedPipelinesAsyncTests : AdapterServiceTestsBase
         var rtDataFlow = RtEntityCreator.CreateDataFlow();
         var running = RtEntityCreator.CreatePipeline(OldDefinition);
         await ArrangeAdapterRunningAsync(ConnectionId, rtDataFlow, running, "adapter-json", running);
-        TriggerManagementService.UpdateScheduleAsync(TenantId).ThrowsAsync(
+        TriggerManagementService.UpdateScheduleAsync(TenantId, Arg.Any<IReadOnlySet<OctoObjectId>>()).ThrowsAsync(
             TriggerManagementServiceException.TriggersNotScheduled(TenantId,
                 new AggregateException(new InvalidOperationException("invalid cron expression"))));
 
         await AdapterService.RefreshDeployedPipelinesAsync(TenantId);
 
         using var _ = Assert.Multiple();
-        await TriggerManagementService.Received(1).UpdateScheduleAsync(TenantId);
+        await TriggerManagementService.Received(1).UpdateScheduleAsync(TenantId, Arg.Any<IReadOnlySet<OctoObjectId>>());
         await CommunicationEventService.DidNotReceive().StoreErrorEventAsync(TenantId,
             Arg.Is<string>(message => message.Contains("DeployTriggers")));
     }
@@ -519,14 +557,14 @@ internal class RefreshDeployedPipelinesAsyncTests : AdapterServiceTestsBase
         var rtDataFlow = RtEntityCreator.CreateDataFlow();
         var running = RtEntityCreator.CreatePipeline(OldDefinition);
         await ArrangeAdapterRunningAsync(ConnectionId, rtDataFlow, running, "adapter-json", running);
-        TriggerManagementService.UpdateScheduleAsync(TenantId).Returns(
+        TriggerManagementService.UpdateScheduleAsync(TenantId, Arg.Any<IReadOnlySet<OctoObjectId>>()).Returns(
             _ => Task.FromException(new InvalidOperationException("scheduler unreachable")),
             _ => Task.CompletedTask);
 
         await AdapterService.RefreshDeployedPipelinesAsync(TenantId);
 
         using var _ = Assert.Multiple();
-        await TriggerManagementService.Received(2).UpdateScheduleAsync(TenantId);
+        await TriggerManagementService.Received(2).UpdateScheduleAsync(TenantId, Arg.Any<IReadOnlySet<OctoObjectId>>());
         await CommunicationEventService.DidNotReceive().StoreErrorEventAsync(TenantId,
             Arg.Is<string>(message => message.Contains("DeployTriggers")));
     }
@@ -547,6 +585,6 @@ internal class RefreshDeployedPipelinesAsyncTests : AdapterServiceTestsBase
 
         using var _ = Assert.Multiple();
         await Assert.That(refreshed).IsEqualTo(1);
-        await TriggerManagementService.Received(1).UpdateScheduleAsync(TenantId);
+        await TriggerManagementService.Received(1).UpdateScheduleAsync(TenantId, Arg.Any<IReadOnlySet<OctoObjectId>>());
     }
 }

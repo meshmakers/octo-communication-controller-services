@@ -997,12 +997,19 @@ internal class AdapterService(
 
     private async Task RescheduleTenantTriggersAfterRefreshAsync(string tenantId)
     {
+        var pausedTriggerRtIds = await ReadPausedTriggerRtIdsAsync(tenantId);
+        if (pausedTriggerRtIds == null)
+        {
+            return;
+        }
+
         const int maximumAttempts = 2;
         for (var attempt = 1; attempt <= maximumAttempts; attempt++)
         {
             try
             {
-                await WithTriggerManagementAsync(triggerManagement => triggerManagement.UpdateScheduleAsync(tenantId));
+                await WithTriggerManagementAsync(triggerManagement =>
+                    triggerManagement.UpdateScheduleAsync(tenantId, pausedTriggerRtIds));
                 return;
             }
             catch (TriggerManagementServiceException e) when (e.SomeTriggersNotScheduled)
@@ -1022,8 +1029,31 @@ internal class AdapterService(
                 Logger.Error(e,
                     "[{TenantId}] Rescheduling the cron triggers after the pipeline refresh failed twice; " +
                     "the cron triggers have no jobs until DeployTriggers runs", tenantId);
-                await StoreRescheduleFailedEventAsync(tenantId);
+                await StoreRescheduleFailedEventAsync(tenantId,
+                    "Rescheduling the cron triggers after a blueprint update failed twice. " +
+                    "Run DeployTriggers to restore the schedule.");
             }
+        }
+    }
+
+    private async Task<IReadOnlySet<OctoObjectId>?> ReadPausedTriggerRtIdsAsync(string tenantId)
+    {
+        try
+        {
+            IReadOnlySet<OctoObjectId>? pausedTriggerRtIds = null;
+            await WithTriggerManagementAsync(async triggerManagement =>
+                pausedTriggerRtIds = await triggerManagement.GetPausedTriggerRtIdsAsync(tenantId));
+            return pausedTriggerRtIds;
+        }
+        catch (Exception e)
+        {
+            Logger.Error(e,
+                "[{TenantId}] The paused cron triggers could not be read after the pipeline refresh; " +
+                "the schedule is left as it was", tenantId);
+            await StoreRescheduleFailedEventAsync(tenantId,
+                "The cron triggers were not rescheduled after a blueprint update. " +
+                "Run DeployTriggers to apply changed triggers.");
+            return null;
         }
     }
 
@@ -1040,13 +1070,11 @@ internal class AdapterService(
         }
     }
 
-    private async Task StoreRescheduleFailedEventAsync(string tenantId)
+    private async Task StoreRescheduleFailedEventAsync(string tenantId, string message)
     {
         try
         {
-            await eventService.StoreErrorEventAsync(tenantId,
-                "Rescheduling the cron triggers after a blueprint update failed twice. " +
-                "Run DeployTriggers to restore the schedule.");
+            await eventService.StoreErrorEventAsync(tenantId, message);
         }
         catch (Exception e)
         {

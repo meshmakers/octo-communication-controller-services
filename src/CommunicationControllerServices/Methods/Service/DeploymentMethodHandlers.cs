@@ -253,7 +253,7 @@ internal sealed class AdapterPoolScaleHandler(
 /// <summary>
 ///     Handler of the static <c>System.Communication/PipelineTrigger.DeployAll-1</c> (AB#9050). REST parity:
 ///     <c>POST PipelineTrigger/deploy</c> (<c>PipelineTriggerController.DeployTrigger</c>):
-///     <see cref="ITriggerManagementService.UpdateScheduleAsync" /> for the call's tenant.
+///     <see cref="ITriggerManagementService.UpdateScheduleAsync(string)" /> for the call's tenant.
 /// </summary>
 /// <remarks>
 ///     REST answers every failure 400 with the exception text; the method answers <c>PIPELINE_TRIGGERS_DEPLOY_FAILED</c> with

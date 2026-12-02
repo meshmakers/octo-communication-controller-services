@@ -375,9 +375,7 @@ internal class TriggerManagementService(
                     rtPipelineTrigger.RtId, RtDeploymentStateEnum.Pending);
             }
 
-            var scheduleGroup = CreateScheduleGroup(tenantId);
-            await removeRecurringJobsByScheduleGroupCommandClient.GetResponseWithRetry<GenericCommandResponse>(
-                new RemoveRecurringJobsByScheduleGroupRequest(scheduleGroup));
+            await RemoveScheduleGroupAsync(tenantId);
 
             logger.LogInformation("[{TenantId}] Removal of triggers completed", tenantId);
         }
@@ -387,21 +385,60 @@ internal class TriggerManagementService(
         }
     }
 
-    public async Task UpdateScheduleAsync(string tenantId)
+    private async Task RemoveScheduleGroupAsync(string tenantId)
+    {
+        var scheduleGroup = CreateScheduleGroup(tenantId);
+        await removeRecurringJobsByScheduleGroupCommandClient.GetResponseWithRetry<GenericCommandResponse>(
+            new RemoveRecurringJobsByScheduleGroupRequest(scheduleGroup));
+    }
+
+    private async Task RemoveScheduledJobsKeepingTriggerStatesAsync(string tenantId)
+    {
+        try
+        {
+            await RemoveScheduleGroupAsync(tenantId);
+        }
+        catch (Exception e)
+        {
+            throw TriggerManagementServiceException.RemoveScheduleFailed(tenantId, e);
+        }
+    }
+
+    public Task UpdateScheduleAsync(string tenantId) =>
+        RebuildScheduleAsync(tenantId, new HashSet<OctoObjectId>(), () => RemoveScheduleAsync(tenantId));
+
+    public Task UpdateScheduleAsync(string tenantId, IReadOnlySet<OctoObjectId> pausedTriggerRtIds) =>
+        RebuildScheduleAsync(tenantId, pausedTriggerRtIds, () => RemoveScheduledJobsKeepingTriggerStatesAsync(tenantId));
+
+    public async Task<IReadOnlySet<OctoObjectId>> GetPausedTriggerRtIdsAsync(string tenantId)
+    {
+        var triggers = await communicationRepository.GetTriggersAsync(tenantId);
+        return triggers
+            .Where(trigger => trigger.DeploymentState == RtDeploymentStateEnum.Pending)
+            .Select(trigger => trigger.RtId)
+            .ToHashSet();
+    }
+
+    private async Task RebuildScheduleAsync(string tenantId, IReadOnlySet<OctoObjectId> pausedTriggerRtIds,
+        Func<Task> removeExistingSchedule)
     {
         logger.LogInformation("[{TenantId}] Loading triggers", tenantId);
 
         var scheduleGroup = CreateScheduleGroup(tenantId);
-        await RemoveScheduleAsync(tenantId);
+        await removeExistingSchedule();
 
         var scheduledTriggerCount = 0;
         try
         {
             var pipelineTriggerKeyValues = await communicationRepository.GetTriggersAndPipelinesAsync(tenantId);
-            scheduledTriggerCount = pipelineTriggerKeyValues.Count;
+            var triggersToSchedule = pipelineTriggerKeyValues
+                .Where(keyValue => !pausedTriggerRtIds.Contains(keyValue.Key.RtId))
+                .ToList();
+            LogPausedTriggersKept(tenantId, pipelineTriggerKeyValues.Count - triggersToSchedule.Count);
+            scheduledTriggerCount = triggersToSchedule.Count;
             var triggerFailures = new List<Exception>();
 
-            foreach (var pipelineTriggerKeyValue in pipelineTriggerKeyValues)
+            foreach (var pipelineTriggerKeyValue in triggersToSchedule)
             {
                 var pipelineTrigger = pipelineTriggerKeyValue.Key;
                 try
@@ -439,8 +476,14 @@ internal class TriggerManagementService(
 
             if (triggerFailures.Count > 0)
             {
-                throw TriggerManagementServiceException.TriggersNotScheduled(tenantId,
-                    CreateTriggerFailureSummary(pipelineTriggerKeyValues.Count, triggerFailures));
+                var failureSummary = CreateTriggerFailureSummary(triggersToSchedule.Count, triggerFailures);
+                var everyTriggerFailed = triggerFailures.Count == triggersToSchedule.Count;
+                if (everyTriggerFailed)
+                {
+                    throw failureSummary;
+                }
+
+                throw TriggerManagementServiceException.TriggersNotScheduled(tenantId, failureSummary);
             }
         }
         catch (TriggerManagementServiceException triggersNotScheduled)
@@ -631,6 +674,15 @@ internal class TriggerManagementService(
             await eventService.StoreErrorEventAsync(tenantId,
                 $"Trigger schedule removal failed: {e.Message}");
             throw TriggerManagementServiceException.RemoveScheduleFailed(tenantId, e);
+        }
+    }
+
+    private void LogPausedTriggersKept(string tenantId, int pausedTriggerCount)
+    {
+        if (pausedTriggerCount > 0)
+        {
+            logger.LogInformation("[{TenantId}] {PausedTriggerCount} paused trigger(s) stay unscheduled",
+                tenantId, pausedTriggerCount);
         }
     }
 
