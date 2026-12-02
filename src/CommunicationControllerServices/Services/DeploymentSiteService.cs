@@ -432,7 +432,7 @@ internal class DeploymentSiteService : IDeploymentSiteService
         {
             Logger.Warn(
                 "[{TenantId}] Workload allow-list ({Mode}): workload '{WorkloadName}' ({WorkloadRtId}) {Outcome} - {Rule}: {Detail}",
-                tenantId, check.Mode, workload.Name, workload.RtId,
+                tenantId, check.Mode, workload.Name, workload.RtId.ToString(),
                 check.Refused ? "refused" : "would be refused in Enforce", violation.Rule, violation.Detail);
         }
 
