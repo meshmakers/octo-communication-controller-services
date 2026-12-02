@@ -40,13 +40,13 @@ only the pipelines whose definition changed). Deliberate limits:
   rebuild does not set the triggers `Pending` first, so pods that rebuild at the same time see the same paused
   triggers. Known limit: a `DeployTriggers` or tenant start running on another pod at the same moment sets the
   triggers `Pending` while this rebuild reads them, so they can be taken as paused and stay without jobs until the
-  next `DeployTriggers`.
+  next `DeployTriggers`. A paused state of its own (AB#10362) removes this limit.
 - **The rebuild runs on every controller pod and can leave the crons without jobs.** The blueprint-applied message is
   a broadcast, so each pod removes the tenant's schedule group and registers it again. A failed reschedule is retried
   once; when the retry fails too, it is logged as an error and the tenant gets an error event that names
-  `DeployTriggers`, and the triggers that are not paused are set `Error`. Until `DeployTriggers` runs (or the
-  controller restarts), the tenant's crons may have no jobs. The
-  refresh result (the push count) is not changed by it. When the rebuild ran and only some triggers could not be
+  `DeployTriggers`, and the triggers it would have scheduled (enabled, not paused, with a deployed pipeline) are set
+  `Error`. Until `DeployTriggers` runs (or the controller restarts), the tenant's crons may have no jobs. The refresh
+  result (the push count) is not changed by it. When the rebuild ran and only some triggers could not be
   scheduled (an invalid cron, for example), there is no retry and no such event: those triggers read `Error` with
   their own error events, the others have their jobs. When every trigger that tried to schedule fails, it counts as
   a failed rebuild and is retried. The tenant events written around the rebuild (the refresh's information event, the schedule's success and

@@ -17,8 +17,8 @@
   the tenant gets an error event naming `DeployTriggers`, and the refresh still reports its push count; when only some
   triggers failed, they read `Error` with their own events and there is no retry and no such event. A tenant event
   that cannot be stored around the reschedule is logged and neither skips it nor causes a retry; when every trigger
-  that tried to schedule fails, it counts as a failed rebuild, and after the second failed attempt the triggers that
-  are not paused read `Error`. Triggers paused with `PipelineTrigger.UndeployAll` stay paused through a blueprint
+  that tried to schedule fails, it counts as a failed rebuild, and after the second failed attempt the triggers it
+  would have scheduled (enabled, not paused, with a deployed pipeline) read `Error`. Triggers paused with `PipelineTrigger.UndeployAll` stay paused through a blueprint
   update; `RemoveScheduleAsync` restores the trigger states when it cannot remove the jobs, so an interrupted
   `DeployTriggers` does not look like a pause (`docs/blueprint-update-and-seeded-pipelines.md`).
 - AB#10274 Fix (security): System.Communication 4.22.0 restricts who may write workloads and Helm repositories.

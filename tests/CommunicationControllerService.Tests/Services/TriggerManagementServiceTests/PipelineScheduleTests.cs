@@ -549,4 +549,26 @@ internal class PipelineScheduleTests : TriggerManagementServiceTestsBase
         await CommunicationRepository.Received(1).SetPipelineTriggerDeploymentStateAsync(TenantId,
             _deployedFlowTrigger.RtId, RtDeploymentStateEnum.Deployed);
     }
+
+    [Test]
+    public async Task SetUnpausedTriggersErrorAsync_SetsErrorOnlyOnTriggersTheRebuildWouldSchedule()
+    {
+        var pausedTrigger = RtEntityCreator.CreatePipelineTrigger();
+        var undeployedOnlyTrigger = RtEntityCreator.CreatePipelineTrigger();
+        var undeployedPipeline = RtEntityCreator.CreatePipeline();
+        undeployedPipeline.DeploymentState = RtDeploymentStateEnum.Undeployed;
+        ArrangeTriggers((_deployedFlowTrigger, [_deployedFlowPipeline]), (pausedTrigger, [_otherFlowPipeline]),
+            (undeployedOnlyTrigger, [undeployedPipeline]));
+
+        await TriggerManagementService.SetUnpausedTriggersErrorAsync(TenantId,
+            new HashSet<OctoObjectId> { pausedTrigger.RtId });
+
+        using var _ = Assert.Multiple();
+        await CommunicationRepository.Received(1).SetPipelineTriggerDeploymentStateAsync(TenantId,
+            _deployedFlowTrigger.RtId, RtDeploymentStateEnum.Error);
+        await CommunicationRepository.DidNotReceive().SetPipelineTriggerDeploymentStateAsync(TenantId,
+            pausedTrigger.RtId, Arg.Any<RtDeploymentStateEnum>());
+        await CommunicationRepository.DidNotReceive().SetPipelineTriggerDeploymentStateAsync(TenantId,
+            undeployedOnlyTrigger.RtId, Arg.Any<RtDeploymentStateEnum>());
+    }
 }

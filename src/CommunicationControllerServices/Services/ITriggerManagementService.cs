@@ -70,7 +70,8 @@ public interface ITriggerManagementService
     Task<IReadOnlySet<OctoObjectId>> GetPausedTriggerRtIdsAsync(string tenantId);
 
     /// <summary>
-    /// Set every trigger of the tenant that is not paused to Error, for a rebuild that failed after its jobs were removed
+    /// Set the triggers a rebuild would schedule (enabled, not paused, with a deployed pipeline) to Error, for a rebuild
+    /// that failed after its jobs were removed
     /// </summary>
     /// <param name="tenantId">The tenant id</param>
     /// <param name="pausedTriggerRtIds">Triggers that keep their state</param>

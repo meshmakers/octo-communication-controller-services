@@ -404,11 +404,14 @@ internal class TriggerManagementService(
 
     public async Task SetUnpausedTriggersErrorAsync(string tenantId, IReadOnlySet<OctoObjectId> pausedTriggerRtIds)
     {
-        var triggers = await communicationRepository.GetTriggersAsync(tenantId);
-        var unpausedTriggers = triggers.Where(trigger => !pausedTriggerRtIds.Contains(trigger.RtId));
-        foreach (var unpausedTrigger in unpausedTriggers)
+        var enabledTriggersAndPipelines = await communicationRepository.GetTriggersAndPipelinesAsync(tenantId);
+        var triggersTheRebuildWouldSchedule = enabledTriggersAndPipelines
+            .Where(keyValue => !pausedTriggerRtIds.Contains(keyValue.Key.RtId))
+            .Where(keyValue => keyValue.Value.Any(IsNotUndeployed))
+            .Select(keyValue => keyValue.Key);
+        foreach (var trigger in triggersTheRebuildWouldSchedule)
         {
-            await SetTriggerStateBestEffortAsync(tenantId, unpausedTrigger.RtId, RtDeploymentStateEnum.Error);
+            await SetTriggerStateBestEffortAsync(tenantId, trigger.RtId, RtDeploymentStateEnum.Error);
         }
     }
 
