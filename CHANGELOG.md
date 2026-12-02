@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- AB#10359 Fix: `DeployTriggers` and a tenant start set a disabled cron trigger `Undeployed` instead of `Pending`,
+  so once it is enabled, the next blueprint update schedules it instead of taking it as paused. `UndeployAll` still
+  sets it `Pending`, so a trigger enabled while the tenant is paused stays paused
+  (`docs/tenant-enable-disable.md`).
+- AB#10167 Fix: a blueprint update reschedules the tenant's cron triggers. The refresh of the deployed pipelines
+  ends with the full reschedule of `DeployTriggers` (`UpdateScheduleAsync`) instead of scheduling only the pipelines
+  it pushed, so a trigger changed alone (cron, a trigger added to an unchanged pipeline) gets its job and a removed
+  trigger loses it. This closes two known limitations of AB#9818: pipelines on adapters without a live connection
+  (a hibernated OnDemand adapter gets its co-wake, a Leased adapter its lease-queue job) are scheduled too, and
+  scheduling no longer stops at the first failing trigger: in `UpdateScheduleAsync` and `SchedulePipelinesAsync` a
+  failing trigger is set `Error` with its error event, the others are still scheduled, and the call throws once at the
+  end. A failed reschedule after the refresh is retried once; when the retry fails too, it is logged as an error and
+  the tenant gets an error event naming `DeployTriggers`, and the refresh still reports its push count; when only some
+  triggers failed, they read `Error` with their own events and there is no retry and no such event. A tenant event
+  that cannot be stored around the reschedule is logged and neither skips it nor causes a retry; when every trigger
+  that tried to schedule fails, it counts as a failed rebuild, and after the second failed attempt the triggers it
+  would have scheduled (enabled, not paused, with a deployed pipeline) read `Error`. Triggers paused with `PipelineTrigger.UndeployAll` stay paused through a blueprint
+  update; `RemoveScheduleAsync` restores the trigger states when it cannot remove the jobs, so an interrupted
+  `DeployTriggers` does not look like a pause (`docs/blueprint-update-and-seeded-pipelines.md`).
 - AB#10274 Fix (security): System.Communication 4.22.0 restricts who may write workloads and Helm repositories.
   `DeployableWorkload` (so Adapter, Application and AdapterPool) and `HelmRepositoryConfiguration` declare
   `writeAccess: { principals: [Interactive, Client] }`. A pipeline session in the mesh adapter carries no principal kind and

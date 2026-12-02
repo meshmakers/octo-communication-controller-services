@@ -918,7 +918,6 @@ internal class AdapterService(
         }
 
         var refreshed = new List<AdapterConfigurationDto>();
-        var pipelinesPushedAsDeployedByAdapter = new Dictionary<RtEntityId, List<OctoObjectId>>();
         foreach (var adapter in adapterTenant.AdapterById.Values.ToList())
         {
             // No live connection: nothing to push to. The adapter gets the persisted state when it
@@ -969,10 +968,6 @@ internal class AdapterService(
                     merged.Count(m => !adapter.Configuration.Pipelines.Contains(m)) +
                     adapter.Configuration.Pipelines.Count(r => !existing.Contains(r.PipelineRtEntityId)));
                 refreshed.Add(candidate);
-                pipelinesPushedAsDeployedByAdapter[adapter.AdapterRtEntityId] = merged
-                    .Where(pipeline => !adapter.Configuration.Pipelines.Contains(pipeline))
-                    .Select(pipeline => pipeline.PipelineRtEntityId.RtId)
-                    .ToList();
             }
             catch (Exception e)
             {
@@ -983,23 +978,123 @@ internal class AdapterService(
             }
         }
 
+        var pushedAdapterCount = 0;
         if (refreshed.Count > 0)
         {
             var pushedConfigurations = await UpdateAdapterConfigurationAsync(tenantId, refreshed, isolateFailures: true);
             if (pushedConfigurations.Count > 0)
             {
-                await eventService.StoreInformationEventAsync(tenantId,
-                    $"Pipeline definitions changed in the repository; refreshed configuration pushed to {pushedConfigurations.Count} adapter(s).");
-                await WithTriggerManagementAsync(triggerManagement => triggerManagement.SchedulePipelinesAsync(tenantId,
-                    pushedConfigurations
-                        .SelectMany(configuration => pipelinesPushedAsDeployedByAdapter[configuration.AdapterRtEntityId])
-                        .ToList()));
+                await StoreRefreshPushedEventAsync(tenantId, pushedConfigurations.Count);
             }
 
-            return pushedConfigurations.Count;
+            pushedAdapterCount = pushedConfigurations.Count;
         }
 
-        return 0;
+        await RescheduleTenantTriggersAfterRefreshAsync(tenantId);
+
+        return pushedAdapterCount;
+    }
+
+    private async Task RescheduleTenantTriggersAfterRefreshAsync(string tenantId)
+    {
+        var pausedTriggerRtIds = await ReadPausedTriggerRtIdsAsync(tenantId);
+        if (pausedTriggerRtIds == null)
+        {
+            return;
+        }
+
+        const int maximumAttempts = 2;
+        for (var attempt = 1; attempt <= maximumAttempts; attempt++)
+        {
+            try
+            {
+                await WithTriggerManagementAsync(triggerManagement =>
+                    triggerManagement.UpdateScheduleAsync(tenantId, pausedTriggerRtIds));
+                return;
+            }
+            catch (TriggerManagementServiceException e) when (e.SomeTriggersNotScheduled)
+            {
+                Logger.Warn(e,
+                    "[{TenantId}] Some cron triggers could not be scheduled after the pipeline refresh; they read Error",
+                    tenantId);
+                return;
+            }
+            catch (Exception e) when (attempt < maximumAttempts)
+            {
+                Logger.Warn(e, "[{TenantId}] Rescheduling the cron triggers after the pipeline refresh failed, retrying once",
+                    tenantId);
+            }
+            catch (Exception e)
+            {
+                Logger.Error(e,
+                    "[{TenantId}] Rescheduling the cron triggers after the pipeline refresh failed twice; " +
+                    "the cron triggers have no jobs until DeployTriggers runs", tenantId);
+                await MarkUnpausedTriggersErrorAsync(tenantId, pausedTriggerRtIds);
+                await StoreRescheduleFailedEventAsync(tenantId,
+                    "Rescheduling the cron triggers after a blueprint update failed twice. " +
+                    "Run DeployTriggers to restore the schedule.");
+            }
+        }
+    }
+
+    private async Task MarkUnpausedTriggersErrorAsync(string tenantId, IReadOnlySet<OctoObjectId> pausedTriggerRtIds)
+    {
+        try
+        {
+            await WithTriggerManagementAsync(triggerManagement =>
+                triggerManagement.SetUnpausedTriggersErrorAsync(tenantId, pausedTriggerRtIds));
+        }
+        catch (Exception e)
+        {
+            Logger.Error(e, "[{TenantId}] The cron triggers could not be set to Error after the failed reschedule",
+                tenantId);
+        }
+    }
+
+    private async Task<IReadOnlySet<OctoObjectId>?> ReadPausedTriggerRtIdsAsync(string tenantId)
+    {
+        try
+        {
+            IReadOnlySet<OctoObjectId>? pausedTriggerRtIds = null;
+            await WithTriggerManagementAsync(async triggerManagement =>
+                pausedTriggerRtIds = await triggerManagement.GetPausedTriggerRtIdsAsync(tenantId));
+            return pausedTriggerRtIds;
+        }
+        catch (Exception e)
+        {
+            Logger.Error(e,
+                "[{TenantId}] The paused cron triggers could not be read after the pipeline refresh; " +
+                "the schedule is left as it was", tenantId);
+            await StoreRescheduleFailedEventAsync(tenantId,
+                "The cron triggers were not rescheduled after a blueprint update. " +
+                "Run DeployTriggers to apply changed triggers.");
+            return null;
+        }
+    }
+
+    private async Task StoreRefreshPushedEventAsync(string tenantId, int pushedAdapterCount)
+    {
+        try
+        {
+            await eventService.StoreInformationEventAsync(tenantId,
+                $"Pipeline definitions changed in the repository; refreshed configuration pushed to {pushedAdapterCount} adapter(s).");
+        }
+        catch (Exception e)
+        {
+            Logger.Warn(e, "[{TenantId}] The information event of the pipeline refresh could not be stored", tenantId);
+        }
+    }
+
+    private async Task StoreRescheduleFailedEventAsync(string tenantId, string message)
+    {
+        try
+        {
+            await eventService.StoreErrorEventAsync(tenantId, message);
+        }
+        catch (Exception e)
+        {
+            Logger.Error(e, "[{TenantId}] The error event of the failed reschedule could not be stored", tenantId);
+        }
     }
 
     public async Task DeployAdapterConfigurationAsync(string tenantId, RtEntityId adapterRtEntityId)

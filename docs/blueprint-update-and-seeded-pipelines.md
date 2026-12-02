@@ -27,8 +27,34 @@ only the pipelines whose definition changed). Deliberate limits:
   another adapter) is dropped from the pushed configuration, so its route stops answering; a pipeline that is only
   no longer Deployed/Pending (Undeployed, Error) is left to the deploy/undeploy paths;
 - adapters without a connection (offline, leased) are skipped; they get the persisted state on registration or lease.
-- the cron triggers of the pipelines the refresh pushed as new or changed are scheduled with
-  `ITriggerManagementService.SchedulePipelinesAsync` (see `tenant-enable-disable.md`); no other schedule is touched.
+- afterwards the tenant's cron triggers are rescheduled with `ITriggerManagementService.UpdateScheduleAsync`, the
+  full reschedule of `DeployTriggers` (see `tenant-enable-disable.md`) apart from paused triggers, whether or not
+  anything was pushed. A trigger changed alone (new cron, a trigger added to an unchanged pipeline) therefore gets its
+  job, a removed trigger loses it, and a pipeline on an adapter without a connection is scheduled too: a hibernated
+  OnDemand adapter with its co-wake, a Leased adapter through the lease queue. Jobs are rewritten under the same ids
+  and crons, so an update that changes nothing ends with the same jobs as before; a tick that falls due while the
+  schedule is rebuilt is skipped.
+- A pause set with `PipelineTrigger.UndeployAll` holds: the reschedule reads the paused (`Pending`) triggers before
+  it rebuilds and leaves them unscheduled, also when the update changed them; when they cannot be read, the schedule
+  is left as it was and the tenant gets an error event that names `DeployTriggers`. Unlike `DeployTriggers`, this
+  rebuild does not set the triggers `Pending` first, so pods that rebuild at the same time see the same paused
+  triggers. Known limit: a `DeployTriggers` or tenant start running on another pod at the same moment sets the
+  triggers `Pending` while this rebuild reads them, so they can be taken as paused and stay without jobs until the
+  next `DeployTriggers`. A paused state of its own (AB#10362) removes this limit.
+- **The rebuild runs on every controller pod and can leave the crons without jobs.** The blueprint-applied message is
+  a broadcast, so each pod removes the tenant's schedule group and registers it again. A failed reschedule is retried
+  once; when the retry fails too, it is logged as an error and the tenant gets an error event that names
+  `DeployTriggers`, and the triggers it would have scheduled (enabled, not paused, with a deployed pipeline) are set
+  `Error`. Until `DeployTriggers` runs (or the controller restarts), the tenant's crons may have no jobs. The refresh
+  result (the push count) is not changed by it. When the rebuild ran and only some triggers could not be
+  scheduled (an invalid cron, for example), there is no retry and no such event: those triggers read `Error` with
+  their own error events, the others have their jobs. When every trigger that tried to schedule fails, it counts as
+  a failed rebuild and is retried. The tenant events written around the rebuild (the refresh's information event, the schedule's success and
+  summary events) are best effort: when the event store refuses one, it is logged and neither skips the reschedule
+  nor counts as a failed rebuild.
+- A tenant without triggers gets the information event "Trigger schedule updated with 0 trigger(s)" on every apply
+  that adds, updates or deletes entities, as from `DeployTriggers`; the reschedule is not skipped for it, because the
+  trigger the update removed last still has to lose its job.
 
 Tests: `Services/AdapterServiceTests/RefreshDeployedPipelinesAsyncTests`, `Consumers/BlueprintAppliedConsumerTests`.
 

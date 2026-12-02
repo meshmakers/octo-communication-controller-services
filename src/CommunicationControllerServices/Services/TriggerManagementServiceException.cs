@@ -19,9 +19,25 @@ public class TriggerManagementServiceException : Exception
     {
     }
 
+    /// <summary>
+    ///     True when the schedule was rebuilt and only some triggers could not be scheduled: those triggers read
+    ///     <c>Error</c> and carry their own error events, the others have their jobs.
+    /// </summary>
+    public bool SomeTriggersNotScheduled { get; private init; }
+
     internal static Exception UpdateScheduleFailed(string tenantId, Exception exception)
     {
         return new TriggerManagementServiceException($"Failed to update schedule for tenant {tenantId}", exception);
+    }
+
+    internal static TriggerManagementServiceException TriggersNotScheduled(string tenantId,
+        AggregateException triggerFailures)
+    {
+        return new TriggerManagementServiceException(
+            $"Some triggers of tenant {tenantId} could not be scheduled", triggerFailures)
+        {
+            SomeTriggersNotScheduled = true
+        };
     }
 
     internal static Exception RemoveScheduleFailed(string tenantId, Exception exception)

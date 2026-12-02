@@ -56,6 +56,28 @@ public interface ITriggerManagementService
     Task UpdateScheduleAsync(string tenantId);
 
     /// <summary>
+    /// Update the schedule for the triggers of the tenant, leaving the given paused triggers unscheduled. The trigger
+    /// states are not set Pending first, so a concurrent call on another controller still sees the same paused triggers.
+    /// </summary>
+    /// <param name="tenantId">The tenant id</param>
+    /// <param name="pausedTriggerRtIds">Triggers that keep their pause (read with <see cref="GetPausedTriggerRtIdsAsync" />)</param>
+    Task UpdateScheduleAsync(string tenantId, IReadOnlySet<OctoObjectId> pausedTriggerRtIds);
+
+    /// <summary>
+    /// The triggers of the tenant that are paused: Pending after <see cref="RemoveScheduleAsync" />
+    /// </summary>
+    /// <param name="tenantId">The tenant id</param>
+    Task<IReadOnlySet<OctoObjectId>> GetPausedTriggerRtIdsAsync(string tenantId);
+
+    /// <summary>
+    /// Set the triggers a rebuild would schedule (enabled, not paused, with a deployed pipeline) to Error, for a rebuild
+    /// that failed after its jobs were removed
+    /// </summary>
+    /// <param name="tenantId">The tenant id</param>
+    /// <param name="pausedTriggerRtIds">Triggers that keep their state</param>
+    Task SetUnpausedTriggersErrorAsync(string tenantId, IReadOnlySet<OctoObjectId> pausedTriggerRtIds);
+
+    /// <summary>
     /// Schedule the enabled cron triggers of the given pipelines, leaving the schedules of all other pipelines unchanged
     /// </summary>
     /// <param name="tenantId">The tenant id</param>
