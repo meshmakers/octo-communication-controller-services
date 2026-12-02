@@ -151,10 +151,15 @@ Hostnames are compared normalised (trimmed, no trailing dot, IDN as punycode, lo
   customer's own) are not reserved, and another tenant's claim on a host reserved for the deploying tenant counts for
   nothing;
 - a workload of another tenant that is not Undeployed or Disabled (`ActiveDeployment.IsActive`: Deployed, Pending, Error
-  - a failed upgrade may still serve its release) serves the host. The only exemption is the platform adapter host
+  - a failed upgrade may still serve its release) serves the host. The exemptions are the platform adapter host
   `adapter.<platform domain>`, which Adapters (not pools, not applications) of several tenants share, one
-  `/<tenantId>` path each (AB#5300). No creation time decides (a tenant can write it): an Undeployed claim holds
-  nothing, and the first tenant to deploy a free host keeps it;
+  `/<tenantId>` path each, and the per-adapter-type hosts `adapter-<type>.<platform domain>`
+  (`adapter-finapi`, `adapter-eda`; one label after `adapter-`, directly under a configured domain), which Adapters of
+  several tenants share the same way **only while every active claim of another tenant there is an Adapter**.
+  Unlike `adapter.<platform domain>` these hosts are not reserved: a non-adapter there, or an Adapter next
+  to another tenant's active non-adapter, follows the one-tenant rule, so naming a host `adapter-<something>` never
+  lets an Adapter join another tenant's application host. No creation time decides (a tenant can write it): an
+  Undeployed claim holds nothing, and the first tenant to deploy a free host keeps it;
 - a host does not normalise, `publicUri` is neither `https://<host>` nor a bare host, a host-bearing override is secret, or the
   `ValuesYaml` cannot be read or uses anchors, aliases or merge keys (Helm resolves them, this reader would not), or
   its `ingress` section is nested deeper than the reader follows;
@@ -164,6 +169,9 @@ Hostnames are compared normalised (trimmed, no trailing dot, IDN as punycode, lo
 - the host is `adapter.<platform domain>` and the workload is no Adapter (also while no adapter serves it yet), or an
   Adapter there sets its own ingress path or `tenantId` in its values (the `/<tenantId>` path is what tells the
   tenants on that host apart);
+- an Adapter on an `adapter-<type>.<platform domain>` host sets its own ingress path or `tenantId` in its values, also
+  while it is alone there (a path set now would take another tenant's requests once that tenant joins). Another
+  tenant's Adapter stored with such a value counts as a non-adapter on that host (nobody shares with it);
 - a host value has a placeholder that does not resolve, a host override holds a value that is not text, or the
   `ValuesYaml` is longer than 64 KiB or nested deeper than 32 levels (the guard reads every tenant's stored values at
   each deploy, so their size is bounded before parsing; another tenant's unreadable values never abort the check).
@@ -177,7 +185,9 @@ A refusal never changes the workload's state: an Error written there would make 
 refused squatter block the real owner. Messages never name the other tenant. The activator's `WorkloadHostnameIndex`
 applies the same rules to routing (`Hostname` only): normalised keys, no route for a reserved host of another tenant,
 and on a host several tenants claim only active claims count: on the adapter host only active adapters count (another
-tenant's application there cannot stop them), otherwise
+tenant's application there cannot stop them); on an `adapter-<type>` host every active adapter is routed by its
+`/<tenantId>` path while all active claims there are Adapters (an Adapter with its own ingress path or `tenantId`
+counts as a non-adapter); otherwise
 the one tenant with an active workload is routed, nobody while several are.
 
 Limits: entity writes (create and update of `Hostname` and values) go through the asset repository, which the

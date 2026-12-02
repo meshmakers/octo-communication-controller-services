@@ -4,7 +4,7 @@ using Meshmakers.Octo.Backend.CommunicationControllerServices.Options;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Repository;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
 using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.System.Communication.v4;
-using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NSubstitute;
 
@@ -21,6 +21,7 @@ internal class WorkloadHostnameIndexTests
     private readonly IAdapterCache _adapterCache = Substitute.For<IAdapterCache>();
     private readonly ICommunicationRepository _repository = Substitute.For<ICommunicationRepository>();
     private readonly WorkloadHostnameIndex _index;
+    private readonly ListLogger _logger = new();
 
     public WorkloadHostnameIndexTests()
     {
@@ -35,7 +36,7 @@ internal class WorkloadHostnameIndexTests
         var optionsMonitor = Substitute.For<IOptionsMonitor<CommunicationControllerOptions>>();
         optionsMonitor.CurrentValue.Returns(options.Value);
         var resolver = new WorkloadTemplateResolver(optionsMonitor);
-        _index = new WorkloadHostnameIndex(NullLogger<WorkloadHostnameIndex>.Instance, _adapterCache,
+        _index = new WorkloadHostnameIndex(_logger, _adapterCache,
             _repository, resolver, options);
     }
 
@@ -387,6 +388,94 @@ internal class WorkloadHostnameIndexTests
         await Assert.That(_index.TryResolve("adapter.prod-1.octo-mesh.com", "/acme", out _)).IsFalse();
     }
 
+    // ---- per-adapter-type shared hosts adapter-<type>.<platform domain> ------------------------------
+
+    private RtAdapter DeployedAdapterOf(string tenantId, string hostname)
+    {
+        var adapter = IngressWorkloadOf(tenantId, hostname);
+        adapter.DeploymentState = RtDeploymentStateEnum.Deployed;
+        return adapter;
+    }
+
+    /// <summary>
+    ///     The defect: every claim on adapter-finapi.&lt;domain&gt; and adapter-eda.&lt;domain&gt; was dropped
+    ///     with "nobody is routed", so the activator could not wake a hibernated adapter there.
+    /// </summary>
+    [Test]
+    [Arguments("adapter-finapi.{{domain.default}}", "adapter-finapi.prod-1.octo-mesh.com")]
+    [Arguments("adapter-eda.prod-1.octo-mesh.com", "ADAPTER-EDA.prod-1.octo-mesh.com.")]
+    public async Task AdapterTypeHost_AdaptersOfTwoTenants_AreBothRoutedByPath_WithoutAConflictWarning(
+        string claimed, string requested)
+    {
+        GivenTenants("acme", "beta");
+        var acme = DeployedAdapterOf("acme", claimed);
+        var beta = DeployedAdapterOf("beta", claimed);
+
+        await _index.RefreshAsync();
+
+        using var multiple = Assert.Multiple();
+        await Assert.That(_index.TryResolve(requested, "/acme/state", out var a)).IsTrue();
+        await Assert.That(a!.WorkloadRtId).IsEqualTo(acme.RtId);
+        await Assert.That(_index.TryResolve(requested, "/beta", out var b)).IsTrue();
+        await Assert.That(b!.WorkloadRtId).IsEqualTo(beta.RtId);
+        await Assert.That(_index.TryResolve(requested, "/gamma", out _)).IsFalse();
+        await Assert.That(_logger.Entries.Where(e => e.Level == LogLevel.Warning)).IsEmpty();
+    }
+
+    [Test]
+    public async Task AdapterTypeHost_AnActiveApplicationOfAnotherTenant_RoutesNobody()
+    {
+        // Not reserved like adapter.<domain>: an active non-adapter there means the strict rule (fails closed), so an
+        // adapter named onto an application's host never takes its requests.
+        GivenTenants("acme", "beta");
+        ApplicationOf("acme", "adapter-shop.prod-1.octo-mesh.com", RtDeploymentStateEnum.Deployed);
+        DeployedAdapterOf("beta", "adapter-shop.prod-1.octo-mesh.com");
+
+        await _index.RefreshAsync();
+
+        using var multiple = Assert.Multiple();
+        await Assert.That(_index.TryResolve("adapter-shop.prod-1.octo-mesh.com", "/beta", out _)).IsFalse();
+        await Assert.That(_index.TryResolve("adapter-shop.prod-1.octo-mesh.com", "/acme", out _)).IsFalse();
+        await Assert.That(_logger.Entries.Any(e => e.Message.Contains("nobody is routed"))).IsTrue();
+    }
+
+    [Test]
+    public async Task AdapterTypeHost_ASingleTenantsApplication_IsStillRouted()
+    {
+        GivenTenants("acme");
+        var app = ApplicationOf("acme", "adapter-shop.prod-1.octo-mesh.com", RtDeploymentStateEnum.Deployed);
+
+        await _index.RefreshAsync();
+
+        await Assert.That(_index.TryResolve("adapter-shop.prod-1.octo-mesh.com", "/", out var target)).IsTrue();
+        await Assert.That(target!.WorkloadRtId).IsEqualTo(app.RtId);
+    }
+
+    [Test]
+    public async Task AdapterTypeHost_AnAdapterWithItsOwnIngressPath_IsNoAdapterToShareWith()
+    {
+        GivenTenants("acme", "beta");
+        var acme = DeployedAdapterOf("acme", "adapter-finapi.prod-1.octo-mesh.com");
+        acme.ValuesYaml = "ingress:\n  hosts:\n    - paths:\n        - path: /\n";
+        DeployedAdapterOf("beta", "adapter-finapi.prod-1.octo-mesh.com");
+
+        await _index.RefreshAsync();
+
+        await Assert.That(_index.TryResolve("adapter-finapi.prod-1.octo-mesh.com", "/beta", out _)).IsFalse();
+    }
+
+    [Test]
+    public async Task AdaptersOfTwoTenants_OnAHostOutsideTheAdapterTypePattern_RouteNobody()
+    {
+        GivenTenants("acme", "beta");
+        DeployedAdapterOf("acme", "finapi-adapter.prod-1.octo-mesh.com");
+        DeployedAdapterOf("beta", "finapi-adapter.prod-1.octo-mesh.com");
+
+        await _index.RefreshAsync();
+
+        await Assert.That(_index.TryResolve("finapi-adapter.prod-1.octo-mesh.com", "/acme", out _)).IsFalse();
+    }
+
     [Test]
     public async Task DataHostReservedForAnotherTenant_IsNotRouted()
     {
@@ -438,5 +527,18 @@ internal class WorkloadHostnameIndexTests
     public async Task FirstPathSegment_IsTheTenantOnTheAdapterIngressRule(string? path, string? expected)
     {
         await Assert.That(WorkloadHostnameIndex.FirstPathSegment(path)).IsEqualTo(expected);
+    }
+
+    private sealed class ListLogger : ILogger<WorkloadHostnameIndex>
+    {
+        public List<(LogLevel Level, string Message)> Entries { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter) =>
+            Entries.Add((logLevel, formatter(state, exception)));
     }
 }

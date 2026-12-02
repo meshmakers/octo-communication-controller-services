@@ -36,9 +36,11 @@ internal sealed record WorkloadHosts(IReadOnlyList<string> Hosts, string? Error,
 ///             Other domains (a customer's own) are not reserved, and another tenant's claim on a host
 ///             reserved for the deploying tenant counts for nothing.</item>
 ///         <item>A host belongs to at most one tenant: a deploy is refused while a workload of another tenant that is
-///             not Undeployed or Disabled serves it. The only exemption is the platform adapter host
+///             not Undeployed or Disabled serves it. The exemptions are the platform adapter host
 ///             <c>adapter.&lt;configured domain&gt;</c>, which Adapters (not pools, not applications) of several tenants
-///             share, one <c>/&lt;tenantId&gt;</c> ingress path each (AB#5300).</item>
+///             share, one <c>/&lt;tenantId&gt;</c> ingress path each, and the per-adapter-type hosts
+///             <c>adapter-&lt;type&gt;.&lt;configured domain&gt;</c>, which Adapters of several tenants share the same
+///             way while no other tenant's active non-adapter serves them.</item>
 ///         <item>A workload serves the host of its <c>Hostname</c> and every host its values set: <c>publicUri</c> and any
 ///             key under <c>ingress</c> whose name contains "host", in <c>ValuesYaml</c> and in <c>Values</c> overrides
 ///             (both rank above the operator's context values). <c>publicUri</c> must be exactly
@@ -125,10 +127,31 @@ internal static class WorkloadHostnameClaims
         return reserved is null || string.Equals(reserved, tenantId.ToLowerInvariant(), StringComparison.Ordinal);
     }
 
-    /// <summary>True for <c>adapter.&lt;platform domain&gt;</c>, the one host adapters of several tenants share.</summary>
+    /// <summary>True for <c>adapter.&lt;platform domain&gt;</c>, the platform adapter host: for adapters only.</summary>
     internal static bool IsSharedAdapterHost(string normalizedHost, IReadOnlyList<string> platformDomains) =>
         normalizedHost.StartsWith(SharedAdapterLabel + ".", StringComparison.Ordinal) &&
         platformDomains.Contains(normalizedHost[(SharedAdapterLabel.Length + 1)..]);
+
+    /// <summary>The first-label prefix of a per-adapter-type shared host (<c>adapter-finapi</c>, <c>adapter-eda</c>).</summary>
+    internal const string AdapterTypeLabelPrefix = SharedAdapterLabel + "-";
+
+    /// <summary>
+    ///     True for <c>adapter-&lt;type&gt;.&lt;platform domain&gt;</c>: a host the adapters of one adapter
+    ///     type share across tenants, one <c>/&lt;tenantId&gt;</c> ingress path each. Unlike
+    ///     <c>adapter.&lt;platform domain&gt;</c> it is not reserved: it is shared only while every active claim of
+    ///     another tenant on it is an Adapter; otherwise the strict one-tenant rule applies.
+    /// </summary>
+    internal static bool IsAdapterTypeHost(string normalizedHost, IReadOnlyList<string> platformDomains)
+    {
+        var dot = normalizedHost.IndexOf('.');
+        if (dot <= AdapterTypeLabelPrefix.Length)
+        {
+            return false;
+        }
+
+        return normalizedHost.StartsWith(AdapterTypeLabelPrefix, StringComparison.Ordinal) &&
+               platformDomains.Contains(normalizedHost[(dot + 1)..]);
+    }
 
     /// <summary>
     ///     True when <paramref name="claim" /> may serve <paramref name="normalizedHost" /> next to
@@ -145,7 +168,17 @@ internal static class WorkloadHostnameClaims
             return claim.IsAdapter;
         }
 
-        return !others.Any(o => o.IsActive);
+        var activeOthers = others.Where(o => o.IsActive).ToList();
+
+        // A per-adapter-type host is shared only among adapters: an adapter may join while every active
+        // claim of another tenant there is an adapter too, each told apart by its /<tenantId> path. A non-adapter, or
+        // an adapter next to another tenant's active non-adapter, falls back to the strict rule below.
+        if (claim.IsAdapter && IsAdapterTypeHost(normalizedHost, platformDomains))
+        {
+            return activeOthers.All(o => o.IsAdapter);
+        }
+
+        return activeOthers.Count == 0;
     }
 
     /// <summary>The claim of <paramref name="workload" /> in <paramref name="tenantId" />.</summary>
@@ -605,6 +638,16 @@ internal sealed class WorkloadHostnameClaimGuard(
                         null);
                 }
             }
+
+            // An adapter on a per-adapter-type host (adapter-<type>.<platform domain>) may share it, so it
+            // must keep the chart's /<tenantId> path - also while it is alone there: a path set now (another
+            // tenant's, or a catch-all) would take that tenant's requests once it joins.
+            if (mine.IsAdapter && own.SetsTenantRouting && WorkloadHostnameClaims.IsAdapterTypeHost(host, domains))
+            {
+                return new HostnameClaimCheck(
+                    $"an adapter on the shared adapter host '{host}' must not set an ingress path or the tenant id in its values",
+                    null);
+            }
         }
 
         var others = new Dictionary<string, List<HostnameClaim>>(StringComparer.Ordinal);
@@ -634,10 +677,10 @@ internal sealed class WorkloadHostnameClaimGuard(
             foreach (var other in workloads)
             {
                 var claim = WorkloadHostnameClaims.ClaimOf(otherTenantId, other);
-                IReadOnlyList<string> otherHosts;
+                WorkloadHosts otherResult;
                 try
                 {
-                    otherHosts = WorkloadHostnameClaims.HostsOf(otherTenantId, other, templateResolver).Hosts;
+                    otherResult = WorkloadHostnameClaims.HostsOf(otherTenantId, other, templateResolver);
                 }
                 catch (Exception e)
                 {
@@ -650,7 +693,7 @@ internal sealed class WorkloadHostnameClaimGuard(
                         "the owners of its public hostname(s) cannot be checked right now; deploy again later");
                 }
 
-                foreach (var host in otherHosts)
+                foreach (var host in otherResult.Hosts)
                 {
                     // A claim on a host reserved for another tenant than its own counts for nothing (it is refused
                     // and never routed), so it cannot block the tenant the host is reserved for.
@@ -659,13 +702,21 @@ internal sealed class WorkloadHostnameClaimGuard(
                         continue;
                     }
 
+                    // Another tenant's adapter that sets its own ingress path or tenant id on a
+                    // per-adapter-type host (stored before this check) is not told apart by the /<tenantId> path, so
+                    // it is no adapter to share with: it holds the host like any other workload (fails closed).
+                    var hostClaim = claim.IsAdapter && otherResult.SetsTenantRouting &&
+                                    WorkloadHostnameClaims.IsAdapterTypeHost(host, domains)
+                        ? claim with { IsAdapter = false }
+                        : claim;
+
                     if (!others.TryGetValue(host, out var list))
                     {
                         list = [];
                         others[host] = list;
                     }
 
-                    list.Add(claim);
+                    list.Add(hostClaim);
                 }
             }
         }
