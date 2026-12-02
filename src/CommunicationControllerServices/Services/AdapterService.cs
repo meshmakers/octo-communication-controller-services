@@ -984,8 +984,7 @@ internal class AdapterService(
             var pushedConfigurations = await UpdateAdapterConfigurationAsync(tenantId, refreshed, isolateFailures: true);
             if (pushedConfigurations.Count > 0)
             {
-                await eventService.StoreInformationEventAsync(tenantId,
-                    $"Pipeline definitions changed in the repository; refreshed configuration pushed to {pushedConfigurations.Count} adapter(s).");
+                await StoreRefreshPushedEventAsync(tenantId, pushedConfigurations.Count);
             }
 
             pushedAdapterCount = pushedConfigurations.Count;
@@ -1025,6 +1024,19 @@ internal class AdapterService(
                     "the cron triggers have no jobs until DeployTriggers runs", tenantId);
                 await StoreRescheduleFailedEventAsync(tenantId);
             }
+        }
+    }
+
+    private async Task StoreRefreshPushedEventAsync(string tenantId, int pushedAdapterCount)
+    {
+        try
+        {
+            await eventService.StoreInformationEventAsync(tenantId,
+                $"Pipeline definitions changed in the repository; refreshed configuration pushed to {pushedAdapterCount} adapter(s).");
+        }
+        catch (Exception e)
+        {
+            Logger.Warn(e, "[{TenantId}] The information event of the pipeline refresh could not be stored", tenantId);
         }
     }
 

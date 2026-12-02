@@ -403,4 +403,37 @@ internal class PipelineScheduleTests : TriggerManagementServiceTestsBase
         await CommunicationRepository.Received(1).SetPipelineTriggerDeploymentStateAsync(TenantId,
             _otherFlowTrigger.RtId, RtDeploymentStateEnum.Deployed);
     }
+
+    [Test]
+    public async Task UpdateScheduleAsync_TheSuccessEventCannotBeStored_DoesNotReportTheScheduleAsFailed()
+    {
+        ArrangeTriggers((_deployedFlowTrigger, [_deployedFlowPipeline]));
+        CommunicationEventService.StoreInformationEventAsync(TenantId,
+                Arg.Is<string>(message => message.StartsWith("Trigger schedule updated")))
+            .ThrowsAsync(new InvalidOperationException("event store unreachable"));
+
+        await TriggerManagementService.UpdateScheduleAsync(TenantId);
+
+        using var _ = Assert.Multiple();
+        await CommunicationRepository.Received(1).SetPipelineTriggerDeploymentStateAsync(TenantId,
+            _deployedFlowTrigger.RtId, RtDeploymentStateEnum.Deployed);
+        await CommunicationEventService.DidNotReceive().StoreErrorEventAsync(TenantId,
+            Arg.Is<string>(message => message.StartsWith("Trigger schedule update failed")));
+    }
+
+    [Test]
+    public async Task UpdateScheduleAsync_OneTriggerFailingAndTheSummaryEventCannotBeStored_StillReportsSomeTriggersNotScheduled()
+    {
+        ArrangeTriggers((_deployedFlowTrigger, [_deployedFlowPipeline]), (_otherFlowTrigger, [_otherFlowPipeline]));
+        ArrangeSchedulingFailsFor(_deployedFlowTrigger, _deployedFlowPipeline);
+        CommunicationEventService.StoreErrorEventAsync(TenantId,
+                Arg.Is<string>(message => message.StartsWith("Trigger schedule update failed")))
+            .ThrowsAsync(new InvalidOperationException("event store unreachable"));
+
+        var thrown = await Assert.That(async () => await TriggerManagementService.UpdateScheduleAsync(TenantId))
+            .Throws<TriggerManagementServiceException>();
+
+        await Assert.That(thrown!.SomeTriggersNotScheduled).IsTrue();
+        await AssertOnlyTheFailingTriggerIsInErrorAsync();
+    }
 }

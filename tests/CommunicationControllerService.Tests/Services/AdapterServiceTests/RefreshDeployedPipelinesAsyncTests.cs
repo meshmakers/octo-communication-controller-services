@@ -530,4 +530,23 @@ internal class RefreshDeployedPipelinesAsyncTests : AdapterServiceTestsBase
         await CommunicationEventService.DidNotReceive().StoreErrorEventAsync(TenantId,
             Arg.Is<string>(message => message.Contains("DeployTriggers")));
     }
+
+    [Test]
+    [SuppressMessage("Non-substitutable member", "NS1004:Argument matcher used with a non-virtual member of a class.")]
+    public async Task PushInformationEventCannotBeStored_StillReschedulesAndReturnsThePushCount()
+    {
+        var rtDataFlow = RtEntityCreator.CreateDataFlow();
+        var running = RtEntityCreator.CreatePipeline(OldDefinition);
+        await ArrangeAdapterRunningAsync(ConnectionId, rtDataFlow, running, "adapter-json",
+            RtEntityCreator.CreatePipelineFrom(running, NewDefinition));
+        CommunicationEventService.StoreInformationEventAsync(TenantId,
+                Arg.Is<string>(message => message.StartsWith("Pipeline definitions changed")))
+            .ThrowsAsync(new InvalidOperationException("event store unreachable"));
+
+        var refreshed = await AdapterService.RefreshDeployedPipelinesAsync(TenantId);
+
+        using var _ = Assert.Multiple();
+        await Assert.That(refreshed).IsEqualTo(1);
+        await TriggerManagementService.Received(1).UpdateScheduleAsync(TenantId);
+    }
 }

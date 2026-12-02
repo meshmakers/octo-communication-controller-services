@@ -394,9 +394,11 @@ internal class TriggerManagementService(
         var scheduleGroup = CreateScheduleGroup(tenantId);
         await RemoveScheduleAsync(tenantId);
 
+        var scheduledTriggerCount = 0;
         try
         {
             var pipelineTriggerKeyValues = await communicationRepository.GetTriggersAndPipelinesAsync(tenantId);
+            scheduledTriggerCount = pipelineTriggerKeyValues.Count;
             var triggerFailures = new List<Exception>();
 
             foreach (var pipelineTriggerKeyValue in pipelineTriggerKeyValues)
@@ -440,15 +442,12 @@ internal class TriggerManagementService(
                 throw TriggerManagementServiceException.TriggersNotScheduled(tenantId,
                     CreateTriggerFailureSummary(pipelineTriggerKeyValues.Count, triggerFailures));
             }
-
-            await eventService.StoreInformationEventAsync(tenantId,
-                $"Trigger schedule updated with {pipelineTriggerKeyValues.Count} trigger(s).");
         }
         catch (TriggerManagementServiceException triggersNotScheduled)
             when (triggersNotScheduled.SomeTriggersNotScheduled)
         {
-            await eventService.StoreErrorEventAsync(tenantId,
-                $"Trigger schedule update failed: {triggersNotScheduled.InnerException?.Message}");
+            await StoreScheduleEventBestEffortAsync(tenantId, () => eventService.StoreErrorEventAsync(tenantId,
+                $"Trigger schedule update failed: {triggersNotScheduled.InnerException?.Message}"));
             throw;
         }
         catch (Exception e)
@@ -457,6 +456,9 @@ internal class TriggerManagementService(
                 $"Trigger schedule update failed: {e.Message}");
             throw TriggerManagementServiceException.UpdateScheduleFailed(tenantId, e);
         }
+
+        await StoreScheduleEventBestEffortAsync(tenantId, () => eventService.StoreInformationEventAsync(tenantId,
+            $"Trigger schedule updated with {scheduledTriggerCount} trigger(s)."));
 
         logger.LogInformation("[{TenantId}] Startup completed", tenantId);
     }
@@ -629,6 +631,18 @@ internal class TriggerManagementService(
             await eventService.StoreErrorEventAsync(tenantId,
                 $"Trigger schedule removal failed: {e.Message}");
             throw TriggerManagementServiceException.RemoveScheduleFailed(tenantId, e);
+        }
+    }
+
+    private async Task StoreScheduleEventBestEffortAsync(string tenantId, Func<Task> storeEvent)
+    {
+        try
+        {
+            await storeEvent();
+        }
+        catch (Exception eventWriteFailure)
+        {
+            logger.LogError(eventWriteFailure, "[{TenantId}] The trigger schedule event could not be stored", tenantId);
         }
     }
 

@@ -11,7 +11,8 @@
   failing trigger is set `Error` with its error event, the others are still scheduled, and the call throws once at the
   end. A failed reschedule after the refresh is retried once; when the retry fails too, it is logged as an error and
   the tenant gets an error event naming `DeployTriggers`, and the refresh still reports its push count; when only some
-  triggers failed, they read `Error` with their own events and there is no retry and no such event. Every blueprint
+  triggers failed, they read `Error` with their own events and there is no retry and no such event. A tenant event
+  that cannot be stored around the reschedule is logged and neither skips it nor causes a retry. Every blueprint
   apply ends a pause set with `PipelineTrigger.UndeployAll` (`docs/blueprint-update-and-seeded-pipelines.md`).
 - AB#10274 Fix (security): System.Communication 4.22.0 restricts who may write workloads and Helm repositories.
   `DeployableWorkload` (so Adapter, Application and AdapterPool) and `HelmRepositoryConfiguration` declare

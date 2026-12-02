@@ -42,7 +42,9 @@ only the pipelines whose definition changed). Deliberate limits:
   `DeployTriggers`. Until `DeployTriggers` runs (or the controller restarts), the tenant's crons may have no jobs. The
   refresh result (the push count) is not changed by it. When the rebuild ran and only some triggers could not be
   scheduled (an invalid cron, for example), there is no retry and no such event: those triggers read `Error` with
-  their own error events, the others have their jobs.
+  their own error events, the others have their jobs. The tenant events written around the rebuild (the refresh's
+  information event, the schedule's success and summary events) are best effort: when the event store refuses one, it
+  is logged and neither skips the reschedule nor counts as a failed rebuild.
 - A tenant without triggers gets the information event "Trigger schedule updated with 0 trigger(s)" on every apply, as
   from `DeployTriggers`; the reschedule is not skipped for it, because the trigger the update removed last still has
   to lose its job.
