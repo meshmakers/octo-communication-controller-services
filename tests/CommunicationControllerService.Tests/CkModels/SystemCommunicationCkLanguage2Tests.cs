@@ -167,19 +167,17 @@ internal class SystemCommunicationCkLanguage2Tests
 
     /// <summary>
     ///     An acknowledgement is valid for one release only - keeping it fails the compile gate with OCTO-CK204 against the
-    ///     published baseline (4.17.0 to 4.21.0 carried none). 4.22.0 acknowledges exactly its two writeAccess blocks (row T8);
-    ///     the next release removes them. A new acknowledgement is a deliberate decision that updates this test.
+    ///     published baseline (4.17.0 to 4.21.0 carried none). 4.22.0 acknowledged exactly its two writeAccess blocks (row T8);
+    ///     4.23.0 (AB#10273, purely additive) carries none against the published 4.22.0. A new acknowledgement is a deliberate
+    ///     decision that updates this test.
     /// </summary>
     [Test]
-    public async Task OnlyTheWriteAccessBlocksOfThisRelease_AreAcknowledged()
+    public async Task NoAcknowledgement_AfterThe4_22_0Release()
     {
         var root = await LoadEmbeddedSystemCommunicationAsync();
 
         var acknowledged = root.Compatibility?.Acknowledge?.Select(a => a.Change).ToList() ?? [];
-        await Assert.That(acknowledged).IsEquivalentTo(new[]
-        {
-            "Type:DeployableWorkload-1#Modified:writeAccess", "Type:HelmRepositoryConfiguration-1#Modified:writeAccess"
-        });
+        await Assert.That(acknowledged).IsEmpty();
     }
 
     /// <summary>
