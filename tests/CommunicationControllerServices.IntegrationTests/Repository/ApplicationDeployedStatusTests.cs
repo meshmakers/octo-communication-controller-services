@@ -108,7 +108,9 @@ public class ApplicationDeployedStatusTests(CommunicationControllerFixture fixtu
         try
         {
             await fixture.GetService<IImportRtModelCommand>().ImportTextAsync(tenantRepository,
-                yaml.Replace("\n      - id: System.Communication/DeployedChartVersion\n        value: 9.9.9", string.Empty),
+                // Normalized first: with CRLF sources (Windows checkout) the raw string has \r\n and nothing would be stripped.
+                yaml.ReplaceLineEndings("\n")
+                    .Replace("\n      - id: System.Communication/DeployedChartVersion\n        value: 9.9.9", string.Empty),
                 ImportStrategy.Upsert);
             using var session = await tenantRepository.GetSessionAsync();
             (await tenantRepository.GetRtEntityByRtIdAsync(session, app)).Should().NotBeNull();
