@@ -1,6 +1,7 @@
 using Meshmakers.Octo.Common.DistributionEventHub.Consumers;
 using Meshmakers.Octo.Common.DistributionEventHub.Configuration;
 using Meshmakers.Octo.Services.Contracts.DistributionEventHub.Methods;
+using Meshmakers.Octo.Backend.CommunicationControllerServices.BackgroundServices;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Options;
 using Meshmakers.Octo.Services.Infrastructure.Initialization;
 using Meshmakers.Octo.Services.Methods.Authorization;
@@ -46,10 +47,19 @@ internal sealed class PipelineMethodHostInitializer(
 }
 
 /// <summary>Heartbeat: re-checks the pipelines and re-announces every interval; withdraws on graceful shutdown.</summary>
+/// <remarks>
+///     The controller runs its startup initialization pass in the background
+///     (<c>RunTenantInitializationInBackground</c>), so this hosted service starts before the tenants are set up and
+///     before the distribution event hub runs. The loop therefore awaits
+///     <see cref="ITenantInitializationGate.WhenCompleted" /> before its first tick (the first reconcile is
+///     <see cref="PipelineMethodHostInitializer" />, Order 40, inside the pass). A failed or canceled pass ends the
+///     loop: the host is stopping.
+/// </remarks>
 internal sealed class PipelineMethodHeartbeatService(
     PipelineMethodHost host,
     IOptions<PipelineMethodOptions> options,
     TimeProvider timeProvider,
+    ITenantInitializationGate initializationGate,
     ILogger<PipelineMethodHeartbeatService> logger) : IHostedService, IAsyncDisposable
 {
     private readonly CancellationTokenSource _stopping = new();
@@ -88,6 +98,12 @@ internal sealed class PipelineMethodHeartbeatService(
 
     private async Task RunAsync(CancellationToken cancellationToken)
     {
+        if (!await initializationGate.WaitForTenantInitializationAsync(nameof(PipelineMethodHeartbeatService),
+                cancellationToken).ConfigureAwait(false))
+        {
+            return; // stopping, or the pass failed or was canceled by the shutdown
+        }
+
         using var timer = new PeriodicTimer(options.Value.HeartbeatInterval, timeProvider);
         try
         {
@@ -160,6 +176,7 @@ internal static class PipelineMethodServiceCollectionExtensions
         services.AddSingleton<PipelineMethodBusConsumer>();
         services.AddSingleton<PipelineMethodHost>();
         services.AddInitializationService<PipelineMethodHostInitializer>();
+        services.AddTenantInitializationGate();
         services.AddHostedService<PipelineMethodHeartbeatService>();
         return services;
     }

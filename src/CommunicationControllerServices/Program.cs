@@ -199,6 +199,8 @@ try
     // Add background service for pipeline execution metrics. Statistics folding runs inside
     // ExecutionCleanupBackgroundService since AB#4370 (fold-then-prune), so no separate
     // statistics service is registered any more.
+    // The hosted services below wait for the startup initialization pass, which runs in the background.
+    builder.Services.AddTenantInitializationGate();
     builder.Services.AddHostedService<ExecutionCleanupBackgroundService>();
 
     // Reconciles adapters stuck at a stale Online state with no live SignalR connection (AB#4699).
@@ -337,7 +339,13 @@ try
             {
                 c.AddCommunicationMethodDiscovery();
             }
-        });
+        })
+        // Per-tenant CK model upgrades (~10 min on a test cluster) must not block the Kestrel bind, or the
+        // startup probe kills the pod mid-upgrade. The pass runs in the background, /healthz/ready stays 503 until it
+        // ended. Every hosted service registered after the initializer was checked; the ones that touch tenants or the
+        // bus, or judge anything by reconnects, wait for the pass (ITenantInitializationGate, table in
+        // docs/startup-and-readiness.md).
+        .RunTenantInitializationInBackground();
 
     // AB#9578: BlueprintAppliedConsumer enables Communication for a tenant whose installed blueprint needs it.
     builder.Services.AddBlueprintCapabilityReconciler(builder.Configuration);
@@ -482,13 +490,13 @@ try
     app.MapControllerRoute(name: "default",
         pattern: "{tenantId:tenantId}/system/v{version:apiVersion}/{controller}/{action}/{id?}");
 
-    // Log service start event
+    // Log service start event. ApplicationStarted fires at the Kestrel bind, while the initialization pass
+    // still runs in the background; the event is written once the pass completed (not at all when it failed).
     app.Lifetime.ApplicationStarted.Register(() =>
-    {
-        var eventRepository = app.Services.GetRequiredService<IEventRepository>();
-        eventRepository.StoreSystemInformationEvent(RtEventSourcesEnum.CommunicationService,
-            "Communication Controller Services started.");
-    });
+        _ = ServiceStartedEvent.StoreWhenInitializedAsync(app.Services.GetRequiredService<ITenantInitializationGate>(),
+            () => app.Services.GetRequiredService<IEventRepository>().StoreSystemInformationEvent(
+                RtEventSourcesEnum.CommunicationService, "Communication Controller Services started."),
+            app.Lifetime.ApplicationStopping));
 
     app.Run();
 }

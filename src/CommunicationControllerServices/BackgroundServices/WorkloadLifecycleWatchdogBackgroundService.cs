@@ -36,13 +36,22 @@ internal class WorkloadLifecycleWatchdogBackgroundService(
     IWorkloadLifecycleService workloadLifecycleService,
     ICommunicationEventService eventService,
     IWorkloadOnDemandCapabilityService onDemandCapabilityService,
-    IOptions<CommunicationControllerOptions> options)
+    IOptions<CommunicationControllerOptions> options,
+    ITenantInitializationGate initializationGate)
     : BackgroundService
 {
     private static readonly Logger Logger = LogManager.GetCurrentClassLogger();
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        // The startup initialization pass runs in the background. Wait for it, so the startup grace below
+        // counts from the end of the pass (as before the change, when the port bound only after the pass).
+        if (!await initializationGate.WaitForTenantInitializationAsync(
+                nameof(WorkloadLifecycleWatchdogBackgroundService), stoppingToken))
+        {
+            return;
+        }
+
         var interval = TimeSpan.FromMinutes(Math.Max(1, options.Value.LifecycleWatchdogIntervalMinutes));
 
         Logger.Info(

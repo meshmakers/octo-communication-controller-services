@@ -38,7 +38,8 @@ internal class LeaseSchedulerBackgroundService(
     ILeaseSchedulerService leaseScheduler,
     ILeaseSchedulerWakeSignal wakeSignal,
     IShutdownState shutdownState,
-    IOptions<CommunicationControllerOptions> options)
+    IOptions<CommunicationControllerOptions> options,
+    ITenantInitializationGate initializationGate)
     : BackgroundService
 {
     private static readonly Logger Logger = LogManager.GetCurrentClassLogger();
@@ -46,6 +47,17 @@ internal class LeaseSchedulerBackgroundService(
     /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        // The startup initialization pass runs in the background, and no pool member can reconnect while
+        // /healthz/ready is 503. A round during the pass would judge every pool with no member connected here: re-queue
+        // leases, ask a pool with queued work to scale to MinReplicas + 1 (also a pool that runs more members) or write
+        // the "at its ceiling" error event into a tenant that is being upgraded. Wait for the pass; the grace below then
+        // counts from its end, as before the change.
+        if (!await initializationGate.WaitForTenantInitializationAsync(nameof(LeaseSchedulerBackgroundService),
+                stoppingToken))
+        {
+            return;
+        }
+
         var interval = TimeSpan.FromSeconds(Math.Max(1, options.Value.LeaseSchedulerIntervalSeconds));
         var minimumGap =
             TimeSpan.FromMilliseconds(Math.Max(0, options.Value.LeaseSchedulerWakeMinIntervalMilliseconds));

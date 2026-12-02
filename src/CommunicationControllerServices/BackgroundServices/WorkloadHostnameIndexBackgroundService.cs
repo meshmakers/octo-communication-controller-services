@@ -22,10 +22,16 @@ namespace Meshmakers.Octo.Backend.CommunicationControllerServices.BackgroundServ
 /// polls every <see cref="WarmupInterval"/> for the first <see cref="WarmupWindow"/> before settling
 /// on the configured interval — otherwise every controller restart leaves hibernated workloads
 /// unreachable for a full refresh interval.
+///
+/// With the startup initialization pass in the background the host starts long before the tenants do, so the
+/// first build and the warmup window wait for the end of the pass: started at the bind, the window could run
+/// out while tenants are still starting, and a tenant started after its last poll would miss the index until
+/// the first regular refresh. No request reaches the activator during the pass (readiness is false).
 /// </summary>
 internal class WorkloadHostnameIndexBackgroundService(
     IWorkloadHostnameIndex hostnameIndex,
-    IOptions<CommunicationControllerOptions> options) : BackgroundService
+    IOptions<CommunicationControllerOptions> options,
+    ITenantInitializationGate initializationGate) : BackgroundService
 {
     /// <summary>Refresh cadence while the host is still starting up.</summary>
     internal static readonly TimeSpan WarmupInterval = TimeSpan.FromSeconds(15);
@@ -46,7 +52,13 @@ internal class WorkloadHostnameIndexBackgroundService(
             return;
         }
 
-        var interval = TimeSpan.FromMinutes(Math.Max(1, options.Value.ActivatorHostnameRefreshIntervalMinutes));
+        if (!await initializationGate.WaitForTenantInitializationAsync(nameof(WorkloadHostnameIndexBackgroundService),
+                stoppingToken))
+        {
+            return;
+        }
+
+        var interval =TimeSpan.FromMinutes(Math.Max(1, options.Value.ActivatorHostnameRefreshIntervalMinutes));
         var warmupUntil = DateTime.UtcNow + WarmupWindow;
         Logger.Info("HTTP activator hostname index starting with a refresh interval of {IntervalMinutes} minute(s)",
             interval.TotalMinutes);

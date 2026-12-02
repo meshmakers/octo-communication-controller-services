@@ -62,6 +62,20 @@
   are Undeployed and seeded by a platform blueprint (`RtBlueprintSource` starting with `System.`). Those Applications
   stay Undeployed. A tenant-made or deployed Application, or a second adapter, still means "not fresh". The MCP
   `create_tenant starter=true` applies the same rule.
+- AB#10297 Fix: per-tenant CK model upgrades no longer block the Kestrel bind. The controller runs its startup
+  initialization in the background (`RunTenantInitializationInBackground()`, octo-common-services): `/healthz/live`
+  answers at once, `/healthz/ready` stays 503 until the initialization pass ended (a tenant whose setup fails goes to the
+  background retry and does not keep the pod unready). On r3.5.90 the startup probe
+  killed the pod after 10 minutes of upgrades on test-2 and the release failed. The hosted services that touch tenants
+  or the bus, or judge adapters and operators by their reconnects, wait for the end of the pass before their first run
+  (`ITenantInitializationGate`): `PipelineMethodHeartbeatService`, `ExecutionCleanupBackgroundService`, the adapter and
+  deployment-site offline reconciliations (their startup grace counts from the end of the pass, so a long pass no
+  longer writes adapters and sites Offline before they could reconnect), `WorkloadLifecycleWatchdogBackgroundService`,
+  `WorkloadStateMetricsBackgroundService`, `LeaseSchedulerBackgroundService` (no pool resize or ceiling event while
+  no member can reconnect) and `WorkloadHostnameIndexBackgroundService` (its first build and warmup polling start after
+  the pass, so every started tenant is in the HTTP activator's index when the pod turns ready). The system event "Communication Controller Services started." is written
+  after the pass, not at the Kestrel bind. Needs the octo-common-services release with AB#10297
+  (`docs/startup-and-readiness.md`).
 - AB#10270 Fix: `GET {tenantId}/v1/pipelineDebug/{pipeline}/{execution}` returns the complete debug tree of deep
   pipelines. The response failed with HTTP 500 and a truncated body once the tree was deeper than 16 levels (MVC
   default JSON depth 32, two JSON levels per tree level). The route now serialises with a copy of the MVC options with

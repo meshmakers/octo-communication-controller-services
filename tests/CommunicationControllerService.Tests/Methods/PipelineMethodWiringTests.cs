@@ -25,6 +25,17 @@ internal class PipelineMethodWiringTests
     }
 
     [Test]
+    public async Task Program_RunsTheTenantInitializationInTheBackground()
+    {
+        // Without it the per-tenant CK model upgrades block the Kestrel bind and the startup probe kills
+        // the pod mid-upgrade.
+        var program = await File.ReadAllTextAsync(Path.Combine(RepositoryRoot(),
+            "src", "CommunicationControllerServices", "Program.cs"));
+
+        await Assert.That(program).Contains(".RunTenantInitializationInBackground()");
+    }
+
+    [Test]
     public async Task TheRegistrationAddsTheStartupStepAfterTheTenantsStartedAndTheHeartbeat()
     {
         var services = new ServiceCollection();

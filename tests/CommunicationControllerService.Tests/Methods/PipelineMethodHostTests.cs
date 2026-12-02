@@ -294,4 +294,95 @@ internal class PipelineMethodHostTests
 
         await Assert.That(_announced.Count).IsEqualTo(announcedBefore);
     }
+
+    [Test]
+    public async Task TheHeartbeatDoesNotReconcileWhileTheStartupInitializationPassRuns()
+    {
+        // The controller runs its initialization pass in the background, so the heartbeat starts before the
+        // tenants are set up and before the bus runs; it must not touch either until the pass completed.
+        ArrangeCatalog(Method());
+        ArrangePipeline(MethodId);
+        _options.HeartbeatInterval = TimeSpan.FromMilliseconds(10);
+        var gate = TestTenantInitializationGate.Running();
+        var heartbeat = new PipelineMethodHeartbeatService(_host, Options.Create(_options), TimeProvider.System,
+            gate, new CapturingLogger<PipelineMethodHeartbeatService>());
+
+        await heartbeat.StartAsync(CancellationToken.None);
+        await gate.WaitUntilReachedAsync();
+        await Task.Delay(100); // ten heartbeat intervals
+
+        await Assert.That(_catalog.ReceivedCalls()).IsEmpty();
+        await Assert.That(_events).IsEmpty();
+
+        // Shutdown while the pass still runs: StopAsync returns, nothing was announced.
+        await heartbeat.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+        await Assert.That(_announced).IsEmpty();
+    }
+
+    [Test]
+    public async Task TheHeartbeatReconcilesAndAnnouncesOnceTheStartupInitializationPassCompleted()
+    {
+        // The positive path: without it the controller's pipeline methods would expire after their TTL.
+        ArrangeCatalog(Method());
+        ArrangePipeline(MethodId);
+        _options.HeartbeatInterval = TimeSpan.FromMilliseconds(10);
+        var gate = TestTenantInitializationGate.Running();
+        var heartbeat = new PipelineMethodHeartbeatService(_host, Options.Create(_options), TimeProvider.System, gate,
+            new CapturingLogger<PipelineMethodHeartbeatService>());
+
+        await heartbeat.StartAsync(CancellationToken.None);
+        await gate.WaitUntilReachedAsync();
+        await Task.Delay(100);
+        await Assert.That(_announced).IsEmpty();
+
+        gate.Complete();
+        var until = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        while (_announced.Count == 0 && DateTime.UtcNow < until)
+        {
+            await Task.Delay(20);
+        }
+
+        await Assert.That(_announced).IsNotEmpty();
+        await Assert.That(_announced[0].MethodIds).IsEquivalentTo([MethodId]);
+
+        await heartbeat.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+        await Assert.That(_withdrawn.Single().InstanceId).IsEqualTo(_instance.InstanceId);
+    }
+
+    [Test]
+    public async Task AFailedStartupInitializationPassEndsTheHeartbeatWithoutAReconcile()
+    {
+        ArrangeCatalog(Method());
+        ArrangePipeline(MethodId);
+        _options.HeartbeatInterval = TimeSpan.FromMilliseconds(10);
+        var gate = TestTenantInitializationGate.Running();
+        var heartbeat = new PipelineMethodHeartbeatService(_host, Options.Create(_options), TimeProvider.System, gate,
+            new CapturingLogger<PipelineMethodHeartbeatService>());
+
+        await heartbeat.StartAsync(CancellationToken.None);
+        await gate.WaitUntilReachedAsync();
+        gate.Fail();
+        await Task.Delay(100); // ten heartbeat intervals
+
+        await Assert.That(_catalog.ReceivedCalls()).IsEmpty();
+        await Assert.That(_announced).IsEmpty();
+        await heartbeat.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Test]
+    public async Task AStartupReconcileAfterTheShutdownWithdrawalAnnouncesNothing()
+    {
+        // A shutdown during the background pass stops the heartbeat first (reverse order), which withdraws
+        // before PipelineMethodHostInitializer (Order 40, inside the pass) may still run its startup reconcile. The
+        // withdrawal marks the instance withdrawn even with nothing announced yet, so that reconcile connects and
+        // announces nothing.
+        ArrangeCatalog(Method());
+        ArrangePipeline(MethodId);
+        await _host.WithdrawAllAsync(CancellationToken.None);
+
+        await _host.ReconcileAsync(true);
+
+        await Assert.That(_announced).IsEmpty();
+        await Assert.That(_handles).IsEmpty();
+    }
 }
