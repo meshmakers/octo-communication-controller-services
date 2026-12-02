@@ -36,6 +36,7 @@ internal class DeploymentSiteService : IDeploymentSiteService
     private readonly ISecretDefaultProvisioningService _secretDefaultProvisioningService;
     private readonly IShutdownState _shutdownState;
     private readonly IWorkloadHostnameClaimGuard _hostnameClaimGuard;
+    private readonly IWorkloadAllowListGuard _allowListGuard;
 
     /// <summary>
     /// Helm values path carrying the adapter's own OAuth client id (AB#5072). Must stay in lockstep
@@ -67,13 +68,14 @@ internal class DeploymentSiteService : IDeploymentSiteService
     /// <param name="onDemandCapabilityService">Validates LifecycleMode=OnDemand against the workload's trigger classification at deploy time (AB#4984)</param>
     /// <param name="serviceAccountProvisioningService">Provisions the adapter's pipeline service account on deploy (AB#5027)</param>
     /// <param name="serviceAccountResolver">Reads the adapter's provisioned service account so its credentials can be projected into the workload's Helm values (AB#5072)</param>
-    /// <param name="lendingScopeResolver">Resolves which tenants an adapter deploymentSite may lend to, so a Leased workload naming an out-of-scope lender is refused at deploy time (AB#4924)</param>
-    /// <param name="workloadLifecycleService">Carries the AB#4917 scale verb to the operator owning the workload's deploymentSite; reused for adapter-pool scaling so the MinReplicas floor is enforced in one place (AB#4924)</param>
+    /// <param name="lendingScopeResolver">Resolves which tenants an adapter deploymentSite may lend to, so a Leased workload naming an out-of-scope lender is refused at deploy time</param>
+    /// <param name="workloadLifecycleService">Carries the AB#4917 scale verb to the operator owning the workload's deploymentSite; reused for adapter-pool scaling so the MinReplicas floor is enforced in one place</param>
     /// <param name="adapterPoolMirrorProvisioningService">Pushes an adapter pool's deploy/undeploy out to the LentAdapterPool mirrors its borrowers hold (AB#5271)</param>
     /// <param name="secretDefaultProvisioningService">Projects an Application's SecretDefaults into the tenants it serves</param>
     /// <param name="shutdownState">Lets the offline-reconciliation sweep stop writing once the host is stopping (AB#6418)</param>
     /// <param name="timeProvider">Clock; its start reading is the proof horizon of the offline-reconciliation sweep (AB#7056)</param>
     /// <param name="hostnameClaimGuard">Refuses a deploy whose public hostname another tenant owns or that is reserved for another tenant (AB#10305)</param>
+    /// <param name="allowListGuard">Checks the final deploy event against the cluster's allow-list of Helm repositories, image registries and cluster-secret charts</param>
     public DeploymentSiteService(ICommunicationRepository communicationRepository, IDeploymentSiteCache poolCache,
         ICommunicationEventService eventService,
         IOperatorConnectionManager operatorConnectionManager,
@@ -88,6 +90,7 @@ internal class DeploymentSiteService : IDeploymentSiteService
         ISecretDefaultProvisioningService secretDefaultProvisioningService,
         IShutdownState shutdownState,
         IWorkloadHostnameClaimGuard hostnameClaimGuard,
+        IWorkloadAllowListGuard allowListGuard,
         TimeProvider? timeProvider = null)
     {
         _startedAt = (timeProvider ?? TimeProvider.System).GetUtcNow();
@@ -106,6 +109,7 @@ internal class DeploymentSiteService : IDeploymentSiteService
         _secretDefaultProvisioningService = secretDefaultProvisioningService;
         _shutdownState = shutdownState;
         _hostnameClaimGuard = hostnameClaimGuard;
+        _allowListGuard = allowListGuard;
     }
     
     /// <inheritdoc />
@@ -385,6 +389,12 @@ internal class DeploymentSiteService : IDeploymentSiteService
             throw DeploymentSiteServiceException.WorkloadMissingChartName(tenantId, workloadRtId, workload.Name);
         }
 
+        // every dispatch to the operator - explicit, starter or reconciliation - passes here,
+        // so the allow-list is checked on exactly what the operator would receive. Audit logs what Enforce would
+        // refuse; Enforce refuses before the operator is told. Like the hostname guard, a refusal does not change the
+        // workload's state: the release that runs keeps running, and the caller gets the rule in the message.
+        EnsureWorkloadIsOnAllowList(tenantId, workload, built.Dto);
+
         await _operatorConnectionManager.NotifyWorkloadDeployedAsync(built.Dto);
 
         // AB#7428: an explicit Helm value overrode a typed CPU/memory setting — say so on the entity
@@ -408,6 +418,29 @@ internal class DeploymentSiteService : IDeploymentSiteService
         await ProjectSecretDefaultsAsync(tenantId, workload);
 
         return built.Warning;
+    }
+
+    private void EnsureWorkloadIsOnAllowList(string tenantId, RtDeployableWorkload workload, WorkloadDeployedDto deploy)
+    {
+        var check = _allowListGuard.Check(deploy);
+        if (check.Violations.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var violation in check.Violations)
+        {
+            Logger.Warn(
+                "[{TenantId}] Workload allow-list ({Mode}): workload '{WorkloadName}' ({WorkloadRtId}) {Outcome} - {Rule}: {Detail}",
+                tenantId, check.Mode, workload.Name, workload.RtId,
+                check.Refused ? "refused" : "would be refused in Enforce", violation.Rule, violation.Detail);
+        }
+
+        if (check.Refused)
+        {
+            throw DeploymentSiteServiceException.WorkloadNotOnAllowList(tenantId, workload.RtId, workload.Name,
+                check.Violations);
+        }
     }
 
     /// <summary>
@@ -1154,7 +1187,7 @@ internal class DeploymentSiteService : IDeploymentSiteService
             ValuesYaml = resolvedValuesYaml,
             Values = overrides,
             // Lives on DeployableWorkload so both Adapter and Application can
-            // opt in. Applications with a backend (e.g. energy-community,
+            // opt in. Applications with a backend (e.g. some-app,
             // voest-app) need cluster credentials just like in-cluster adapters.
             // 🔴 AB#4924: never for an adapter deploymentSite, whatever the entity says. The flag hands the
             // workload the cluster's SHARED Mongo / CrateDB credentials, and a deploymentSite member runs

@@ -152,6 +152,11 @@ try
     builder.Services.AddSingleton<ISignalChannelService, SignalChannelService>();
     builder.Services.AddSingleton<IWorkloadHostnameIndex, WorkloadHostnameIndex>();
     builder.Services.AddSingleton<IWorkloadHostnameClaimGuard, WorkloadHostnameClaimGuard>();
+    // allow-list of Helm repositories, image registries and cluster-secret charts per cluster
+    // (helm values services.communication.workloadAllowList, OCTO_WORKLOADALLOWLIST__*); Audit by default.
+    builder.Services.Configure<WorkloadAllowListOptions>(
+        builder.Configuration.GetSection(WorkloadAllowListOptions.SectionName));
+    builder.Services.AddSingleton<IWorkloadAllowListGuard, WorkloadAllowListGuard>();
     builder.Services.AddSingleton<IAdapterConnectionTracker, AdapterConnectionTracker>();
     builder.Services.AddSingleton<IPipelineSchemaValidator, PipelineSchemaValidator>();
     builder.Services.AddSingleton<IExpressionValidationService, ExpressionValidationService>();

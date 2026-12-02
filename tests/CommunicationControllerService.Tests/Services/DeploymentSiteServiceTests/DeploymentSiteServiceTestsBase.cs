@@ -2,6 +2,7 @@ using Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Helper;
 using System.Diagnostics.CodeAnalysis;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Caches.DeploymentSites;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Hubs;
+using Meshmakers.Octo.Backend.CommunicationControllerServices.Options;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Repository;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
 using Meshmakers.Octo.Communication.Contracts.Hubs;
@@ -49,6 +50,14 @@ internal abstract class PoolServiceTestsBase
 
     /// <summary>AB#10305 — no hostname conflict by default; the rules are covered by WorkloadHostnameClaimGuardTests.</summary>
     protected readonly IWorkloadHostnameClaimGuard HostnameClaimGuard = Substitute.For<IWorkloadHostnameClaimGuard>();
+
+    /// <summary>
+    ///     The REAL allow-list guard over options a test may change. Default: Audit with empty lists, so every
+    ///     existing suite deploys exactly as before (violations are only logged).
+    /// </summary>
+    protected readonly WorkloadAllowListOptions AllowList = new();
+
+    protected readonly IWorkloadAllowListGuard AllowListGuard;
     protected readonly IDeploymentSiteCachePublish PoolCachePublish;
     protected readonly DeploymentSiteTenant DeploymentSiteTenant;
     protected readonly DeploymentSiteService DeploymentSiteService;
@@ -123,6 +132,8 @@ internal abstract class PoolServiceTestsBase
             .CheckAsync(Arg.Any<string>(), Arg.Any<RtDeployableWorkload>(), Arg.Any<CancellationToken>())
             .Returns(HostnameClaimCheck.Allowed);
 
+        AllowListGuard = new WorkloadAllowListGuard(() => AllowList);
+
         DeploymentSiteService = new DeploymentSiteService(
             CommunicationRepository,
             DeploymentSiteCache,
@@ -138,7 +149,8 @@ internal abstract class PoolServiceTestsBase
             AdapterPoolMirrorProvisioningService,
             SecretDefaultProvisioningService,
             ShutdownState,
-            HostnameClaimGuard);
+            HostnameClaimGuard,
+            AllowListGuard);
     }
 
     [SuppressMessage("Non-substitutable member", "NS1004:Argument matcher used with a non-virtual member of a class.")]
