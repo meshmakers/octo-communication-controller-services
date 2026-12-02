@@ -144,6 +144,28 @@ internal class SelectedScheduleTests : TriggerManagementServiceTestsBase
         await AssertTenantGroupNeverRemoved();
     }
 
+    [Test]
+    public async Task Undeploy_Limited_ACancelThatFails_RestoresTheTriggerStates()
+    {
+        _tB.DeploymentState = RtDeploymentStateEnum.Deployed;
+        DistributionEventHubService.CancelScheduledRecurringSendAsync(Arg.Any<string>(), Arg.Any<string>())
+            .Returns(Task.FromException(new InvalidOperationException("bus down")));
+
+        await Assert.That(async () => await TriggerManagementService.RemoveScheduleAsync(TenantId,
+                new PipelineTriggerSelection(TriggerRtIds: [_tB.RtId.ToString()])))
+            .Throws<TriggerManagementServiceException>();
+
+        // Pending would read as paused (AB#10359) while the job still runs: the state before the call comes back
+        Received.InOrder(() =>
+        {
+            CommunicationRepository.SetPipelineTriggerDeploymentStateAsync(TenantId, _tB.RtId,
+                RtDeploymentStateEnum.Pending);
+            CommunicationRepository.SetPipelineTriggerDeploymentStateAsync(TenantId, _tB.RtId,
+                RtDeploymentStateEnum.Deployed);
+        });
+        await AssertTenantGroupNeverRemoved();
+    }
+
     // ── limited undeploy ────────────────────────────────────────────────────────
 
     [Test]

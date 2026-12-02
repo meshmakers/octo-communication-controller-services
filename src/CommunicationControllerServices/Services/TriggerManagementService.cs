@@ -778,6 +778,7 @@ internal class TriggerManagementService(
         var scheduleGroup = CreateScheduleGroup(tenantId);
         await RemoveSelectedSchedulesAsync(tenantId, selected, disabledTriggerState: RtDeploymentStateEnum.Undeployed);
 
+        var scheduledCount = 0;
         try
         {
             var selectedRtIds = selected.Select(x => x.Trigger.RtId).ToHashSet();
@@ -789,10 +790,7 @@ internal class TriggerManagementService(
             var triggerFailures = new List<Exception>();
             await ScheduleTriggersAsync(tenantId, scheduleGroup, pipelineTriggerKeyValues, triggerFailures);
             ThrowIfAnyTriggerFailed(pipelineTriggerKeyValues.Count, triggerFailures);
-
-            await eventService.StoreInformationEventAsync(tenantId,
-                $"Trigger schedule updated for {pipelineTriggerKeyValues.Count} of {selected.Count} selected trigger(s); " +
-                "the other triggers of the tenant were not changed.");
+            scheduledCount = pipelineTriggerKeyValues.Count;
         }
         catch (Exception e)
         {
@@ -800,6 +798,10 @@ internal class TriggerManagementService(
                 $"Trigger schedule update of the selected triggers failed: {e.Message}");
             throw TriggerManagementServiceException.UpdateScheduleFailed(tenantId, e);
         }
+
+        await StoreScheduleEventBestEffortAsync(tenantId, () => eventService.StoreInformationEventAsync(tenantId,
+            $"Trigger schedule updated for {scheduledCount} of {selected.Count} selected trigger(s); " +
+            "the other triggers of the tenant were not changed."));
     }
 
     /// <summary>
@@ -904,6 +906,7 @@ internal class TriggerManagementService(
         logger.LogInformation("[{TenantId}] Removing {Count} selected trigger(s)", tenantId, selected.Count);
         var scheduleGroup = CreateScheduleGroup(tenantId);
 
+        var statesBeforeRemoval = new Dictionary<OctoObjectId, RtDeploymentStateEnum>();
         try
         {
             var pipelinesOfFlow = new Dictionary<OctoObjectId, IReadOnlyCollection<OctoObjectId>>();
@@ -912,6 +915,7 @@ internal class TriggerManagementService(
                 var isTriggerDisabled = entry.Trigger.Enabled != true;
                 await communicationRepository.SetPipelineTriggerDeploymentStateAsync(tenantId,
                     entry.Trigger.RtId, isTriggerDisabled ? disabledTriggerState : RtDeploymentStateEnum.Pending);
+                statesBeforeRemoval[entry.Trigger.RtId] = entry.Trigger.DeploymentState;
 
                 var candidates = new HashSet<OctoObjectId>(entry.PipelineRtIds);
                 if (entry.DataFlowRtId is { } dataFlowRtId)
@@ -939,6 +943,8 @@ internal class TriggerManagementService(
         }
         catch (Exception e)
         {
+            // as the tenant-wide removal: a trigger left Pending would read as paused (AB#10359) while its job still runs
+            await RestoreTriggerStatesAsync(tenantId, statesBeforeRemoval);
             throw TriggerManagementServiceException.RemoveScheduleFailed(tenantId, e);
         }
     }
