@@ -147,7 +147,7 @@ jobs, so a cron trigger that came with a blueprint read `Deployed` but never ran
   tenant start (enable, controller restart: `StartScheduleAsync`) runs the same rebuild but leaves `Paused` triggers
   as they are and unscheduled. A tenant stop (disable: `StopScheduleAsync`) removes the jobs and sets the triggers
   `Pending` without pausing them; `Paused` triggers stay `Paused`. When a removal fails, the triggers are set back to
-  the states they had. A disabled trigger (`Enabled = false`) is set `Undeployed` by `DeployTriggers`, a tenant start
+  the states they had. A disabled trigger (`Enabled = false`) that is not `Paused` is set `Undeployed` by `DeployTriggers`, a tenant start
   and a tenant stop, because the rebuild does not schedule it; `UndeployAll` sets it `Paused` with the others, so a
   trigger enabled while the tenant is paused stays paused. A trigger left `Pending` by a rebuild that died midway is
   scheduled by the next blueprint update or tenant start.

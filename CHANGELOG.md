@@ -64,8 +64,8 @@
   `FakeTimeProvider` instead of asserting wall-clock time, so a loaded machine cannot fail it. The clock is
   advanced to the 1 s deadline and never towards the 5 s method timeout.
 - AB#10359 Fix: `DeployTriggers` and a tenant start set a disabled cron trigger `Undeployed` instead of `Pending`,
-  so once it is enabled, the next blueprint update schedules it instead of taking it as paused. `UndeployAll` still
-  sets it `Pending`, so a trigger enabled while the tenant is paused stays paused
+  so once it is enabled, the next blueprint update schedules it instead of taking it as paused. `UndeployAll` sets it
+  `Paused` (`Pending` before AB#10362), so a trigger enabled while the tenant is paused stays paused
   (`docs/tenant-enable-disable.md`).
 - AB#10167 Fix: a blueprint update reschedules the tenant's cron triggers. The refresh of the deployed pipelines
   ends with the full reschedule of `DeployTriggers` (`UpdateScheduleAsync`) instead of scheduling only the pipelines

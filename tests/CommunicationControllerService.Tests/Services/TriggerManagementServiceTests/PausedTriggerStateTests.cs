@@ -120,6 +120,23 @@ internal class PausedTriggerStateTests : TriggerManagementServiceTestsBase
     }
 
     [Test]
+    public async Task TenantStart_DecidesThePauseFromTheSameReadThatRemovesTheJobs()
+    {
+        var pausedWhenFirstRead = RtEntityCreator.CreatePipelineTrigger("*/15 * * * *", id: _trigger.RtId.ToString());
+        pausedWhenFirstRead.DeploymentState = RtDeploymentStateEnum.Paused;
+        var deployedWhenReadAgain = RtEntityCreator.CreatePipelineTrigger("*/15 * * * *", id: _trigger.RtId.ToString());
+        deployedWhenReadAgain.DeploymentState = RtDeploymentStateEnum.Deployed;
+        CommunicationRepository.GetTriggersAsync(TenantId).Returns([pausedWhenFirstRead], [deployedWhenReadAgain]);
+
+        await TriggerManagementService.StartScheduleAsync(TenantId);
+
+        using var _ = Assert.Multiple();
+        await AssertTheTriggerWasScheduledAsync(0);
+        await CommunicationRepository.DidNotReceive().SetPipelineTriggerDeploymentStateAsync(TenantId,
+            _trigger.RtId, RtDeploymentStateEnum.Pending);
+    }
+
+    [Test]
     public async Task TenantStop_SetsADisabledTriggerUndeployedAndNeverPaused()
     {
         _trigger.DeploymentState = RtDeploymentStateEnum.Deployed;

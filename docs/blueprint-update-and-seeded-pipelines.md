@@ -38,8 +38,8 @@ only the pipelines whose definition changed). Deliberate limits:
   rebuilds and leaves them unscheduled, also when the update changed them; when they cannot be read, the schedule is
   left as it was and the tenant gets an error event that names `DeployTriggers`. Unlike `DeployTriggers`, this
   rebuild does not set the triggers `Pending` first, so pods that rebuild at the same time see the same paused
-  triggers. `Pending` is not a pause: it means a rebuild (`DeployTriggers`, a tenant start or stop) is running or
-  died midway, so the reschedule schedules `Pending` triggers. A rebuild that removed the schedule group and then
+  triggers. `Pending` is not a pause: it means a rebuild (`DeployTriggers`, a tenant start) is running or died
+  midway, or that the tenant is stopped, so the reschedule schedules `Pending` triggers. A rebuild that removed the schedule group and then
   failed (pod crash, MongoDB election) therefore leaves no trigger without jobs after the next blueprint update, and a
   `DeployTriggers` running on another pod at the same moment cannot make this rebuild take its triggers as paused.
   Only `DeployTriggers` and the deploy of the trigger's data flow end the pause; a tenant start (also the controller

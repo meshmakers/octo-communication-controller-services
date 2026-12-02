@@ -374,12 +374,13 @@ internal class TriggerManagementService(
     private static RtDeploymentStateEnum? RebuildStateKeepingThePause(RtPipelineTrigger trigger) =>
         trigger.DeploymentState == RtDeploymentStateEnum.Paused ? null : RebuildState(trigger);
 
-    private async Task RemoveScheduleAsync(string tenantId,
+    private async Task<IReadOnlySet<OctoObjectId>> RemoveScheduleAsync(string tenantId,
         Func<RtPipelineTrigger, RtDeploymentStateEnum?> stateDuringRemovalOf)
     {
         logger.LogInformation("[{TenantId}] Removing triggers of tenant", tenantId);
 
         var statesBeforeRemoval = new Dictionary<OctoObjectId, RtDeploymentStateEnum>();
+        var untouchedTriggerRtIds = new HashSet<OctoObjectId>();
         try
         {
             var triggers = await communicationRepository.GetTriggersAsync(tenantId);
@@ -388,6 +389,7 @@ internal class TriggerManagementService(
                 var stateDuringRemoval = stateDuringRemovalOf(rtPipelineTrigger);
                 if (stateDuringRemoval == null)
                 {
+                    untouchedTriggerRtIds.Add(rtPipelineTrigger.RtId);
                     continue;
                 }
 
@@ -399,6 +401,7 @@ internal class TriggerManagementService(
             await RemoveScheduleGroupAsync(tenantId);
 
             logger.LogInformation("[{TenantId}] Removal of triggers completed", tenantId);
+            return untouchedTriggerRtIds;
         }
         catch (Exception e)
         {
@@ -464,17 +467,17 @@ internal class TriggerManagementService(
     }
 
     public Task UpdateScheduleAsync(string tenantId) =>
-        RebuildScheduleAsync(tenantId, new HashSet<OctoObjectId>(), () => RemoveScheduleAsync(tenantId, RebuildState));
+        RebuildScheduleAsync(tenantId, () => RemoveScheduleAsync(tenantId, RebuildState));
 
-    public async Task StartScheduleAsync(string tenantId)
-    {
-        var pausedTriggerRtIds = await GetPausedTriggerRtIdsAsync(tenantId);
-        await RebuildScheduleAsync(tenantId, pausedTriggerRtIds,
-            () => RemoveScheduleAsync(tenantId, RebuildStateKeepingThePause));
-    }
+    public Task StartScheduleAsync(string tenantId) =>
+        RebuildScheduleAsync(tenantId, () => RemoveScheduleAsync(tenantId, RebuildStateKeepingThePause));
 
     public Task UpdateScheduleAsync(string tenantId, IReadOnlySet<OctoObjectId> pausedTriggerRtIds) =>
-        RebuildScheduleAsync(tenantId, pausedTriggerRtIds, () => RemoveScheduledJobsKeepingTriggerStatesAsync(tenantId));
+        RebuildScheduleAsync(tenantId, async () =>
+        {
+            await RemoveScheduledJobsKeepingTriggerStatesAsync(tenantId);
+            return pausedTriggerRtIds;
+        });
 
     public async Task<IReadOnlySet<OctoObjectId>> GetPausedTriggerRtIdsAsync(string tenantId)
     {
@@ -485,13 +488,13 @@ internal class TriggerManagementService(
             .ToHashSet();
     }
 
-    private async Task RebuildScheduleAsync(string tenantId, IReadOnlySet<OctoObjectId> pausedTriggerRtIds,
-        Func<Task> removeExistingSchedule)
+    private async Task RebuildScheduleAsync(string tenantId,
+        Func<Task<IReadOnlySet<OctoObjectId>>> removeExistingScheduleKeepingPausedTriggers)
     {
         logger.LogInformation("[{TenantId}] Loading triggers", tenantId);
 
         var scheduleGroup = CreateScheduleGroup(tenantId);
-        await removeExistingSchedule();
+        var pausedTriggerRtIds = await removeExistingScheduleKeepingPausedTriggers();
 
         var scheduledTriggerCount = 0;
         try
