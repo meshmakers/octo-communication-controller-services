@@ -12,6 +12,7 @@ using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.Syst
 using Meshmakers.Octo.Services.Contracts.DistributionEventHub.Methods;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using NSubstitute;
 using static Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Methods.PipelineMethodTestSupport;
 
@@ -28,6 +29,12 @@ internal class PipelineMethodInvokerTests
     private readonly ICommunicationRepository _repository = Substitute.For<ICommunicationRepository>();
     private readonly ITriggerManagementService _trigger = Substitute.For<ITriggerManagementService>();
     private readonly CapturingLogger<PipelineMethodInvoker> _logger = new();
+    private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
+
+    private readonly IOptions<PipelineMethodOptions> _options = Options.Create(new PipelineMethodOptions
+    {
+        PollInterval = TimeSpan.FromMilliseconds(5), MaxPollInterval = TimeSpan.FromMilliseconds(20)
+    });
     private readonly PipelineMethodHandlerInstance _instance;
     private readonly PipelineMethodInvoker _invoker;
     private readonly Guid _executionId = Guid.NewGuid();
@@ -35,14 +42,8 @@ internal class PipelineMethodInvokerTests
 
     public PipelineMethodInvokerTests()
     {
-        var options = Options.Create(new PipelineMethodOptions
-        {
-            PollInterval = TimeSpan.FromMilliseconds(5), MaxPollInterval = TimeSpan.FromMilliseconds(20)
-        });
-        _instance = new PipelineMethodHandlerInstance(options, TimeProvider.System);
-        var services = new ServiceCollection().AddSingleton(_trigger).BuildServiceProvider();
-        _invoker = new PipelineMethodInvoker(_catalog, _repository, services, _instance, options,
-            TimeProvider.System, Kit.Validator, _logger);
+        _instance = new PipelineMethodHandlerInstance(_options, TimeProvider.System);
+        _invoker = CreateInvoker(TimeProvider.System);
 
         _catalog.IsTenantEnabled(TenantId).Returns(true);
         ArrangeMethod(Method());
@@ -51,6 +52,14 @@ internal class PipelineMethodInvokerTests
                 Arg.Any<bool>(), Arg.Any<ExecutePipelineCaller?>(), Arg.Any<string?>(),
                 Arg.Any<RtPipelineTriggerTypeEnum>(), Arg.Any<ExecutePipelineMethodInvocation?>())
             .Returns(_ => Task.FromResult(new PipelineExecutionDataDto { Id = _executionId, DateTime = DateTime.UtcNow }));
+    }
+
+    private PipelineMethodInvoker CreateInvoker(TimeProvider timeProvider,
+        IOptions<PipelineMethodOptions>? options = null)
+    {
+        var services = new ServiceCollection().AddSingleton(_trigger).BuildServiceProvider();
+        return new PipelineMethodInvoker(_catalog, _repository, services, _instance, options ?? _options,
+            timeProvider, Kit.Validator, _logger);
     }
 
     private void ArrangeMethod(PipelineMethodDefinition method) => _catalog.Find(TenantId, MethodId).Returns(method);
@@ -234,16 +243,50 @@ internal class PipelineMethodInvokerTests
     [Test]
     public async Task APipelineThatOutlivesTheDeadlineIsAMethodTimeout()
     {
-        // the execution never ends
+        var deadline = TimeSpan.FromSeconds(1);
+        var justBeforeDeadline = deadline - TimeSpan.FromMilliseconds(1);
+        var fakeClock = new FakeTimeProvider(new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var recordingClock = new TimerRecordingTimeProvider(fakeClock);
+        var pollWithoutDelay = Options.Create(new PipelineMethodOptions
+        {
+            PollInterval = TimeSpan.Zero, MaxPollInterval = TimeSpan.Zero
+        });
+        var invoker = CreateInvoker(recordingClock, pollWithoutDelay);
+        var firstPoll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondPoll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstPollResult =
+            new TaskCompletionSource<RtPipelineExecution?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var laterPollResult =
+            new TaskCompletionSource<RtPipelineExecution?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pollCount = 0;
         _repository.GetPipelineExecutionAsync(TenantId, _executionId.ToString()).Returns(_ =>
-            Task.FromResult<RtPipelineExecution?>(RtEntityCreator.CreatePipelineExecution(_executionId.ToString())));
-        var stopwatch = Stopwatch.StartNew();
+        {
+            pollCount++;
+            if (pollCount == 1)
+            {
+                firstPoll.TrySetResult();
+                return firstPollResult.Task;
+            }
 
-        var response = await _invoker.InvokeAsync(Request(deadlineSeconds: 1));
+            secondPoll.TrySetResult();
+            return laterPollResult.Task;
+        });
+        var request = Request() with { DeadlineUtc = fakeClock.GetUtcNow().UtcDateTime.Add(deadline) };
+
+        var invocation = invoker.InvokeAsync(request);
+        await firstPoll.Task.WaitAsync(HangGuard);
+        fakeClock.Advance(justBeforeDeadline);
+        firstPollResult.SetResult(RtEntityCreator.CreatePipelineExecution(_executionId.ToString()));
+        await secondPoll.Task.WaitAsync(HangGuard);
+        await Assert.That(invocation.IsCompleted).IsFalse()
+            .Because("the invoker must still be polling 1 ms before the deadline");
+        await Assert.That(recordingClock.CreatedTimerDueTimes).Contains(deadline)
+            .Because("the deadline must be a timer on the fake clock, not on the wall clock");
+        fakeClock.Advance(deadline - justBeforeDeadline);
+        var response = await invocation.WaitAsync(HangGuard);
 
         await Assert.That(response.Error!.Code).IsEqualTo(CkMethodErrorCodes.MethodTimeout);
         await Assert.That(response.Error.Parameters["timeoutSeconds"]).IsEqualTo("5");
-        await Assert.That(stopwatch.Elapsed).IsLessThan(TimeSpan.FromSeconds(3));
         await Assert.That(_logger.All).Contains("may still finish");
     }
 

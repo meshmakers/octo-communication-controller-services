@@ -11,6 +11,9 @@
   default (nothing changes; every deploy `Enforce` would refuse is logged as a warning naming the rule), `Enforce`
   refuses with the rule in the error and leaves the workload's state alone. No CK change
   (`docs/helm-workload-deploy.md`, "Workload allow-list").
+- AB#10349 Fix (test): `PipelineMethodInvokerTests.APipelineThatOutlivesTheDeadlineIsAMethodTimeout` runs on a
+  `FakeTimeProvider` instead of asserting wall-clock time, so a loaded machine cannot fail it. The clock is
+  advanced to the 1 s deadline and never towards the 5 s method timeout.
 - AB#10359 Fix: `DeployTriggers` and a tenant start set a disabled cron trigger `Undeployed` instead of `Pending`,
   so once it is enabled, the next blueprint update schedules it instead of taking it as paused. `UndeployAll` still
   sets it `Pending`, so a trigger enabled while the tenant is paused stays paused
