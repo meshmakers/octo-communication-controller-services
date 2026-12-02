@@ -92,8 +92,8 @@ Code: `src/CommunicationControllerServices/Methods/Service/`. User guide: `octo-
   (`PipelineDefinitionLimits`, the same limits as the MCP tool): more than 1,000,000 characters (before parsing),
   a YAML document the shared `YamlToJsonConverter` refuses (`YamlDocumentLimitExceededException`: more than 200,000 nodes
   once aliases are expanded, more than 256 levels, a recursive or forward alias - checked before the recursive YAML load,
-  so a deep document cannot overflow the stack), JSON deeper than 64 levels (Newtonsoft's reader limit inside NJsonSchema,
-  which threw into the deploy path before), node lists nested deeper than 24 levels, more than 2,000 nodes. At most 50
+  so a deep document cannot overflow the stack), JSON deeper than 64 levels (the default limit of `JsonDocument.Parse`,
+  which would throw into the deploy path), node lists nested deeper than 24 levels, more than 2,000 nodes. At most 50
   schema findings are returned plus a "... and n more" line. The messages name the limit and never quote the definition.
   A level of If, ForEach or Group adds two JSON levels, a level of Switch four (`cases`, case, `transformations`, node),
   so about 16 nested Switch nodes get the JSON-depth finding before the node-list one; both refuse.
@@ -109,13 +109,24 @@ Code: `src/CommunicationControllerServices/Methods/Service/`. User guide: `octo-
   `CommunicationRepository.ParseTargetPipelineRtIds`. A new reader of a caller-supplied definition calls it first.
   Tests: `Services/AdapterServiceTests/DeployPipelineDefinitionLimitsTests` (flag off, flag on without schema, stored
   definition, data-flow deploy, too many nodes) and `Services/PipelineDefinitionServiceLimitsTests`.
-  🔴 **NJsonSchema 11 does not follow the nested `transformations` reference of the generator's schema** (`$defs`, draft
-  2020-12): a node inside a control node is not validated at deploy, only root-level nodes are. That is why the
-  evaluation is linear here while JsonSchema.Net in the MCP grew about tenfold per nesting level; a validator that starts
-  following the reference must use the MCP's dispatch on `type` (`PipelineSchemaCompiler.Discriminate`) and keep
+  🔴 **The schema evaluation is the MCP's, ported** (JsonSchema.Net, draft 2020-12; `validate_pipeline_definition` of
+  octo-mcp-service gives the same verdict). `PipelineSchemaCompiler` builds the schema into a registry of its own per
+  call (no process-wide retention) and rewrites the generator's node `oneOf` (`$defs/TransformationNode`,
+  `TriggerNode`) into a dispatch on the node's `type` (`Discriminate`), so only the schema of the node's own type is
+  evaluated and the cost stays linear in the nesting of control nodes; a schema that still holds a self-referencing
+  node union (`HasRecursiveUnions`) is evaluated only up to two levels of node lists, deeper definitions are refused
+  with `PIPELINE_DEFINITION_LIMIT_EXCEEDED`. Nested `transformations` and `$ref`s between `$defs` entries (an enum or
+  a record of a node configuration) are followed: NJsonSchema, used before, threw on such a reference, so every
+  definition with such a node failed once `EnablePipelineSchemaValidation` was on, and nested nodes were never
+  validated. The verdict comes from the flag output; only an invalid definition is evaluated again for the findings,
+  each `<instance location>: <message>` (the node path, e.g. `/transformations/1/keys`), without the failing `if` of
+  the dispatch and without applicator summaries (`IncludeApplicatorErrors = false`: no "some properties did not match"
+  on every level above a failing keyword, which also keeps 500 invalid nodes within the allocation budget); an invalid
+  definition always gets at least one finding. Strict node configurations (`additionalProperties: false`, the SDK's `[NodeSchemaStrict]`, e.g.
+  Sort@1 and Take@1) are rejected here for an unknown property; every other node stays lenient. Keep
   `PipelineSchemaValidatorBoundsTests` (4 and 8 nested If@1, time and allocation budget) green. Tests:
   `Services/PipelineSchemaValidatorBoundsTests` (generator-shaped schema in `GeneratorShapedPipelineSchema`, copied from
-  the MCP tests).
+  the MCP tests), `Services/PipelineSchemaValidatorNodeTests` (enum and record `$defs`, strict nodes, node paths).
 - **Move retries.** `MoveToAdapter` with `redeploy: true` redeploys also when the move is a no-op (REST skips it),
   so a retry after a timed-out first call does not report success without the deploy. Tests:
   `CommunicationMethodHostTests.Pipeline` (integration, `AssertNeverEchoed`), `PipelineMethodSupportTests` (unit).

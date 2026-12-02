@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- AB#9943 Fix: the deploy-time pipeline schema validation (`EnablePipelineSchemaValidation`) evaluates with
+  JsonSchema.Net and the MCP server's type dispatch (`PipelineSchemaCompiler`, ported from octo-mcp-service)
+  instead of NJsonSchema, which threw on a `$ref` between `$defs` entries, so every definition with a node that
+  has an enum or a nested record failed, and which never validated nodes inside control nodes. Findings name the
+  node path (`/transformations/1/keys: ...`); strict node configurations such as Sort@1 and Take@1 are rejected for
+  a missing required setting or an unknown property (`docs/ck-method-service-handlers.md`).
 - AB#10359 Fix: `DeployTriggers` and a tenant start set a disabled cron trigger `Undeployed` instead of `Pending`,
   so once it is enabled, the next blueprint update schedules it instead of taking it as paused. `UndeployAll` still
   sets it `Pending`, so a trigger enabled while the tenant is paused stays paused

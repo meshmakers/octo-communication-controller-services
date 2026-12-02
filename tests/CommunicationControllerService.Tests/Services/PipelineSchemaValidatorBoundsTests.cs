@@ -59,13 +59,11 @@ internal class PipelineSchemaValidatorBoundsTests
     [Arguments(8)]
     public async Task NestedIf_DraftInvalidAtTheDeepestLevel_IsValidatedWithinBounds(int depth)
     {
-        // Bounded is what this pins. NJsonSchema 11 does not follow the nested `transformations` reference of the
-        // generator's schema, so an error below the root level is not reported today (separate Bug); a validator
-        // that does follow it must stay within the same bounds.
         var (findings, elapsed, allocated) =
             Measure(GeneratorShapedPipelineSchema.NestedIfDraft(depth, breakInnermost: true));
 
         await Assert.That(findings.Any(f => f.StartsWith(PipelineDefinitionLimits.RefusedCode))).IsFalse();
+        await Assert.That(findings.Any(f => f.Contains("valueText"))).IsTrue();
         await AssertBounded(elapsed, allocated);
     }
 
@@ -74,8 +72,8 @@ internal class PipelineSchemaValidatorBoundsTests
     {
         var (findings, _, _) = Measure(GeneratorShapedPipelineSchema.NestedIfDraft(1, breakInnermost: true));
 
-        await Assert.That(findings).Count().IsEqualTo(1);
-        await Assert.That(findings[0]).Contains("valueText");
+        await Assert.That(findings.Any(f => f.Contains("valueText"))).IsTrue();
+        await Assert.That(findings.All(f => f.StartsWith("/transformations/"))).IsTrue();
     }
 
     // ===== limits before the evaluation =========================================
@@ -137,8 +135,7 @@ internal class PipelineSchemaValidatorBoundsTests
     [Test]
     public async Task DeepJsonOutsideTheNodeLists_IsRefusedAsAFinding()
     {
-        // Deeper than Newtonsoft's reader accepts: without the check NJsonSchema threw a JsonReaderException into the
-        // deploy path.
+        // Deeper than JsonDocument.Parse accepts by default: without the check it would throw into the deploy path.
         var yaml = "transformations:\n  - type: SetPrimitiveValue@1\n    valueText: v\n    extra: " +
                    new string('[', 70) + new string(']', 70) + "\n";
 
@@ -202,7 +199,7 @@ internal class PipelineSchemaValidatorBoundsTests
         var (findings, elapsed, allocated) = Measure(yaml.ToString());
 
         await Assert.That(findings).Count().IsEqualTo(PipelineDefinitionLimits.MaxFindings + 1);
-        await Assert.That(findings[^1]).Contains($"and {500 - PipelineDefinitionLimits.MaxFindings} more findings");
+        await Assert.That(findings[^1]).Contains("more findings (only the first");
         await AssertBounded(elapsed, allocated);
     }
 }
