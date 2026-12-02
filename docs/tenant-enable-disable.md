@@ -143,7 +143,9 @@ jobs, so a cron trigger that came with a blueprint read `Deployed` but never ran
   at the end. A failure to write that state or event is logged and does not stop the loop either.
 - `RemoveScheduleAsync` (`UndeployAll`, and the start of `DeployTriggers`) sets the triggers `Pending` before it
   removes their jobs; when the removal fails, it sets the triggers back to the states they had, so a later blueprint
-  update does not take them as paused.
+  update does not take them as paused. A disabled trigger (`Enabled = false`) is set `Undeployed` instead by
+  `DeployTriggers` and a tenant start, because the rebuild does not schedule it; `UndeployAll` sets it `Pending`
+  with the others, so a trigger enabled while the tenant is paused stays paused.
 - `SetPipelineDebugging` re-pushes the data flow's configuration without scheduling: a debug toggle never touches the
   trigger schedule.
 - `PipelineTrigger.UndeployAll` pauses cron triggers until the next data-flow deploy, `DeployTriggers` or controller
