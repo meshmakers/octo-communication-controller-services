@@ -151,9 +151,12 @@ Hostnames are compared normalised (trimmed, no trailing dot, IDN as punycode, lo
   customer's own) are not reserved, and another tenant's claim on a host reserved for the deploying tenant counts for
   nothing;
 - a workload of another tenant that is not Undeployed or Disabled (`ActiveDeployment.IsActive`: Deployed, Pending, Error
-  - a failed upgrade may still serve its release) serves the host. The only exemption is the platform adapter host
-  `adapter.<platform domain>`, which Adapters (not pools, not applications) of several tenants share, one
-  `/<tenantId>` path each (AB#5300). No creation time decides (a tenant can write it): an Undeployed claim holds
+  - a failed upgrade may still serve its release) serves the host. The only exemptions are the shared adapter
+  hosts, reserved for Adapters (not pools, not applications) that several tenants share, one `/<tenantId>` path
+  each: the platform adapter host `adapter.<platform domain>` and the per-adapter-type hosts
+  `adapter-<type>.<platform domain>` (`adapter-finapi`, `adapter-eda`; exactly one label after `adapter-`, directly
+  under a configured domain - not a customer's domain, not a sub-domain). Another tenant's non-adapter claim there
+  counts for nothing, so a written state cannot take such a host from the adapters of every tenant. No creation time decides (a tenant can write it): an Undeployed claim holds
   nothing, and the first tenant to deploy a free host keeps it;
 - a host does not normalise, `publicUri` is neither `https://<host>` nor a bare host, a host-bearing override is secret, or the
   `ValuesYaml` cannot be read or uses anchors, aliases or merge keys (Helm resolves them, this reader would not), or
@@ -161,8 +164,9 @@ Hostnames are compared normalised (trimmed, no trailing dot, IDN as punycode, lo
 - an ingress annotation would add hosts or server configuration (`server-alias`, any `*-snippet`), in `Values` or
   `ValuesYaml`;
 - another tenant's workloads cannot be read right now;
-- the host is `adapter.<platform domain>` and the workload is no Adapter (also while no adapter serves it yet), or an
-  Adapter there sets its own ingress path or `tenantId` in its values (the `/<tenantId>` path is what tells the
+- the host is a shared adapter host (`adapter.<platform domain>` or `adapter-<type>.<platform domain>`) and the
+  workload is no Adapter (also while no adapter serves it yet), or an Adapter there sets its own ingress path or
+  `tenantId` in its values (the `/<tenantId>` path is what tells the
   tenants on that host apart);
 - a host value has a placeholder that does not resolve, a host override holds a value that is not text, or the
   `ValuesYaml` is longer than 64 KiB or nested deeper than 32 levels (the guard reads every tenant's stored values at
@@ -170,14 +174,14 @@ Hostnames are compared normalised (trimmed, no trailing dot, IDN as punycode, lo
 A `Values` override counts as a host when the last segment of its path, split on every `.` as the operator does,
 contains "host" (`ingress.hostname`, `ingress.hosts[0]`), not a path or pathType below it. An unreadable `ValuesYaml`
 of another tenant's workload keeps that workload's `Hostname` and `Values` claims. **Not enforced:** which chart an
-Adapter on the shared host uses. A platform chart that renders `path: /` (e.g. `octo-mesh-demo-app`,
+Adapter on a shared adapter host (`adapter.<platform domain>` or `adapter-<type>.<platform domain>`) uses. A platform chart that renders `path: /` (e.g. `octo-mesh-demo-app`,
 `octo-mesh-schema-provider`) on an `RtAdapter` would answer for the whole host; the chart choice belongs to the
 workload allow-list below.
 A refusal never changes the workload's state: an Error written there would make the refused claim active and let a
 refused squatter block the real owner. Messages never name the other tenant. The activator's `WorkloadHostnameIndex`
 applies the same rules to routing (`Hostname` only): normalised keys, no route for a reserved host of another tenant,
-and on a host several tenants claim only active claims count: on the adapter host only active adapters count (another
-tenant's application there cannot stop them), otherwise
+and on a host several tenants claim only active claims count: on a shared adapter host only active adapters count
+(another tenant's application there cannot stop them, and a non-adapter is not routed there), otherwise
 the one tenant with an active workload is routed, nobody while several are.
 
 Limits: entity writes (create and update of `Hostname` and values) go through the asset repository, which the
@@ -185,7 +189,9 @@ controller does not see; deploy, reconcile and routing are where a host takes ef
 deployed before this check existed keeps its Ingress until it is undeployed (reconcile re-dispatches only Pending
 workloads); AB#10305 lists such hosts on every cluster. `DeploymentState` is a tenant-writable attribute: a tenant that
 marks its own entity active on another tenant's host can block that tenant's next deploy and its activator route
-(denial of service, not a takeover; reserved data hosts are not affected). **Not covered at all:** a chart that renders
+(denial of service, not a takeover; reserved data hosts and shared adapter hosts are not affected). An application or
+pool deployed on an `adapter-<type>.<platform domain>` host before these hosts were reserved keeps its Ingress, but
+it is no longer routed by the activator and its next deploy is refused; move it to another host. **Not covered at all:** a chart that renders
 Ingress hosts from keys other than `publicUri` and `ingress.*host*`, in particular a chart from a Helm repository the
 tenant registered itself (`RepositoryUrl` comes from the tenant's own entity, no allow list). Such a chart can serve
 any host; this guard does not see it. The workload allow-list below keeps such a repository out once it runs

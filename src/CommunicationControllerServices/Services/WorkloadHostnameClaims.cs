@@ -36,9 +36,11 @@ internal sealed record WorkloadHosts(IReadOnlyList<string> Hosts, string? Error,
 ///             Other domains (a customer's own) are not reserved, and another tenant's claim on a host
 ///             reserved for the deploying tenant counts for nothing.</item>
 ///         <item>A host belongs to at most one tenant: a deploy is refused while a workload of another tenant that is
-///             not Undeployed or Disabled serves it. The only exemption is the platform adapter host
-///             <c>adapter.&lt;configured domain&gt;</c>, which Adapters (not pools, not applications) of several tenants
-///             share, one <c>/&lt;tenantId&gt;</c> ingress path each (AB#5300).</item>
+///             not Undeployed or Disabled serves it. The only exemptions are the shared adapter hosts - the platform
+///             adapter host <c>adapter.&lt;configured domain&gt;</c> and the per-adapter-type hosts
+///             <c>adapter-&lt;type&gt;.&lt;configured domain&gt;</c> - which are reserved for Adapters (not pools, not
+///             applications): Adapters of several tenants share them, one <c>/&lt;tenantId&gt;</c> ingress path
+///             each.</item>
 ///         <item>A workload serves the host of its <c>Hostname</c> and every host its values set: <c>publicUri</c> and any
 ///             key under <c>ingress</c> whose name contains "host", in <c>ValuesYaml</c> and in <c>Values</c> overrides
 ///             (both rank above the operator's context values). <c>publicUri</c> must be exactly
@@ -125,10 +127,35 @@ internal static class WorkloadHostnameClaims
         return reserved is null || string.Equals(reserved, tenantId.ToLowerInvariant(), StringComparison.Ordinal);
     }
 
-    /// <summary>True for <c>adapter.&lt;platform domain&gt;</c>, the one host adapters of several tenants share.</summary>
+    /// <summary>
+    ///     True for a shared adapter host, reserved for adapters: the platform adapter host
+    ///     <c>adapter.&lt;platform domain&gt;</c> or a per-adapter-type host
+    ///     <c>adapter-&lt;type&gt;.&lt;platform domain&gt;</c> (<see cref="IsAdapterTypeHost" />).
+    /// </summary>
     internal static bool IsSharedAdapterHost(string normalizedHost, IReadOnlyList<string> platformDomains) =>
-        normalizedHost.StartsWith(SharedAdapterLabel + ".", StringComparison.Ordinal) &&
-        platformDomains.Contains(normalizedHost[(SharedAdapterLabel.Length + 1)..]);
+        (normalizedHost.StartsWith(SharedAdapterLabel + ".", StringComparison.Ordinal) &&
+         platformDomains.Contains(normalizedHost[(SharedAdapterLabel.Length + 1)..])) ||
+        IsAdapterTypeHost(normalizedHost, platformDomains);
+
+    /// <summary>The first-label prefix of a per-adapter-type shared host (<c>adapter-finapi</c>, <c>adapter-eda</c>).</summary>
+    internal const string AdapterTypeLabelPrefix = SharedAdapterLabel + "-";
+
+    /// <summary>
+    ///     True for <c>adapter-&lt;type&gt;.&lt;platform domain&gt;</c>: a host the adapters of one adapter type share
+    ///     across tenants, one <c>/&lt;tenantId&gt;</c> ingress path each - exactly one label after <c>adapter-</c>,
+    ///     directly under a configured platform domain.
+    /// </summary>
+    internal static bool IsAdapterTypeHost(string normalizedHost, IReadOnlyList<string> platformDomains)
+    {
+        var dot = normalizedHost.IndexOf('.');
+        if (dot <= AdapterTypeLabelPrefix.Length)
+        {
+            return false;
+        }
+
+        return normalizedHost.StartsWith(AdapterTypeLabelPrefix, StringComparison.Ordinal) &&
+               platformDomains.Contains(normalizedHost[(dot + 1)..]);
+    }
 
     /// <summary>
     ///     True when <paramref name="claim" /> may serve <paramref name="normalizedHost" /> next to
@@ -137,9 +164,10 @@ internal static class WorkloadHostnameClaims
     internal static bool MayHold(HostnameClaim claim, IEnumerable<HostnameClaim> others, string normalizedHost,
         IReadOnlyList<string> platformDomains)
     {
-        // The platform adapter host belongs to the adapters, also while it is free: an adapter may share it with other
+        // A shared adapter host belongs to the adapters, also while it is free: an adapter may share it with other
         // tenants' adapters, another tenant's non-adapter claim there (refused at its own deploy, or a written state)
-        // counts for nothing, and a non-adapter may never take it (AB#10305 follow-up).
+        // counts for nothing - so a written state cannot take the host from every tenant's adapters - and a
+        // non-adapter may never take it.
         if (IsSharedAdapterHost(normalizedHost, platformDomains))
         {
             return claim.IsAdapter;

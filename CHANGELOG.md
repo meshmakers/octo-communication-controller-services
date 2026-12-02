@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- AB#10400 Fix (hostname guard): the per-adapter-type hosts `adapter-<type>.<platform domain>` (`adapter-finapi`,
+  `adapter-eda`; one `/<tenantId>` ingress path per tenant, AB#5300 layout) are shared adapter hosts again, with the
+  rules of `adapter.<platform domain>`: reserved for Adapters, a non-adapter (application, pool) is refused there at
+  deploy, another tenant's non-adapter claim counts for nothing (a written `Deployed` state cannot take the host from
+  every tenant's adapters), the activator routes only adapters there, and an Adapter there must not set its own
+  ingress path or `tenantId`. Since r3.5.91 (AB#10305) the activator index dropped every claim on these hosts
+  ("nobody is routed"), so a hibernated OnDemand FinAPI adapter could not be woken, and the deploy guard refused a
+  second tenant's adapter. Exactly one label after `adapter-`, directly under a configured platform domain; every
+  other host keeps the one-tenant rule. An application or pool already on such a host loses its activator route and
+  its next deploy is refused (`docs/helm-workload-deploy.md`).
 - AB#10383 Fix (test): unit tests that failed on a loaded machine no longer depend on real time or on each other.
   `LeaseSchedulerService` reads its clock from an optional `TimeProvider` (the registered
   `TimeProvider.System` in the service, the system clock by default outside DI), and its tests advance a fixed clock instead of waiting. `PipelineMethodInvokerTests` run on
