@@ -760,7 +760,8 @@ internal class TriggerManagementService(
 
                 var hasRemainingDeployedPipeline = triggeredPipelines.Any(pipeline =>
                     !pipelineRtIds.Contains(pipeline.RtId) && IsNotUndeployed(pipeline));
-                if (!hasRemainingDeployedPipeline)
+                var isPaused = pipelineTrigger.DeploymentState == RtDeploymentStateEnum.Paused;
+                if (!hasRemainingDeployedPipeline && !isPaused)
                 {
                     await communicationRepository.SetPipelineTriggerDeploymentStateAsync(tenantId,
                         pipelineTrigger.RtId, RtDeploymentStateEnum.Undeployed);

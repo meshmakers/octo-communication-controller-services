@@ -163,6 +163,19 @@ internal class PausedTriggerStateTests : TriggerManagementServiceTestsBase
     }
 
     [Test]
+    public async Task UndeployDataFlow_CancelsTheJobsButKeepsThePause()
+    {
+        _trigger.DeploymentState = RtDeploymentStateEnum.Paused;
+
+        await TriggerManagementService.UnschedulePipelinesAsync(TenantId, [_pipeline.RtId]);
+
+        using var _ = Assert.Multiple();
+        await DistributionEventHubService.Received().CancelScheduledRecurringSendAsync(
+            Arg.Is<string>(scheduleId => scheduleId.StartsWith(_trigger.RtId.ToString())), Arg.Any<string>());
+        await Assert.That(_trigger.DeploymentState).IsEqualTo(RtDeploymentStateEnum.Paused);
+    }
+
+    [Test]
     public async Task DeployTriggers_SetsTheTriggerPendingWhileTheRebuildRuns()
     {
         _trigger.DeploymentState = RtDeploymentStateEnum.Deployed;
