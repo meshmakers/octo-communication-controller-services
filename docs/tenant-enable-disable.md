@@ -141,6 +141,9 @@ jobs, so a cron trigger that came with a blueprint read `Deployed` but never ran
 - A trigger that fails to schedule does not stop the others, in `SchedulePipelinesAsync` and `UpdateScheduleAsync`
   alike: it is set `Error` first, then an error event naming it is stored, the loop goes on, and the call throws once
   at the end. A failure to write that state or event is logged and does not stop the loop either.
+- `RemoveScheduleAsync` (`UndeployAll`, and the start of `DeployTriggers`) sets the triggers `Pending` before it
+  removes their jobs; when the removal fails, it sets the triggers back to the states they had, so a later blueprint
+  update does not take them as paused.
 - `SetPipelineDebugging` re-pushes the data flow's configuration without scheduling: a debug toggle never touches the
   trigger schedule.
 - `PipelineTrigger.UndeployAll` pauses cron triggers until the next data-flow deploy, `DeployTriggers` or controller

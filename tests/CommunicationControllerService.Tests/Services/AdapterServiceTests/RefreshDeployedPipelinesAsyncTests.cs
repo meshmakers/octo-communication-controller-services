@@ -515,6 +515,23 @@ internal class RefreshDeployedPipelinesAsyncTests : AdapterServiceTestsBase
 
     [Test]
     [SuppressMessage("Non-substitutable member", "NS1004:Argument matcher used with a non-virtual member of a class.")]
+    public async Task ReschedulingFailsTwice_SetsTheTriggersThatAreNotPausedToError()
+    {
+        var rtDataFlow = RtEntityCreator.CreateDataFlow();
+        var running = RtEntityCreator.CreatePipeline(OldDefinition);
+        await ArrangeAdapterRunningAsync(ConnectionId, rtDataFlow, running, "adapter-json", running);
+        IReadOnlySet<OctoObjectId> pausedTriggerRtIds = new HashSet<OctoObjectId> { OctoObjectId.GenerateNewId() };
+        TriggerManagementService.GetPausedTriggerRtIdsAsync(TenantId).Returns(pausedTriggerRtIds);
+        TriggerManagementService.UpdateScheduleAsync(TenantId, Arg.Any<IReadOnlySet<OctoObjectId>>())
+            .ThrowsAsync(new InvalidOperationException("repository unreachable"));
+
+        await AdapterService.RefreshDeployedPipelinesAsync(TenantId);
+
+        await TriggerManagementService.Received(1).SetUnpausedTriggersErrorAsync(TenantId, pausedTriggerRtIds);
+    }
+
+    [Test]
+    [SuppressMessage("Non-substitutable member", "NS1004:Argument matcher used with a non-virtual member of a class.")]
     public async Task PausedTriggersCannotBeRead_LeavesTheScheduleAsItWas_AndNamesDeployTriggers()
     {
         var rtDataFlow = RtEntityCreator.CreateDataFlow();

@@ -456,6 +456,45 @@ internal class PipelineScheduleTests : TriggerManagementServiceTestsBase
     }
 
     [Test]
+    public async Task UpdateScheduleAsync_EverySchedulingAttemptFailingNextToAnUndeployedOnlyTrigger_IsAFailedRebuild()
+    {
+        var undeployedOnlyTrigger = RtEntityCreator.CreatePipelineTrigger();
+        var undeployedPipeline = RtEntityCreator.CreatePipeline();
+        undeployedPipeline.DeploymentState = RtDeploymentStateEnum.Undeployed;
+        ArrangeTriggers((_deployedFlowTrigger, [_deployedFlowPipeline]), (_otherFlowTrigger, [_otherFlowPipeline]),
+            (undeployedOnlyTrigger, [undeployedPipeline]));
+        ArrangeSchedulingFailsFor(_deployedFlowTrigger, _deployedFlowPipeline);
+        ArrangeSchedulingFailsFor(_otherFlowTrigger, _otherFlowPipeline);
+
+        var thrown = await Assert.That(async () => await TriggerManagementService.UpdateScheduleAsync(TenantId))
+            .Throws<TriggerManagementServiceException>();
+
+        await Assert.That(thrown!.SomeTriggersNotScheduled).IsFalse();
+    }
+
+    [Test]
+    public async Task RemoveScheduleAsync_TheJobsCannotBeRemoved_RestoresTheTriggerStatesBeforePending()
+    {
+        _deployedFlowTrigger.DeploymentState = RtDeploymentStateEnum.Deployed;
+        CommunicationRepository.GetTriggersAsync(TenantId).Returns([_deployedFlowTrigger]);
+        RemoveRecurringJobsCommandClient.GetResponseWithRetry<GenericCommandResponse>(
+                Arg.Any<RemoveRecurringJobsByScheduleGroupRequest>(), Arg.Any<int>(), Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>(), Arg.Any<TimeSpan?>())
+            .ThrowsAsync(new InvalidOperationException("scheduler unreachable"));
+
+        await Assert.That(async () => await TriggerManagementService.RemoveScheduleAsync(TenantId))
+            .Throws<TriggerManagementServiceException>();
+
+        Received.InOrder(() =>
+        {
+            CommunicationRepository.SetPipelineTriggerDeploymentStateAsync(TenantId, _deployedFlowTrigger.RtId,
+                RtDeploymentStateEnum.Pending);
+            CommunicationRepository.SetPipelineTriggerDeploymentStateAsync(TenantId, _deployedFlowTrigger.RtId,
+                RtDeploymentStateEnum.Deployed);
+        });
+    }
+
+    [Test]
     public async Task GetPausedTriggerRtIdsAsync_ReturnsOnlyThePendingTriggers()
     {
         _deployedFlowTrigger.DeploymentState = RtDeploymentStateEnum.Deployed;

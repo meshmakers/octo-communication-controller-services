@@ -366,13 +366,15 @@ internal class TriggerManagementService(
     {
         logger.LogInformation("[{TenantId}] Removing triggers of tenant", tenantId);
 
+        var statesBeforePending = new Dictionary<OctoObjectId, RtDeploymentStateEnum>();
         try
         {
-            var r = await communicationRepository.GetTriggersAsync(tenantId);
-            foreach (var rtPipelineTrigger in r)
+            var triggers = await communicationRepository.GetTriggersAsync(tenantId);
+            foreach (var rtPipelineTrigger in triggers)
             {
                 await communicationRepository.SetPipelineTriggerDeploymentStateAsync(tenantId,
                     rtPipelineTrigger.RtId, RtDeploymentStateEnum.Pending);
+                statesBeforePending[rtPipelineTrigger.RtId] = rtPipelineTrigger.DeploymentState;
             }
 
             await RemoveScheduleGroupAsync(tenantId);
@@ -381,7 +383,42 @@ internal class TriggerManagementService(
         }
         catch (Exception e)
         {
+            await RestoreTriggerStatesAsync(tenantId, statesBeforePending);
             throw TriggerManagementServiceException.RemoveScheduleFailed(tenantId, e);
+        }
+    }
+
+    private async Task RestoreTriggerStatesAsync(string tenantId,
+        IReadOnlyDictionary<OctoObjectId, RtDeploymentStateEnum> statesToRestore)
+    {
+        foreach (var (triggerRtId, previousState) in statesToRestore)
+        {
+            await SetTriggerStateBestEffortAsync(tenantId, triggerRtId, previousState);
+        }
+    }
+
+    public async Task SetUnpausedTriggersErrorAsync(string tenantId, IReadOnlySet<OctoObjectId> pausedTriggerRtIds)
+    {
+        var triggers = await communicationRepository.GetTriggersAsync(tenantId);
+        var unpausedTriggers = triggers.Where(trigger => !pausedTriggerRtIds.Contains(trigger.RtId));
+        foreach (var unpausedTrigger in unpausedTriggers)
+        {
+            await SetTriggerStateBestEffortAsync(tenantId, unpausedTrigger.RtId, RtDeploymentStateEnum.Error);
+        }
+    }
+
+    private async Task SetTriggerStateBestEffortAsync(string tenantId, OctoObjectId triggerRtId,
+        RtDeploymentStateEnum deploymentState)
+    {
+        try
+        {
+            await communicationRepository.SetPipelineTriggerDeploymentStateAsync(tenantId, triggerRtId,
+                deploymentState);
+        }
+        catch (Exception stateWriteFailure)
+        {
+            logger.LogError(stateWriteFailure, "[{TenantId}] Trigger '{TriggerRtId}' could not be set to {State}",
+                tenantId, triggerRtId, deploymentState);
         }
     }
 
@@ -437,10 +474,13 @@ internal class TriggerManagementService(
             LogPausedTriggersKept(tenantId, pipelineTriggerKeyValues.Count - triggersToSchedule.Count);
             scheduledTriggerCount = triggersToSchedule.Count;
             var triggerFailures = new List<Exception>();
+            var schedulingAttemptCount = 0;
+            var failedSchedulingAttemptCount = 0;
 
             foreach (var pipelineTriggerKeyValue in triggersToSchedule)
             {
                 var pipelineTrigger = pipelineTriggerKeyValue.Key;
+                var schedulingAttempted = false;
                 try
                 {
                     if (pipelineTriggerKeyValue.Value.Count == 0)
@@ -466,10 +506,17 @@ internal class TriggerManagementService(
                         continue;
                     }
 
+                    schedulingAttempted = true;
+                    schedulingAttemptCount++;
                     await ScheduleTriggerAsync(tenantId, scheduleGroup, pipelineTrigger, deployedPipelines);
                 }
                 catch (Exception e)
                 {
+                    if (schedulingAttempted)
+                    {
+                        failedSchedulingAttemptCount++;
+                    }
+
                     await RecordTriggerFailureAsync(tenantId, pipelineTrigger, e, triggerFailures);
                 }
             }
@@ -477,8 +524,9 @@ internal class TriggerManagementService(
             if (triggerFailures.Count > 0)
             {
                 var failureSummary = CreateTriggerFailureSummary(triggersToSchedule.Count, triggerFailures);
-                var everyTriggerFailed = triggerFailures.Count == triggersToSchedule.Count;
-                if (everyTriggerFailed)
+                var everySchedulingAttemptFailed =
+                    schedulingAttemptCount > 0 && failedSchedulingAttemptCount == schedulingAttemptCount;
+                if (everySchedulingAttemptFailed)
                 {
                     throw failureSummary;
                 }

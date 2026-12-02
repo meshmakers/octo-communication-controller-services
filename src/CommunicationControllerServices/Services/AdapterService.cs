@@ -1029,10 +1029,25 @@ internal class AdapterService(
                 Logger.Error(e,
                     "[{TenantId}] Rescheduling the cron triggers after the pipeline refresh failed twice; " +
                     "the cron triggers have no jobs until DeployTriggers runs", tenantId);
+                await MarkUnpausedTriggersErrorAsync(tenantId, pausedTriggerRtIds);
                 await StoreRescheduleFailedEventAsync(tenantId,
                     "Rescheduling the cron triggers after a blueprint update failed twice. " +
                     "Run DeployTriggers to restore the schedule.");
             }
+        }
+    }
+
+    private async Task MarkUnpausedTriggersErrorAsync(string tenantId, IReadOnlySet<OctoObjectId> pausedTriggerRtIds)
+    {
+        try
+        {
+            await WithTriggerManagementAsync(triggerManagement =>
+                triggerManagement.SetUnpausedTriggersErrorAsync(tenantId, pausedTriggerRtIds));
+        }
+        catch (Exception e)
+        {
+            Logger.Error(e, "[{TenantId}] The cron triggers could not be set to Error after the failed reschedule",
+                tenantId);
         }
     }
 
