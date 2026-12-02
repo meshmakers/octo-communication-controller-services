@@ -277,11 +277,13 @@ internal class PipelineMethodInvokerTests
         fakeClock.Advance(justBeforeDeadline);
         firstPollResult.SetResult(RtEntityCreator.CreatePipelineExecution(_executionId.ToString()));
         await secondPoll.Task.WaitAsync(HangGuard);
-        var answeredBeforeDeadline = invocation.IsCompleted;
+        await Assert.That(invocation.IsCompleted).IsFalse()
+            .Because("the invoker must still be polling 1 ms before the deadline");
         fakeClock.Advance(deadline - justBeforeDeadline);
-        var response = await invocation.WaitAsync(HangGuard);
+        await Assert.That(invocation.IsCompleted).IsTrue()
+            .Because("the deadline must fire on the fake clock, not on the wall clock");
+        var response = await invocation;
 
-        await Assert.That(answeredBeforeDeadline).IsFalse();
         await Assert.That(response.Error!.Code).IsEqualTo(CkMethodErrorCodes.MethodTimeout);
         await Assert.That(response.Error.Parameters["timeoutSeconds"]).IsEqualTo("5");
         await Assert.That(_logger.All).Contains("may still finish");
