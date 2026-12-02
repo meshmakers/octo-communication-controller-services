@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text.Json.Nodes;
 using Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Helper;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Methods;
@@ -30,10 +29,17 @@ internal class PipelineMethodInvokerTests
     private readonly ITriggerManagementService _trigger = Substitute.For<ITriggerManagementService>();
     private readonly CapturingLogger<PipelineMethodInvoker> _logger = new();
     private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(30);
+    private static readonly DateTimeOffset FakeStart = new(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+    /// <summary>
+    ///     The invoker's clock. It moves only when a test advances it, so no deadline passes while a test runs unless
+    ///     the test lets it.
+    /// </summary>
+    private readonly FakeTimeProvider _clock = new(FakeStart);
 
     private readonly IOptions<PipelineMethodOptions> _options = Options.Create(new PipelineMethodOptions
     {
-        PollInterval = TimeSpan.FromMilliseconds(5), MaxPollInterval = TimeSpan.FromMilliseconds(20)
+        PollInterval = TimeSpan.Zero, MaxPollInterval = TimeSpan.Zero
     });
     private readonly PipelineMethodHandlerInstance _instance;
     private readonly PipelineMethodInvoker _invoker;
@@ -42,8 +48,8 @@ internal class PipelineMethodInvokerTests
 
     public PipelineMethodInvokerTests()
     {
-        _instance = new PipelineMethodHandlerInstance(_options, TimeProvider.System);
-        _invoker = CreateInvoker(TimeProvider.System);
+        _instance = new PipelineMethodHandlerInstance(_options, _clock);
+        _invoker = CreateInvoker(_clock);
 
         _catalog.IsTenantEnabled(TenantId).Returns(true);
         ArrangeMethod(Method());
@@ -61,6 +67,14 @@ internal class PipelineMethodInvokerTests
         return new PipelineMethodInvoker(_catalog, _repository, services, _instance, options ?? _options,
             timeProvider, Kit.Validator, _logger);
     }
+
+    /// <summary>A request whose deadline is <paramref name="deadlineSeconds" /> after the fake clock's now.</summary>
+    private CkMethodRequest Request(string parametersJson = "{\"version\":\"1.2.3\"}", int deadlineSeconds = 5,
+        string? token = ValidToken, Guid? invocationId = null, string methodId = MethodId) =>
+        PipelineMethodTestSupport.Request(parametersJson, deadlineSeconds, token, invocationId, methodId) with
+        {
+            DeadlineUtc = _clock.GetUtcNow().UtcDateTime.AddSeconds(deadlineSeconds)
+        };
 
     private void ArrangeMethod(PipelineMethodDefinition method) => _catalog.Find(TenantId, MethodId).Returns(method);
 
@@ -303,12 +317,12 @@ internal class PipelineMethodInvokerTests
     public async Task ADeadlineThatPassesDuringThePipelineLookupIsAMethodTimeoutAndNothingIsStarted()
     {
         // a slow store with a short deadline: the call must neither throw nor start the pipeline
-        _repository.GetPipelineByWellKnownNameAsync(TenantId, MethodId).Returns<Task<RtPipeline?>>(async _ =>
+        _repository.GetPipelineByWellKnownNameAsync(TenantId, MethodId).Returns(_ =>
         {
-            await Task.Delay(400);
-            return _pipeline;
+            _clock.Advance(TimeSpan.FromMilliseconds(400));
+            return Task.FromResult<RtPipeline?>(_pipeline);
         });
-        var request = Request() with { DeadlineUtc = DateTime.UtcNow.AddMilliseconds(150) };
+        var request = Request() with { DeadlineUtc = _clock.GetUtcNow().UtcDateTime.AddMilliseconds(150) };
 
         var response = await _invoker.InvokeAsync(request);
 
@@ -321,14 +335,14 @@ internal class PipelineMethodInvokerTests
     public async Task WithoutADeployedPipelineTheAnswerIsHandlerNotAvailableAtOnce()
     {
         _repository.GetPipelineByWellKnownNameAsync(TenantId, MethodId).Returns((RtPipeline?)null);
-        var stopwatch = Stopwatch.StartNew();
 
-        var response = await _invoker.InvokeAsync(Request());
+        // the fake clock never reaches the deadline, so an invoker that waited for it would hang here
+        var response = await _invoker.InvokeAsync(Request()).WaitAsync(HangGuard);
 
         await Assert.That(response.Error!.Code).IsEqualTo(CkMethodErrorCodes.MethodHandlerNotAvailable);
         await Assert.That(response.Error.Parameters["reason"]).IsEqualTo("pipeline-not-deployed");
-        await Assert.That(stopwatch.Elapsed).IsLessThan(TimeSpan.FromSeconds(1));
         await _trigger.DidNotReceiveWithAnyArgs().StartExecutePipelineAsync(default!, default!, default);
+        await _repository.DidNotReceiveWithAnyArgs().GetPipelineExecutionAsync(default!, default!);
     }
 
     [Test]
@@ -522,9 +536,12 @@ internal class PipelineMethodInvokerTests
     [Test]
     public async Task TheCallersOwnCancellationSurfacesAsCancellation()
     {
+        using var cts = new CancellationTokenSource();
         _repository.GetPipelineExecutionAsync(TenantId, _executionId.ToString()).Returns(_ =>
-            Task.FromResult<RtPipelineExecution?>(RtEntityCreator.CreatePipelineExecution(_executionId.ToString())));
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+        {
+            cts.Cancel();
+            return Task.FromResult<RtPipelineExecution?>(RtEntityCreator.CreatePipelineExecution(_executionId.ToString()));
+        });
 
         await Assert.That(async () => await _invoker.InvokeAsync(Request(deadlineSeconds: 30), cts.Token))
             .Throws<OperationCanceledException>();

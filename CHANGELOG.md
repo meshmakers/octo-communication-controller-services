@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- AB#10383 Fix (test): unit tests that failed on a loaded machine no longer depend on real time or on each other.
+  `LeaseSchedulerService` reads its clock from an optional `TimeProvider` (system clock by default, no
+  registration needed), and its tests advance a fixed clock instead of waiting. `PipelineMethodInvokerTests` run on
+  a `FakeTimeProvider` with deadlines from that clock. Every test that swaps the NLog configuration uses the one
+  `NotInParallel` key `nameof(NLog.LogManager)`. `PipelineSchemaValidatorBoundsTests` keep the allocation budget
+  and use a 60 s runaway guard instead of a 10 s wall-clock budget.
 - AB#10274 Fix (security, pieces B and D): a workload allow-list per cluster. Every workload deploy (Deploy-1, REST,
   starter, pending re-dispatch) is checked, right before the operator is told, against controller configuration
   `WorkloadAllowList` (helm values `services.communication.workloadAllowList`): the resolved Helm repository URL must be
