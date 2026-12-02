@@ -216,7 +216,7 @@ repository entity cannot widen them:
   projects. A YAML null (`~`, `null`) counts as `""`, as Helm deletes such a key. A tag or digest alone changes no
   identity; only `pullSecrets`, `imagePullSecrets`, `pullPolicy` and `imagePullPolicy` keys are skipped. Refused as
   unreadable (fail closed): a secret override on an image path, an empty registry key without a repository (it clears
-  the cluster's registry), a `ValuesYaml` above 64 KiB, deeper than 32 levels, with more than one document, duplicate
+  the cluster's registry), a registry value that is no registry host or a boolean or number for Helm (`false`, `0e0`; a chart would skip it), a `ValuesYaml` above 64 KiB, deeper than 32 levels, with more than one document, duplicate
   keys, anchors, aliases, merge keys or explicit tags other than a string tag (Helm decodes `!!binary` keys), or one
   that cannot be parsed.
 - `ClusterSecretCharts`: `ReceivesClusterSecrets = true` only for a listed (repository URL, chart name) pair; adapter

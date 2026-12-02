@@ -195,6 +195,10 @@ internal class WorkloadAllowListTests
     [Arguments("off")]
     [Arguments("0")]
     [Arguments("true")]
+    [Arguments("0e0")]
+    [Arguments("0X0")]
+    [Arguments("0_0")]
+    [Arguments("registry")]
     public async Task AbuseCase2_BooleanOrNumberRegistry_IsRefused(string literal)
     {
         // Helm reads these as a boolean or number: the chart skips a false registry and renders evil.io/x.
@@ -203,16 +207,18 @@ internal class WorkloadAllowListTests
 
         var violations = Check(Deploy($"image:\n  privateRegistry: {literal}\n  repository: evil.io/x\n"), options);
 
-        await Assert.That(violations.Select(v => v.Detail)).Contains(d => d.Contains("must be text"));
+        await Assert.That(violations.Select(v => v.Detail))
+            .Contains(d => d.Contains("must be text") || d.Contains("is not a registry host"));
     }
 
     [Test]
     public async Task NonSpecificTaggedNull_IsReadAsText()
     {
-        // `! null` is the string "null" for Helm, so the chart renders null/meshmakers/x - a Docker Hub namespace.
+        // `! null` is the string "null" for Helm (the chart would render null/meshmakers/x), not a cleared registry: it is
+        // read as the text "null", which is no registry host.
         var violations = Check(Deploy("image:\n  privateRegistry: ! null\n  repository: meshmakers/x\n"));
 
-        await Assert.That(violations.Single().Detail).Contains("null/meshmakers/x");
+        await Assert.That(violations.Single().Detail).Contains("the value 'null' at 'image.privateRegistry' is not a registry host");
     }
 
     [Test]

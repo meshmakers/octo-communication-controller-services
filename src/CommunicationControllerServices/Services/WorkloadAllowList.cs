@@ -386,7 +386,7 @@ internal static class WorkloadAllowList
 
     private static bool IsBooleanOrNumber(string text) =>
         BooleanLiterals.Contains(text) ||
-        Regex.IsMatch(text, @"^[-+]?(0b[01_]+|0x[0-9a-fA-F_]+|0o?[0-7_]+|[0-9][0-9_]*|([0-9][0-9_]*)?\.[0-9_]*([eE][-+]?[0-9]+)?|\.(inf|Inf|INF)|\.(nan|NaN|NAN))$");
+        Regex.IsMatch(text, @"^[-+]?(0[bB][01_]+|0[xX][0-9a-fA-F_]+|0[oO]?[0-7_]+|[0-9][0-9_]*|[0-9][0-9_]*[eE][-+]?[0-9]+|([0-9][0-9_]*)?\.[0-9_]*([eE][-+]?[0-9]+)?|\.(inf|Inf|INF)|\.(nan|NaN|NAN))$");
 
     private static bool UsesExplicitTags(YamlNode node, int depth)
     {
@@ -594,6 +594,14 @@ internal static class WorkloadAllowList
 
                 foreach (var registry in composed)
                 {
+                    // A registry value that is no registry host (0e0, 0X0, true, …) may be falsy for Helm, so the chart
+                    // would skip it and render the repository alone: refuse it instead of composing a harmless name.
+                    if (NormalizeRegistryEntry(registry.Value) == null)
+                    {
+                        violations.Add($"the value '{registry.Value!.Trim()}' at '{registry.Path}' is not a registry host");
+                        continue;
+                    }
+
                     CheckReference($"{registry.Value!.Trim().TrimEnd('/')}/{repository.Value!.Trim().TrimStart('/')}",
                         $"{registry.Path} + {repository.Path}", violations, registries);
                 }
