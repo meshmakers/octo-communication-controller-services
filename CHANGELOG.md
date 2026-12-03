@@ -8,7 +8,10 @@
   has an enum or a nested record failed, and which never validated nodes inside control nodes. Every node list the
   schema refers to `TransformationNode` is now followed, including Switch@1 cases and default with the SDK that
   generates them that way. Findings name the node path (`/transformations/1/keys: ...`); strict node configurations such as Sort@1 and Take@1 are rejected for
-  a missing required setting or an unknown property (`docs/ck-method-service-handlers.md`).
+  a missing required setting or an unknown property (`docs/ck-method-service-handlers.md`). A finding never quotes a
+  value of the definition (`minimum`, `maximum`, `multipleOf` and the like name the keyword only), an adapter schema
+  that cannot be built or evaluated gives one fixed finding instead of an exception, and a schema with a
+  self-referencing union also refuses JSON nested more than 12 levels deep.
 - AB#10400 Fix (hostname guard): the per-adapter-type hosts `adapter-<type>.<platform domain>` (`adapter-finapi`,
   `adapter-eda`; one `/<tenantId>` ingress path per tenant, AB#5300 layout) are shared adapter hosts again, with the
   rules of `adapter.<platform domain>`: reserved for Adapters, a non-adapter (application, pool) is refused there at

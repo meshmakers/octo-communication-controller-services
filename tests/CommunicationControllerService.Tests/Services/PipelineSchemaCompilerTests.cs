@@ -1,4 +1,6 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
+using Json.Schema;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
 
 namespace Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Services;
@@ -34,6 +36,19 @@ internal class PipelineSchemaCompilerTests
             "default": { "type": "array", "items": { "$ref": "#/$defs/TransformationNode" } } } }
         ] }
         """;
+
+    [Test]
+    public async Task Compile_LeavesNoSchemaInTheGlobalRegistry()
+    {
+        using var definition = JsonDocument.Parse("""{ "transformations": [ { "type": "A@1" } ] }""");
+        for (var call = 0; call < 3; call++)
+        {
+            var compiled = PipelineSchemaCompiler.Compile(GeneratorShapedPipelineSchema.Build());
+            compiled.Schema.Evaluate(definition.RootElement);
+
+            await Assert.That(SchemaRegistry.Global.Get(compiled.Schema.BaseUri)).IsNull();
+        }
+    }
 
     [Test]
     public async Task Discriminate_GeneratorUnion_BecomesADispatchOnType()

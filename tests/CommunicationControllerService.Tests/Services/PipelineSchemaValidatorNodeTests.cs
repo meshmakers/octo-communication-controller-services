@@ -242,6 +242,151 @@ internal class PipelineSchemaValidatorNodeTests
         await Assert.That(errors.All(e => e.StartsWith("/transformations/1"))).IsTrue();
     }
 
+    private const string SchemaWithARecursiveSwitchUnion = """
+    {
+      "type": "object",
+      "properties": { "transformations": { "type": "array", "items": { "$ref": "#/$defs/TransformationNode" } } },
+      "$defs": {
+        "TransformationNode": { "oneOf": [
+          { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "a" },
+            "cases": { "type": "array", "items": { "$ref": "#/$defs/SwitchCase" } },
+            "default": { "type": "array", "items": { "$ref": "#/$defs/TransformationNode" } } } },
+          { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "b" },
+            "cases": { "type": "array", "items": { "$ref": "#/$defs/SwitchCase" } },
+            "default": { "type": "array", "items": { "$ref": "#/$defs/TransformationNode" } } } }
+        ] },
+        "SwitchCase": { "type": "object",
+          "properties": { "transformations": { "type": "array", "items": { "$ref": "#/$defs/TransformationNode" } } } }
+      }
+    }
+    """;
+
+    private const string SwitchCaseThenDefault = """
+        { "transformations": [ { "kind": "a",
+            "cases": [ { "transformations": [ { "kind": "b", "default": [ { "kind": "a" } ] } ] } ] } ] }
+        """;
+
+    [Test]
+    public async Task SchemaWithARecursiveUnion_DefinitionNestedThreeListsThroughSwitchCasesAndDefault_IsRefused()
+    {
+        var errors = _validator.Validate(SwitchCaseThenDefault, SchemaWithARecursiveSwitchUnion);
+
+        await Assert.That(errors).Count().IsEqualTo(1);
+        await Assert.That(errors[0]).StartsWith(PipelineDefinitionLimits.RefusedCode);
+        await Assert.That(errors[0])
+            .Contains($"node lists nested more than {PipelineSchemaValidator.MaxDepthForRecursiveUnions}");
+    }
+
+    [Test]
+    public async Task SchemaWithARecursiveUnion_DefinitionNestedTwoListsThroughASwitchCase_IsEvaluated()
+    {
+        var errors = _validator.Validate("""
+            { "transformations": [ { "kind": "a", "cases": [ { "transformations": [ { "kind": "b" } ] } ] } ] }
+            """, SchemaWithARecursiveSwitchUnion);
+
+        await Assert.That(errors).IsEmpty();
+    }
+
+    private const string SchemaWithARecursiveConfigUnion = """
+    {
+      "type": "object",
+      "properties": { "transformations": { "type": "array", "items": { "$ref": "#/$defs/Node" } } },
+      "$defs": {
+        "Node": { "type": "object", "properties": { "expression": { "$ref": "#/$defs/Expression" } } },
+        "Expression": { "oneOf": [
+          { "type": "object", "required": ["left"], "properties": { "left": {}, "next": { "$ref": "#/$defs/Expression" } } },
+          { "type": "object", "required": ["right"], "properties": { "right": {}, "next": { "$ref": "#/$defs/Expression" } } }
+        ] }
+      }
+    }
+    """;
+
+    private static string NestedExpression(int depth)
+    {
+        var expression = """{ "left": 1 }""";
+        for (var level = 1; level < depth; level++)
+        {
+            expression = $$"""{ "left": 1, "next": {{expression}} }""";
+        }
+
+        return $$"""{ "transformations": [ { "expression": {{expression}} } ] }""";
+    }
+
+    [Test]
+    public async Task SchemaWithARecursiveConfigUnion_DefinitionNestedDeepInJsonWithinOneNodeList_IsRefused()
+    {
+        var errors = _validator.Validate(NestedExpression(20), SchemaWithARecursiveConfigUnion);
+
+        await Assert.That(errors).Count().IsEqualTo(1);
+        await Assert.That(errors[0]).StartsWith(PipelineDefinitionLimits.RefusedCode);
+        await Assert.That(errors[0])
+            .Contains($"JSON nested more than {PipelineSchemaValidator.MaxJsonDepthForRecursiveUnions} levels");
+    }
+
+    [Test]
+    public async Task SchemaWithARecursiveConfigUnion_ShallowDefinition_IsEvaluated()
+    {
+        await Assert.That(_validator.Validate(NestedExpression(3), SchemaWithARecursiveConfigUnion)).IsEmpty();
+
+        var errors = _validator.Validate(NestedExpression(3).Replace("\"left\"", "\"middle\""),
+            SchemaWithARecursiveConfigUnion);
+        await Assert.That(errors).IsNotEmpty();
+        await Assert.That(errors.Any(e => e.StartsWith(PipelineDefinitionLimits.RefusedCode))).IsFalse();
+    }
+
+    private const string SchemaWithValueConstraints = """
+    {
+      "type": "object",
+      "properties": { "transformations": { "type": "array", "items": { "type": "object", "properties": {
+        "atLeast": { "type": "integer", "minimum": 10 },
+        "atMost": { "type": "integer", "maximum": 10 },
+        "above": { "type": "integer", "exclusiveMinimum": 10 },
+        "below": { "type": "integer", "exclusiveMaximum": 10 },
+        "step": { "type": "integer", "multipleOf": 7 },
+        "choice": { "enum": ["Ascending", "Descending"] },
+        "fixed": { "const": "Fixed" },
+        "shape": { "type": "string", "pattern": "^[a-z]{3}$" },
+        "long": { "type": "string", "minLength": 64 },
+        "short": { "type": "string", "maxLength": 2 },
+        "number": { "type": "integer" }
+      } } } }
+    }
+    """;
+
+    [Test]
+    public async Task Findings_NeverQuoteAValueOfTheDefinition()
+    {
+        const string secret = "s3nt1nel-credential";
+        const string secretNumber = "987654";
+        var errors = _validator.Validate($$"""
+            { "transformations": [ {
+                "atLeast": -{{secretNumber}}321, "atMost": {{secretNumber}}321, "above": -{{secretNumber}}321,
+                "below": {{secretNumber}}321, "step": {{secretNumber}}321,
+                "choice": "{{secret}}", "fixed": "{{secret}}", "shape": "{{secret}}", "long": "{{secret}}",
+                "short": "{{secret}}", "number": "{{secret}}" } ] }
+            """, SchemaWithValueConstraints);
+
+        foreach (var key in new[] { "atLeast", "atMost", "above", "below", "step", "choice", "fixed", "shape", "long",
+                     "short", "number" })
+        {
+            await Assert.That(errors.Any(e => e.StartsWith($"/transformations/0/{key}:"))).IsTrue();
+        }
+
+        await Assert.That(errors.Any(e => e.Contains(secret) || e.Contains(secretNumber))).IsFalse();
+    }
+
+    [Test]
+    [Arguments("""{ "type": "object", "properties": """)]
+    [Arguments("""{ "type": "object", "properties": { "transformations": { "$ref": "https://schemas.invalid/none.json" } } }""")]
+    [Arguments("""{ "type": "object", "properties": { "transformations": { "$ref": "#/$defs/Missing" } } }""")]
+    public async Task BrokenAdapterSchema_GivesOneFixedFinding_NotAnException(string schema)
+    {
+        var errors = _validator.Validate("""{ "transformations": [ { "type": "Take@1", "count": 1 } ] }""", schema);
+
+        await Assert.That(errors).Count().IsEqualTo(1);
+        await Assert.That(errors[0]).IsEqualTo(PipelineSchemaValidator.SchemaNotEvaluableFinding);
+    }
+
     [Test]
     [Arguments("/allOf/0/if/properties/type/const", true)]
     [Arguments("/properties/transformations/items/$ref/allOf/3/if/required", true)]

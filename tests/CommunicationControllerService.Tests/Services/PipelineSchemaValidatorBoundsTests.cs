@@ -194,7 +194,7 @@ internal class PipelineSchemaValidatorBoundsTests
     // ===== bounded output =======================================================
 
     [Test]
-    public async Task ManyInvalidNodes_YieldACappedListOfFindings()
+    public async Task ManyInvalidNodes_StayWithinTheAllocationBudget_AndYieldACappedListOfFindings()
     {
         var yaml = new StringBuilder("transformations:\n");
         for (var i = 0; i < 500; i++)

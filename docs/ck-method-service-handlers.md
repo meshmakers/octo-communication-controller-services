@@ -116,8 +116,9 @@ Code: `src/CommunicationControllerServices/Methods/Service/`. User guide: `octo-
   call (no process-wide retention) and rewrites the generator's node `oneOf` (`$defs/TransformationNode`,
   `TriggerNode`) into a dispatch on the node's `type` (`Discriminate`), so only the schema of the node's own type is
   evaluated and the cost stays linear in the nesting of control nodes; a schema that still holds a self-referencing
-  node union (`HasRecursiveUnions`) is evaluated only up to two levels of node lists, deeper definitions are refused
-  with `PIPELINE_DEFINITION_LIMIT_EXCEEDED`. Every node list the schema refers to `$defs/TransformationNode` is
+  union (`HasRecursiveUnions`) is evaluated only up to two levels of node lists (Switch cases and default included)
+  and 12 levels of JSON (a union of a node configuration type recurses with the JSON nesting), deeper definitions are
+  refused with `PIPELINE_DEFINITION_LIMIT_EXCEEDED`. Every node list the schema refers to `$defs/TransformationNode` is
   followed (`transformations` of a control node; Switch@1 `cases[].transformations` and `default` from the SDK
   version that generates them that way), and so are `$ref`s between `$defs` entries (an enum or a record of a node
   configuration): NJsonSchema, used before, threw on such a reference, so every
@@ -126,13 +127,18 @@ Code: `src/CommunicationControllerServices/Methods/Service/`. User guide: `octo-
   each `<instance location>: <message>` (the node path, e.g. `/transformations/1/keys`), without the failing `if` of
   the dispatch and without applicator summaries (`IncludeApplicatorErrors = false`: no "some properties did not match"
   on every level above a failing keyword, which also keeps 500 invalid nodes within the allocation budget); an invalid
-  definition always gets at least one finding. Strict node configurations (`additionalProperties: false`, the SDK's `[NodeSchemaStrict]`, e.g.
+  definition always gets at least one finding. A finding never quotes a value of the definition: the keywords whose
+  JsonSchema.Net message would (`minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `format`)
+  get a text that names the keyword only; the location names the property keys, so an unknown property of a strict node
+  is named. An adapter schema that cannot be built or evaluated (malformed JSON, a `$ref` that does not resolve) gives
+  one fixed finding, never an exception or the library's text. Strict node configurations (`additionalProperties: false`, the SDK's `[NodeSchemaStrict]`, e.g.
   Sort@1 and Take@1) are rejected here for an unknown property; every other node stays lenient. Keep
   `PipelineSchemaValidatorBoundsTests` (4 and 8 nested If@1, time and allocation budget) green. Tests:
   `Services/PipelineSchemaValidatorBoundsTests` (generator-shaped schema in `GeneratorShapedPipelineSchema`, copied from
   the MCP tests), `Services/PipelineSchemaValidatorNodeTests` (enum and record `$defs`, strict nodes, node paths, Switch cases and
-  default, the depth refusal for a recursive union) and `Services/PipelineSchemaCompilerTests` (`Discriminate`,
-  `HasRecursiveUnions`).
+  default, the depth refusals for a recursive union, findings without values, a broken adapter schema) and
+  `Services/PipelineSchemaCompilerTests` (`Discriminate`, `HasRecursiveUnions`, no retention in
+  `SchemaRegistry.Global`).
 - **Move retries.** `MoveToAdapter` with `redeploy: true` redeploys also when the move is a no-op (REST skips it),
   so a retry after a timed-out first call does not report success without the deploy. Tests:
   `CommunicationMethodHostTests.Pipeline` (integration, `AssertNeverEchoed`), `PipelineMethodSupportTests` (unit).
