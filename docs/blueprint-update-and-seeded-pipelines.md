@@ -34,13 +34,17 @@ only the pipelines whose definition changed). Deliberate limits:
   OnDemand adapter with its co-wake, a Leased adapter through the lease queue. Jobs are rewritten under the same ids
   and crons, so an update that changes nothing ends with the same jobs as before; a tick that falls due while the
   schedule is rebuilt is skipped.
-- A pause set with `PipelineTrigger.UndeployAll` holds: the reschedule reads the paused (`Pending`) triggers before
-  it rebuilds and leaves them unscheduled, also when the update changed them; when they cannot be read, the schedule
-  is left as it was and the tenant gets an error event that names `DeployTriggers`. Unlike `DeployTriggers`, this
+- A pause set with `PipelineTrigger.UndeployAll` holds: the reschedule reads the `Paused` triggers before it
+  rebuilds and leaves them unscheduled, also when the update changed them; when they cannot be read, the schedule is
+  left as it was and the tenant gets an error event that names `DeployTriggers`. Unlike `DeployTriggers`, this
   rebuild does not set the triggers `Pending` first, so pods that rebuild at the same time see the same paused
-  triggers. Known limit: a `DeployTriggers` or tenant start running on another pod at the same moment sets the
-  triggers `Pending` while this rebuild reads them, so they can be taken as paused and stay without jobs until the
-  next `DeployTriggers`. A paused state of its own (AB#10362) removes this limit.
+  triggers. `Pending` is not a pause: it means a rebuild (`DeployTriggers`, a tenant start) is running or died
+  midway, so the reschedule schedules `Pending` triggers. A rebuild that removed the schedule group and then failed
+  (pod crash, MongoDB election) therefore leaves no trigger without jobs after the next blueprint update, and a
+  `DeployTriggers` running on another pod at the same moment cannot make this rebuild take its triggers as paused.
+- **Upgrade to System.Communication 4.25.0** (AB#10362): before it, `UndeployAll` set the triggers `Pending`. A
+  trigger still `Pending` at the upgrade reads as not paused, so the first blueprint update after the upgrade
+  schedules it; a tenant paused before the upgrade is paused again with `UndeployAll`.
 - **The rebuild runs on every controller pod and can leave the crons without jobs.** The blueprint-applied message is
   a broadcast, so each pod removes the tenant's schedule group and registers it again. A failed reschedule is retried
   once; when the retry fails too, it is logged as an error and the tenant gets an error event that names

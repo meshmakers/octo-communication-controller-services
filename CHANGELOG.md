@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- AB#10362 New: a paused cron trigger has a state of its own, System.Communication 4.25.0 adds the `DeploymentState`
+  value `Paused`. `PipelineTrigger.UndeployAll` and a tenant stop set the triggers `Paused`; `DeployTriggers`, a
+  data-flow deploy and a tenant start end the pause; a blueprint install or update leaves `Paused` triggers
+  unscheduled and schedules the others. `Pending` on a trigger means only that its schedule is being rebuilt, so a
+  rebuild that died after removing the schedule group (pod crash, MongoDB election) no longer leaves the tenant
+  without cron jobs after the next blueprint update. Upgrade: a trigger stored `Pending` before 4.25.0 reads as not
+  paused and is scheduled by the next blueprint update; pause such a tenant again with `UndeployAll`
+  (`docs/blueprint-update-and-seeded-pipelines.md`).
 - AB#10400 Fix (hostname guard): the per-adapter-type hosts `adapter-<type>.<platform domain>` (`adapter-finapi`,
   `adapter-eda`; one `/<tenantId>` ingress path per tenant, AB#5300 layout) are shared adapter hosts again, with the
   rules of `adapter.<platform domain>`: reserved for Adapters, a non-adapter (application, pool) is refused there at

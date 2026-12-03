@@ -363,9 +363,11 @@ internal class TriggerManagementService(
     }
 
     public Task RemoveScheduleAsync(string tenantId) =>
-        RemoveScheduleAsync(tenantId, disabledTriggerState: RtDeploymentStateEnum.Pending);
+        RemoveScheduleAsync(tenantId, enabledTriggerState: RtDeploymentStateEnum.Paused,
+            disabledTriggerState: RtDeploymentStateEnum.Paused);
 
-    private async Task RemoveScheduleAsync(string tenantId, RtDeploymentStateEnum disabledTriggerState)
+    private async Task RemoveScheduleAsync(string tenantId, RtDeploymentStateEnum enabledTriggerState,
+        RtDeploymentStateEnum disabledTriggerState)
     {
         logger.LogInformation("[{TenantId}] Removing triggers of tenant", tenantId);
 
@@ -376,7 +378,7 @@ internal class TriggerManagementService(
             foreach (var rtPipelineTrigger in triggers)
             {
                 var isTriggerDisabled = rtPipelineTrigger.Enabled != true;
-                var stateDuringRemoval = isTriggerDisabled ? disabledTriggerState : RtDeploymentStateEnum.Pending;
+                var stateDuringRemoval = isTriggerDisabled ? disabledTriggerState : enabledTriggerState;
                 await communicationRepository.SetPipelineTriggerDeploymentStateAsync(tenantId,
                     rtPipelineTrigger.RtId, stateDuringRemoval);
                 statesBeforeRemoval[rtPipelineTrigger.RtId] = rtPipelineTrigger.DeploymentState;
@@ -451,7 +453,8 @@ internal class TriggerManagementService(
 
     public Task UpdateScheduleAsync(string tenantId) =>
         RebuildScheduleAsync(tenantId, new HashSet<OctoObjectId>(),
-            () => RemoveScheduleAsync(tenantId, disabledTriggerState: RtDeploymentStateEnum.Undeployed));
+            () => RemoveScheduleAsync(tenantId, enabledTriggerState: RtDeploymentStateEnum.Pending,
+                disabledTriggerState: RtDeploymentStateEnum.Undeployed));
 
     public Task UpdateScheduleAsync(string tenantId, IReadOnlySet<OctoObjectId> pausedTriggerRtIds) =>
         RebuildScheduleAsync(tenantId, pausedTriggerRtIds, () => RemoveScheduledJobsKeepingTriggerStatesAsync(tenantId));
@@ -460,7 +463,7 @@ internal class TriggerManagementService(
     {
         var triggers = await communicationRepository.GetTriggersAsync(tenantId);
         return triggers
-            .Where(trigger => trigger.DeploymentState == RtDeploymentStateEnum.Pending)
+            .Where(trigger => trigger.DeploymentState == RtDeploymentStateEnum.Paused)
             .Select(trigger => trigger.RtId)
             .ToHashSet();
     }
@@ -761,7 +764,8 @@ internal class TriggerManagementService(
         }
 
         var selected = await ResolveSelectionAsync(tenantId, selection);
-        await RemoveSelectedSchedulesAsync(tenantId, selected, disabledTriggerState: RtDeploymentStateEnum.Pending);
+        await RemoveSelectedSchedulesAsync(tenantId, selected, enabledTriggerState: RtDeploymentStateEnum.Paused,
+            disabledTriggerState: RtDeploymentStateEnum.Paused);
     }
 
     public async Task UpdateScheduleAsync(string tenantId, PipelineTriggerSelection selection)
@@ -776,7 +780,8 @@ internal class TriggerManagementService(
         logger.LogInformation("[{TenantId}] Deploying {Count} selected trigger(s)", tenantId, selected.Count);
 
         var scheduleGroup = CreateScheduleGroup(tenantId);
-        await RemoveSelectedSchedulesAsync(tenantId, selected, disabledTriggerState: RtDeploymentStateEnum.Undeployed);
+        await RemoveSelectedSchedulesAsync(tenantId, selected, enabledTriggerState: RtDeploymentStateEnum.Pending,
+            disabledTriggerState: RtDeploymentStateEnum.Undeployed);
 
         var scheduledCount = 0;
         try
@@ -901,7 +906,7 @@ internal class TriggerManagementService(
     ///     detached from the trigger since its last deploy is removed too. Cancelling an id that has no job is a no-op.
     /// </summary>
     private async Task RemoveSelectedSchedulesAsync(string tenantId, IReadOnlyList<PipelineTriggerTopology> selected,
-        RtDeploymentStateEnum disabledTriggerState)
+        RtDeploymentStateEnum enabledTriggerState, RtDeploymentStateEnum disabledTriggerState)
     {
         logger.LogInformation("[{TenantId}] Removing {Count} selected trigger(s)", tenantId, selected.Count);
         var scheduleGroup = CreateScheduleGroup(tenantId);
@@ -915,7 +920,7 @@ internal class TriggerManagementService(
             {
                 var isTriggerDisabled = entry.Trigger.Enabled != true;
                 await communicationRepository.SetPipelineTriggerDeploymentStateAsync(tenantId,
-                    entry.Trigger.RtId, isTriggerDisabled ? disabledTriggerState : RtDeploymentStateEnum.Pending);
+                    entry.Trigger.RtId, isTriggerDisabled ? disabledTriggerState : enabledTriggerState);
                 statesBeforeRemoval[entry.Trigger.RtId] = entry.Trigger.DeploymentState;
 
                 var candidates = new HashSet<OctoObjectId>(entry.PipelineRtIds);

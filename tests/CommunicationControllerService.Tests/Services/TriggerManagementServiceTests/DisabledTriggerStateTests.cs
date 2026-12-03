@@ -53,7 +53,10 @@ internal class DisabledTriggerStateTests : TriggerManagementServiceTestsBase
 
         await TriggerManagementService.RemoveScheduleAsync(TenantId);
 
+        using var _ = Assert.Multiple();
         await CommunicationRepository.Received(1).SetPipelineTriggerDeploymentStateAsync(TenantId,
+            _disabledTrigger.RtId, RtDeploymentStateEnum.Paused);
+        await CommunicationRepository.DidNotReceive().SetPipelineTriggerDeploymentStateAsync(TenantId,
             _disabledTrigger.RtId, RtDeploymentStateEnum.Pending);
     }
 
@@ -76,7 +79,7 @@ internal class DisabledTriggerStateTests : TriggerManagementServiceTestsBase
     [Test]
     public async Task TriggerEnabledWhileTheTenantIsPaused_StaysUnscheduledByTheNextBlueprintRebuild()
     {
-        _disabledTrigger.DeploymentState = RtDeploymentStateEnum.Pending;
+        _disabledTrigger.DeploymentState = RtDeploymentStateEnum.Paused;
         _disabledTrigger.Enabled = true;
         ArrangeTenantTriggers(_disabledTrigger);
 

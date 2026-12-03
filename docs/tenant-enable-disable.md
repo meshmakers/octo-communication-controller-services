@@ -39,7 +39,7 @@ Mechanics:
 - **Deliberately not in the guard:** pipelines (no cluster resource — their registration lives in the
   adapter's memory; disconnect/helm-uninstall leaves them `Pending`, and `UndeployDataFlowAsync` throws
   `AdapterNotLoaded` once the adapter is gone, so a pipeline-aware guard could not be remediated) and
-  triggers (`StopTenantAsync` removes their schedule itself; `Pending` is their normal post-disable
+  triggers (`StopTenantAsync` removes their schedule itself; `Paused` is their normal post-disable
   state, see `TriggerManagementService.RemoveScheduleAsync`).
 - This is a **verified precondition, not a teardown**: `UndeployAllCloudPoolsAsync` stays wired to
   `PreDeleteTenant` only. Reasons: it reads the process-local tracking map, is Cloud-only, cannot stop
@@ -141,11 +141,12 @@ jobs, so a cron trigger that came with a blueprint read `Deployed` but never ran
 - A trigger that fails to schedule does not stop the others, in `SchedulePipelinesAsync` and `UpdateScheduleAsync`
   alike: it is set `Error` first, then an error event naming it is stored, the loop goes on, and the call throws once
   at the end. A failure to write that state or event is logged and does not stop the loop either.
-- `RemoveScheduleAsync` (`UndeployAll`, and the start of `DeployTriggers`) sets the triggers `Pending` before it
-  removes their jobs; when the removal fails, it sets the triggers back to the states they had, so a later blueprint
-  update does not take them as paused. A disabled trigger (`Enabled = false`) is set `Undeployed` instead by
-  `DeployTriggers` and a tenant start, because the rebuild does not schedule it; `UndeployAll` sets it `Pending`
-  with the others, so a trigger enabled while the tenant is paused stays paused.
+- `RemoveScheduleAsync` (`UndeployAll` and a tenant stop) sets the triggers `Paused` before it removes their jobs;
+  the start of `DeployTriggers` and a tenant start set them `Pending` instead, which only means that the rebuild is
+  running. When the removal fails, the triggers are set back to the states they had. A disabled trigger
+  (`Enabled = false`) is set `Undeployed` by `DeployTriggers` and a tenant start, because the rebuild does not
+  schedule it; `UndeployAll` sets it `Paused` with the others, so a trigger enabled while the tenant is paused stays
+  paused. A trigger left `Pending` by a rebuild that died midway is scheduled by the next blueprint update.
 - `SetPipelineDebugging` re-pushes the data flow's configuration without scheduling: a debug toggle never touches the
   trigger schedule.
 - `PipelineTrigger.UndeployAll` pauses cron triggers until the next data-flow deploy, `DeployTriggers` or controller

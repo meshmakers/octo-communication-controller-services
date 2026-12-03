@@ -42,14 +42,16 @@ public interface ITriggerManagementService
         Meshmakers.Octo.Communication.Contracts.MessageObjects.ExecutePipelineMethodInvocation? methodInvocation = null);
     
     /// <summary>
-    /// Remove the schedule for the triggers of the tenant
+    /// Remove the schedule for the triggers of the tenant and set them Paused, so a blueprint install or update leaves
+    /// them unscheduled until <see cref="UpdateScheduleAsync(string)" /> or <see cref="SchedulePipelinesAsync" /> ends
+    /// the pause
     /// </summary>
     /// <param name="tenantId">The tenant id</param>
     /// <returns></returns>
     Task RemoveScheduleAsync(string tenantId);
     
     /// <summary>
-    /// Update the schedule for the triggers of the tenant
+    /// Update the schedule for the triggers of the tenant; the triggers read Pending while it runs, and a pause ends
     /// </summary>
     /// <param name="tenantId">The tenant id</param>
     /// <returns></returns>
@@ -84,7 +86,8 @@ public interface ITriggerManagementService
     Task UpdateScheduleAsync(string tenantId, IReadOnlySet<OctoObjectId> pausedTriggerRtIds);
 
     /// <summary>
-    /// The triggers of the tenant that are paused: Pending after <see cref="RemoveScheduleAsync(string)" />
+    /// The triggers of the tenant that are paused: Paused after <see cref="RemoveScheduleAsync(string)" />; a Pending trigger is
+    /// not paused, its rebuild was interrupted
     /// </summary>
     /// <param name="tenantId">The tenant id</param>
     Task<IReadOnlySet<OctoObjectId>> GetPausedTriggerRtIdsAsync(string tenantId);
