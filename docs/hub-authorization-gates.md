@@ -50,10 +50,10 @@ Invariant: a token whose only role is `WorkloadDeployment` passes exactly two RE
 `WorkloadController.UpdateChartVersion` (`PATCH Workload/{id}/chart-version`) and
 `DeploymentSiteController.DeployWorkloadAsync` (`POST DeploymentSite/workloads/deploy`), the facades of
 `DeployableWorkload.SetChartVersion-1` / `Deploy-1`, which accept the role since System.Communication 4.26.0. Every other
-write action and both hubs keep the write policy and refuse it under `Enforce`. **Not covered:** the actions behind
-`TenantCommunicationApiReadOnlyPolicy` check only the scope, so such a token still reaches every read and
-`POST Pipeline/execute` (`PipelineController.ExecutePipeline`, real writes on the guarded direct path), also under
-`Enforce`; this predates the role and is a follow-up of the REST-closing work. The two actions carry
+write action and both hubs keep the write policy and refuse it under `Enforce`. The actions behind
+`TenantCommunicationApiReadOnlyPolicy` check only the scope, so such a token still reaches every read.
+`POST Pipeline/execute` (`PipelineController.ExecutePipeline`) is no read: since AB#10479 it carries the write policy
+(see "Pipeline execute is a write" below), so the CD role is refused there under `Enforce` too. The two actions carry
 `TenantCommunicationWorkloadDeployPolicy`: the same `CommunicationWriteRoleHandler`, the same `Mode`, the role set
 `CommunicationManagement`, `TenantManagement` or `WorkloadDeployment`; the `403` keeps the code
 `CommunicationManagementRequired` and names the three roles. Why REST and not only the methods: the CD clients of the
@@ -61,6 +61,30 @@ clusters may still run the pinned REST CLI until the REST-closing story; the cur
 `CommunicationWriteEndpointInventoryTests.OnlyTheTwoCdActions_AreBehindTheWorkloadDeployPolicy` fails when a third action
 picks the policy. Under `LogOnly` the role-less fallback of the facades still serves any write (`Reason=role-missing`),
 so the narrow role protects the REST surface only once `Enforce` is armed.
+
+#### Pipeline execute is a write (AB#10479)
+
+Invariant: `POST Pipeline/execute` starts a pipeline under the pipeline's service account (its writes, archive writes,
+outbound calls), so only a caller with scope `octo_api` and `CommunicationManagement` or `TenantManagement` starts one once
+`CommunicationWriteAuthorization:Mode` is `Enforce`. Before AB#10479 the action carried
+`TenantCommunicationApiReadOnlyPolicy` (scope only), so every token of the tenant with either scope executed pipelines,
+whatever its roles, also under `Enforce` (a confused deputy). Now it carries `TenantCommunicationApiReadWritePolicy`,
+dry runs included (that a dry run has no side effect is not proven). Abuse cases, each a test in
+`CommunicationWriteAuthorizationHttpTests` (`Execute_*`, against the policy read from the real action's attribute):
+
+| Caller | `LogOnly` | `Enforce` |
+|---|---|---|
+| `WorkloadDeployment` only (CD client) | passes, logged as would-be refusal | `403`, code `CommunicationManagementRequired` |
+| `octo_api`, no role (service or person) | passes, logged as would-be refusal | `403`, code `CommunicationManagementRequired` |
+| `octo_api.read_only` (with or without a role) | `403` (the scope half is not staged) | `403` |
+| `CommunicationManagement` or `TenantManagement` | passes | passes |
+
+The read-only-scope refusal is a change in every mode: in the seed data only the identity Swagger client holds that
+scope. Under `LogOnly` the warning "Communication write call without a writer role would be refused ..." of
+`CommunicationWriteRoleHandler` lists the role-less execute callers; read that inventory on a cluster before `Enforce`
+is switched on there (AB#9354, AB#10048). `CommunicationWriteEndpointInventoryTests` fails when a POST, PUT, PATCH or
+DELETE carries the read-only policy and is not one of the two allow-listed reads (`PipelineDefinitionController.ParseNode`,
+`ParseAllNodes`), and when execute leaves the write policy.
 
 #### The SignalR hubs are not covered by any of that
 

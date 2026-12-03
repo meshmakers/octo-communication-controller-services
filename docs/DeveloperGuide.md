@@ -434,7 +434,7 @@ Content-Type: text/plain
 {optional_input_json}
 ```
 
-**Authorization**: `TenantCommunicationApiReadOnlyPolicy`
+**Authorization**: `TenantCommunicationApiReadWritePolicy` (scope `octo_api`; `CommunicationManagement` or `TenantManagement` under `CommunicationWriteAuthorization:Mode=Enforce`, AB#10479)
 
 **Parameters**:
 | Name | Type | Location | Required | Description |
