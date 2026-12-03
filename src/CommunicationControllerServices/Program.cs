@@ -441,17 +441,7 @@ try
             }
         };
 
-        options.PolicyScopeMapping = new Dictionary<string, IEnumerable<string>>
-        {
-            { Constants.TenantCommunicationCapabilityTogglePolicy, [CommonConstants.OctoApiFullAccess] },
-            { Constants.SystemCommunicationApiPolicy, [CommonConstants.OctoApiFullAccess] },
-            { Constants.SystemDiagnosticsPolicy, [CommonConstants.OctoApiFullAccess] },
-            {
-                Constants.TenantCommunicationApiReadWritePolicy,
-                [CommonConstants.OctoApiFullAccess]
-            },
-            { Constants.TenantCommunicationApiReadOnlyPolicy, [CommonConstants.OctoApiReadOnly] }
-        };
+        options.PolicyScopeMapping = SwaggerPolicyScopes.Create();
 
         options.XmlDocDataTransferObjectAssemblies =
             [typeof(AdapterConfigurationDto).Assembly, typeof(RtEntityId).Assembly];

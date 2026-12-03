@@ -25,7 +25,7 @@ internal class CommunicationWriteEndpointInventoryTests
     ];
 
     /// <summary>
-    ///     AB#9894: the only actions behind <see cref="Constants.TenantCommunicationWorkloadDeployPolicy" />, which admits
+    ///     The only actions behind <see cref="Constants.TenantCommunicationWorkloadDeployPolicy" />, which admits
     ///     the narrow CD role <c>WorkloadDeployment</c> besides the writer roles. Any other action with that policy would
     ///     open more than the two CD operations to the CD clients.
     /// </summary>
@@ -79,7 +79,7 @@ internal class CommunicationWriteEndpointInventoryTests
             .IsGreaterThanOrEqualTo(30);
     }
 
-    // Abuse case (AB#9894): the CD role must not reach any other write action through the deploy policy.
+    // Abuse case: the CD role must not reach any other write action through the deploy policy.
     [Test]
     public async Task OnlyTheTwoCdActions_AreBehindTheWorkloadDeployPolicy()
     {

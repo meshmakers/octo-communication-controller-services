@@ -154,7 +154,7 @@ internal class CommunicationWriteAuthorizationHttpTests
         await Assert.That(host.WriteExecutions).IsEqualTo(1);
     }
 
-    // AB#9894 invariant: the narrow CD role WorkloadDeployment passes only the deploy policy of the two CD endpoints
+    // Invariant: the narrow CD role WorkloadDeployment passes only the deploy policy of the two CD endpoints
     // (TenantCommunicationWorkloadDeployPolicy); every other write endpoint refuses it under Enforce.
     // Abuse case: a CD client holding only WorkloadDeployment calls an ordinary write endpoint (rotate, execute, undeploy).
     [Test]

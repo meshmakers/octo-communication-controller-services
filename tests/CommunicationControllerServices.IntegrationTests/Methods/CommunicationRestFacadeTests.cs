@@ -198,7 +198,7 @@ public sealed class CommunicationRestFacadeTests(CommunicationControllerFixture 
         _logs.All.Should().NotContain("ran on the fallback");
     }
 
-    // AB#9894: a CD client holding only WorkloadDeployment reaches the two CD endpoints on the method path (the method
+    // A CD client holding only WorkloadDeployment reaches the two CD endpoints on the method path (the method
     // declares the role since System.Communication 4.25.0), with exactly one Method audit event and no token in any log line.
     [Theory]
     [InlineData(nameof(WorkloadController.UpdateChartVersion), SystemCommunicationCkIds.DeployableWorkloadSetChartVersionMethodId)]
@@ -220,8 +220,8 @@ public sealed class CommunicationRestFacadeTests(CommunicationControllerFixture 
         _logs.All.Should().NotContain(ServiceClientId, "the in-process path logs no caller");
     }
 
-    // AB#9894: on every other endpoint the CD role is no method role; REST keeps its fallback until the REST-closing
-    // story (AB#10054), and the write policy refuses the role under Enforce (CommunicationWriteAuthorizationHttpTests).
+    // On every other endpoint the CD role is no method role; REST keeps its fallback until the REST-closing
+    // story, and the write policy refuses the role under Enforce (CommunicationWriteAuthorizationHttpTests).
     [Theory]
     [MemberData(nameof(Endpoints))]
     public async Task ACdClientWithOnlyWorkloadDeployment_IsNoMethodCaller_OfAnyOtherEndpoint(string endpoint, string methodId)
@@ -342,7 +342,7 @@ public sealed class CommunicationRestFacadeTests(CommunicationControllerFixture 
     public void TheRestPolicyOfEveryFacadeEndpoint_IsUnchanged_TheScopeOfTheApi(string endpoint, string methodId)
     {
         // A caller without the octo_api scope is refused by the REST policy before the action runs: the facade changes no
-        // policy (the endpoints keep TenantCommunicationApiReadWritePolicy, execute keeps the read-only one). AB#9894: the
+        // policy (the endpoints keep TenantCommunicationApiReadWritePolicy, execute keeps the read-only one). The
         // two CD endpoints carry TenantCommunicationWorkloadDeployPolicy (same scope, plus the role WorkloadDeployment).
         var action = new[] { typeof(AdapterController), typeof(AdapterPoolController), typeof(PipelineController),
                 typeof(DataFlowController), typeof(WorkloadController), typeof(DeploymentSiteController),

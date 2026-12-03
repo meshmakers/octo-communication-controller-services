@@ -13,7 +13,7 @@
   under `Enforce`. Every other write endpoint and both hubs refuse the role under `Enforce`. The role is seeded by
   System.Identity.Bootstrap 1.13.0 (octo-identity-services) for the group TenantOwners; the constant is
   `CommonConstants.WorkloadDeploymentRole` (octo-sdk). A tenant still on 4.24.0 refuses a token with only the new role
-  (`METHOD_FORBIDDEN`). Docs: `docs/hub-authorization-gates.md`, `docs/rest-method-facades.md`,
+  (`METHOD_FORBIDDEN`) on the method path; the two REST facades serve it on their guarded direct path. Docs: `docs/hub-authorization-gates.md`, `docs/rest-method-facades.md`,
   `docs/ck-method-service-handlers.md`, `docs/E2E-CICD-WORKLOAD-ROLLOUT.md`.
 - AB#10400 Fix (hostname guard): the per-adapter-type hosts `adapter-<type>.<platform domain>` (`adapter-finapi`,
   `adapter-eda`; one `/<tenantId>` ingress path per tenant, AB#5300 layout) are shared adapter hosts again, with the

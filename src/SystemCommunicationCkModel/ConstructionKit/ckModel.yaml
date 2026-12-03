@@ -5,10 +5,10 @@ compatibility:
       reason: "Security: holders of the new built-in role WorkloadDeployment (default holder group TenantOwners, CD clients through their mirror list) may set the chart version of any workload (Adapter, Application, AdapterPool) of the tenant, any version of the configured repository including a lower one, as CommunicationManagement holders could before; no other method is opened to them."
     - change: "TypeMethod:DeployableWorkload-1/Deploy-1#Modified:roles"
       reason: "Security: holders of the new built-in role WorkloadDeployment (default holder group TenantOwners, CD clients through their mirror list) may deploy any workload (Adapter, Application, AdapterPool) of the tenant, as CommunicationManagement holders could before; undeploy, wake, rotate, pipeline, pool lease and site methods stay CommunicationManagement only."
-# 4.25.0 (AB#9894, Feature AB#5701 F5.3) widens DeployableWorkload.SetChartVersion-1 and Deploy-1 (inherited by Adapter,
+# 4.25.0 widens DeployableWorkload.SetChartVersion-1 and Deploy-1 (inherited by Adapter,
 # Application and AdapterPool) to the new built-in role WorkloadDeployment in addition to CommunicationManagement (row M12
 # looser: Minor with two acknowledgements, valid for this release only; "security: method access widened"). The CD clients
-# hold only that role, so a leaked CD secret can no longer reach the other 21 methods. Every other method keeps
+# hold only that role, so a leaked CD secret can no longer reach the other 20 methods. Every other method keeps
 # [ CommunicationManagement ]. Service-managed (embedded, imported by the downgrade guard): no catalog import, no
 # migration, no FixAll; dependents keep their ranges. The role is seed data of System.Identity.Bootstrap 1.13.0.
 # 4.24.0 (AB#9387, Feature AB#5701) adds the optional selection parameters triggerRtIds, pipelineRtId and dataFlowRtId to

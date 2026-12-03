@@ -40,8 +40,8 @@ internal class SystemCommunicationCkLanguage2Tests
         // 4.20.0 the optional Secret AiConfiguration.ProviderEndpoint, 4.21.0 the type PostgreSqlConfiguration, 4.22.0 the
         // writeAccess blocks on DeployableWorkload and HelmRepositoryConfiguration, 4.23.0 (AB#10273) the MethodOnly
         // attribute DeployableWorkload.DeployedChartVersion (no new engine feature, so the minimum engine version stays),
-        // 4.24.0 (AB#9387) the optional trigger selection parameters of PipelineTrigger.DeployAll / UndeployAll, 4.25.0
-        // (AB#9894) the role WorkloadDeployment on DeployableWorkload.SetChartVersion-1 and Deploy-1.
+        // 4.24.0 the optional trigger selection parameters of PipelineTrigger.DeployAll / UndeployAll, 4.25.0
+        // the role WorkloadDeployment on DeployableWorkload.SetChartVersion-1 and Deploy-1.
         await Assert.That(root.ModelId.ToString()).IsEqualTo("System.Communication-4.25.0");
         await Assert.That(root.CkLanguage).IsEqualTo(2);
         // The compiler stamps minEngineVersion for a ckLanguage 2 model; the sources never set it. It is the maximum of
@@ -170,7 +170,7 @@ internal class SystemCommunicationCkLanguage2Tests
     /// <summary>
     ///     An acknowledgement is valid for one release only - keeping it fails the compile gate with OCTO-CK204 against the
     ///     published baseline (4.17.0 to 4.21.0 carried none). 4.22.0 acknowledged exactly its two writeAccess blocks (row T8);
-    ///     4.23.0 and 4.24.0 carried none. 4.25.0 (AB#9894) acknowledges exactly the two widened method role lists (row M12
+    ///     4.23.0 and 4.24.0 carried none. 4.25.0 acknowledges exactly the two widened method role lists (row M12
     ///     looser), each with a reason that names the security impact. A new acknowledgement is a deliberate decision that
     ///     updates this test.
     /// </summary>
@@ -192,7 +192,7 @@ internal class SystemCommunicationCkLanguage2Tests
     }
 
     /// <summary>
-    ///     AB#9894: the narrow CD role <c>WorkloadDeployment</c> is accepted by exactly two methods,
+    ///     The narrow CD role <c>WorkloadDeployment</c> is accepted by exactly two methods,
     ///     <c>DeployableWorkload.SetChartVersion-1</c> and <c>Deploy-1</c> (inherited by Adapter, Application and AdapterPool),
     ///     in addition to <c>CommunicationManagement</c>. Every other method of the model declares exactly
     ///     <c>[ CommunicationManagement ]</c>. Widening another method is row M12 (an acknowledgement) and updates this test.

@@ -87,8 +87,7 @@ internal static class Constants
 
     /// <summary>
     ///     Policy of the two CD endpoints (<c>PATCH Workload/{id}/chart-version</c>, <c>POST DeploymentSite/workloads/deploy</c>):
-    ///     like <see cref="TenantCommunicationApiReadWritePolicy" />, and the narrow CD role <c>WorkloadDeployment</c> passes too
-    ///     (AB#9894).
+    ///     like <see cref="TenantCommunicationApiReadWritePolicy" />, and the narrow CD role <c>WorkloadDeployment</c> passes too.
     /// </summary>
     public const string TenantCommunicationWorkloadDeployPolicy = "TenantCommunicationWorkloadDeployPolicy";
 

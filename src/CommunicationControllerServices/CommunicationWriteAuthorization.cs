@@ -26,7 +26,7 @@ namespace Meshmakers.Octo.Backend.CommunicationControllerServices;
 ///         the route tenant: the role check reads the token's roles only, like the central tenant role policy. The two CD
 ///         endpoints <c>PATCH Workload/{id}/chart-version</c> and <c>POST DeploymentSite/workloads/deploy</c> carry
 ///         <see cref="Constants.TenantCommunicationWorkloadDeployPolicy" /> instead: the same scope and staging, and
-///         additionally the narrow CD role <c>WorkloadDeployment</c> (AB#9894), the role their methods
+///         additionally the narrow CD role <c>WorkloadDeployment</c>, the role their methods
 ///         <c>DeployableWorkload.SetChartVersion-1</c> / <c>Deploy-1</c> accept since System.Communication 4.25.0. No other
 ///         endpoint and no hub admits that role. Read
 ///         endpoints keep
@@ -56,7 +56,7 @@ public static class CommunicationWriteAuthorization
 
     /// <summary>
     ///     The tenant roles that may call the two CD endpoints (set a workload's chart version, deploy a workload): the
-    ///     <see cref="WriterRoles" /> plus the narrow CD role <c>WorkloadDeployment</c> (AB#9894); any one of them suffices.
+    ///     <see cref="WriterRoles" /> plus the narrow CD role <c>WorkloadDeployment</c>; any one of them suffices.
     /// </summary>
     public static readonly IReadOnlyList<string> WorkloadDeployRoles =
     [

@@ -15,7 +15,7 @@ applies_to: "**/Hubs/**, **/Options/*HubAuthorizationOptions.cs, **/Options/Oper
     `CommunicationManagement` or `TenantManagement` (staged, see below)
   - `TenantCommunicationWorkloadDeployPolicy` - the two CD endpoints `PATCH Workload/{id}/chart-version` and
     `POST DeploymentSite/workloads/deploy` only: like the write policy, and the narrow CD role `WorkloadDeployment` passes
-    too (AB#9894, same staging, below)
+    too (same staging, below)
   - `TenantCommunicationApiReadOnlyPolicy` - tenant reads (scope `octo_api` or `octo_api_read`)
   - `TenantCommunicationCapabilityTogglePolicy` - enable/disable: scope plus `TenantManagement`
 - Scopes and role names defined in `CommonConstants` from the Contracts library
@@ -44,7 +44,7 @@ read-only policy (`GET pipeline/status` included); `CommunicationWriteEndpointIn
 leaves the write policy or a read action joins it. Tests: `CommunicationWriteAuthorizationHttpTests` (one per abuse
 case), `CommunicationWriteRoleHubTests`.
 
-#### The CD role on the two deploy endpoints (AB#9894)
+#### The CD role on the two deploy endpoints
 
 Invariant: a token whose only role is `WorkloadDeployment` passes exactly two REST actions,
 `WorkloadController.UpdateChartVersion` (`PATCH Workload/{id}/chart-version`) and
@@ -54,7 +54,7 @@ write action and both hubs keep the write policy and refuse it under `Enforce`. 
 `TenantCommunicationWorkloadDeployPolicy`: the same `CommunicationWriteRoleHandler`, the same `Mode`, the role set
 `CommunicationManagement`, `TenantManagement` or `WorkloadDeployment`; the `403` keeps the code
 `CommunicationManagementRequired` and names the three roles. Why REST and not only the methods: the CD clients of the
-clusters may still run the pinned REST CLI until the REST-closing story (AB#10054); the current CLI uses the methods.
+clusters may still run the pinned REST CLI until the REST-closing story; the current CLI uses the methods.
 `CommunicationWriteEndpointInventoryTests.OnlyTheTwoCdActions_AreBehindTheWorkloadDeployPolicy` fails when a third action
 picks the policy. Under `LogOnly` the role-less fallback of the facades still serves any write (`Reason=role-missing`),
 so the narrow role protects the REST surface only once `Enforce` is armed.

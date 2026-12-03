@@ -11,7 +11,7 @@ using Xunit;
 namespace Meshmakers.Octo.Backend.CommunicationControllerServices.IntegrationTests.Methods;
 
 /// <summary>
-///     AB#9894 (Feature F5.3): the narrow CD role <c>WorkloadDeployment</c>.
+///     the narrow CD role <c>WorkloadDeployment</c>.
 ///     <para>
 ///         Invariant: a caller whose only role is <c>WorkloadDeployment</c> may call exactly
 ///         <c>DeployableWorkload.SetChartVersion-1</c> and <c>Deploy-1</c> (on an Adapter, an Application and an AdapterPool),

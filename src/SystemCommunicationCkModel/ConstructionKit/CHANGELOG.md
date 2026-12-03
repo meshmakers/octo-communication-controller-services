@@ -20,7 +20,7 @@ pipelines, pool leases, undeploy, wake and the deployment-site, data-flow and tr
 Roles are any-of, so `CommunicationManagement` holders (Studio users, pipeline service accounts) are unchanged. The role may set any
 version of the configured repository, a lower one included, as `CommunicationManagement` can (decision of 2026-11-28). The role is
 seed data of `System.Identity.Bootstrap` 1.13.0 (octo-identity-services), held by the group `TenantOwners`. A tenant still on
-4.24.0 or older refuses a token that carries only the new role (`METHOD_FORBIDDEN`). Service-managed: embedded in the
+4.24.0 or older refuses a token that carries only the new role (`METHOD_FORBIDDEN`) on the method path. Service-managed: embedded in the
 communication controller and imported by the downgrade guard, so no catalog import, no migration and no FixAll; dependents in
 `[4.x,5.0)` keep their ranges. The acknowledgements are valid for this release only.
 

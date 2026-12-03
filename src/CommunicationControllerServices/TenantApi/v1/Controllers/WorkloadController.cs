@@ -86,7 +86,7 @@ public class WorkloadController : ControllerBase
     /// <c>POST /pool/workloads/deploy</c> for that, typically right after.
     /// </summary>
     [HttpPatch("{workloadRtId}/chart-version")]
-    [Authorize(Constants.TenantCommunicationWorkloadDeployPolicy)] // AB#9894: the CD role WorkloadDeployment passes too
+    [Authorize(Constants.TenantCommunicationWorkloadDeployPolicy)] // The CD role WorkloadDeployment passes too
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(typeof(ErrorResponse), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ErrorResponse), StatusCodes.Status404NotFound)]
