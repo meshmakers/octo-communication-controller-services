@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- AB#10167 Fix: a cron trigger with an invalid cron expression (for example `not a cron`, or a seven-field Quartz
+  expression with a year) reads `Error` with an error event naming the trigger and its cron, instead of `Deployed`.
+  The schedule is sent asynchronously and bot-services refused it without the controller seeing it. The controller
+  now checks the cron before scheduling with the rules of the scheduler (Hangfire 1.8.25 parses with Cronos 0.11.1,
+  now a direct reference: five fields, or six with seconds first), on every scheduling path (`DeployTriggers`,
+  selected deploy, tenant start, `DeployDataFlow`, blueprint refresh). The tenant's other triggers are still
+  scheduled, and an invalid cron does not count as a scheduling attempt, so it never makes a blueprint rebuild count
+  as failed and retried (`docs/blueprint-update-and-seeded-pipelines.md`).
 - AB#10400 Fix (hostname guard): the per-adapter-type hosts `adapter-<type>.<platform domain>` (`adapter-finapi`,
   `adapter-eda`; one `/<tenantId>` ingress path per tenant, AB#5300 layout) are shared adapter hosts again, with the
   rules of `adapter.<platform domain>`: reserved for Adapters, a non-adapter (application, pool) is refused there at

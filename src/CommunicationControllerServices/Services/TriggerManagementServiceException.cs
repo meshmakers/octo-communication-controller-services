@@ -45,6 +45,12 @@ public class TriggerManagementServiceException : Exception
         return new TriggerManagementServiceException($"Failed to remove schedule for tenant {tenantId}", exception);
     }
 
+    internal static Exception InvalidCronExpression(OctoObjectId triggerRtId, string? cronExpression, string? problem)
+    {
+        return new TriggerManagementServiceException(
+            $"Trigger {triggerRtId} has the invalid cron expression '{cronExpression}': {problem}");
+    }
+
     internal static Exception ExecutePipelineFailed(string tenantId, OctoObjectId dataFlowRtId, string? errorMessage)
     {
         throw new TriggerManagementServiceException($"Failed to execute data flow {dataFlowRtId} for tenant {tenantId}: {errorMessage}");

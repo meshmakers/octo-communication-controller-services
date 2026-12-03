@@ -229,6 +229,72 @@ internal class PipelineScheduleTests : TriggerManagementServiceTestsBase
             _deployedFlowTrigger.RtId, RtDeploymentStateEnum.Deployed);
     }
 
+    [Test]
+    public async Task UpdateScheduleAsync_InvalidCron_TheTriggerReadsErrorWithItsEventAndTheOthersAreStillScheduled()
+    {
+        var invalidCronTrigger = RtEntityCreator.CreatePipelineTrigger("not a cron");
+        var invalidCronPipeline = RtEntityCreator.CreatePipeline();
+        ArrangeTriggers((invalidCronTrigger, [invalidCronPipeline]), (_otherFlowTrigger, [_otherFlowPipeline]));
+
+        var thrown = await Assert.That(async () => await TriggerManagementService.UpdateScheduleAsync(TenantId))
+            .Throws<TriggerManagementServiceException>();
+
+        using var _ = Assert.Multiple();
+        await Assert.That(thrown!.SomeTriggersNotScheduled).IsTrue();
+        await AssertTheInvalidCronTriggerIsInErrorAndUnscheduledAsync(invalidCronTrigger);
+        await DistributionEventHubService.Received(1).ScheduleRecurringSendAsync(
+            Arg.Any<PipelineTriggerSchedule>(), Arg.Any<string>(),
+            Arg.Is<RecurringSchedulingOptions>(options =>
+                options.ScheduleId == PipelineJobId(_otherFlowTrigger, _otherFlowPipeline)));
+        await CommunicationRepository.Received(1).SetPipelineTriggerDeploymentStateAsync(TenantId,
+            _otherFlowTrigger.RtId, RtDeploymentStateEnum.Deployed);
+    }
+
+    [Test]
+    public async Task UpdateScheduleAsync_OnlyTriggerHasAnInvalidCron_IsSomeTriggersNotScheduledAndNotAFailedRebuild()
+    {
+        var invalidCronTrigger = RtEntityCreator.CreatePipelineTrigger("not a cron");
+        ArrangeTriggers((invalidCronTrigger, [_deployedFlowPipeline]));
+
+        var thrown = await Assert.That(async () => await TriggerManagementService.UpdateScheduleAsync(TenantId))
+            .Throws<TriggerManagementServiceException>();
+
+        using var _ = Assert.Multiple();
+        await Assert.That(thrown!.SomeTriggersNotScheduled).IsTrue();
+        await AssertTheInvalidCronTriggerIsInErrorAndUnscheduledAsync(invalidCronTrigger);
+    }
+
+    [Test]
+    public async Task SchedulePipelinesAsync_InvalidCron_SetsTheTriggerToErrorAndTheOthersAreStillScheduled()
+    {
+        var invalidCronTrigger = RtEntityCreator.CreatePipelineTrigger("0 0 12 * * ? 2026");
+        ArrangeTriggers((invalidCronTrigger, [_deployedFlowPipeline]), (_otherFlowTrigger, [_otherFlowPipeline]));
+
+        await Assert.That(async () => await TriggerManagementService.SchedulePipelinesAsync(TenantId,
+                [_deployedFlowPipeline.RtId, _otherFlowPipeline.RtId]))
+            .Throws<TriggerManagementServiceException>();
+
+        using var _ = Assert.Multiple();
+        await AssertTheInvalidCronTriggerIsInErrorAndUnscheduledAsync(invalidCronTrigger);
+        await CommunicationRepository.Received(1).SetPipelineTriggerDeploymentStateAsync(TenantId,
+            _otherFlowTrigger.RtId, RtDeploymentStateEnum.Deployed);
+    }
+
+    private async Task AssertTheInvalidCronTriggerIsInErrorAndUnscheduledAsync(RtPipelineTrigger invalidCronTrigger)
+    {
+        await DistributionEventHubService.DidNotReceive().ScheduleRecurringSendAsync(
+            Arg.Any<PipelineTriggerSchedule>(), Arg.Any<string>(),
+            Arg.Is<RecurringSchedulingOptions>(options =>
+                options.ScheduleId!.StartsWith(invalidCronTrigger.RtId.ToString())));
+        await CommunicationRepository.Received(1).SetPipelineTriggerDeploymentStateAsync(TenantId,
+            invalidCronTrigger.RtId, RtDeploymentStateEnum.Error);
+        await CommunicationRepository.DidNotReceive().SetPipelineTriggerDeploymentStateAsync(TenantId,
+            invalidCronTrigger.RtId, RtDeploymentStateEnum.Deployed);
+        await CommunicationEventService.Received(1).StoreErrorEventAsync(TenantId,
+            Arg.Is<string>(message => message.StartsWith($"Trigger '{invalidCronTrigger.RtId}'") &&
+                                      message.Contains(invalidCronTrigger.CronExpression!)));
+    }
+
     private void ArrangeSchedulingFailsFor(RtPipelineTrigger failingTrigger, RtPipeline failingPipeline)
     {
         DistributionEventHubService.ScheduleRecurringSendAsync(Arg.Any<PipelineTriggerSchedule>(), Arg.Any<string>(),

@@ -563,6 +563,7 @@ internal class TriggerManagementService(
                     continue;
                 }
 
+                ThrowIfCronExpressionIsInvalid(pipelineTrigger);
                 schedulingAttempted = true;
                 schedulingAttemptCount++;
                 await ScheduleTriggerAsync(tenantId, scheduleGroup, pipelineTrigger, deployedPipelines);
@@ -579,6 +580,15 @@ internal class TriggerManagementService(
         }
 
         return (schedulingAttemptCount, failedSchedulingAttemptCount);
+    }
+
+    private static void ThrowIfCronExpressionIsInvalid(RtPipelineTrigger pipelineTrigger)
+    {
+        if (!PipelineTriggerCron.IsValid(pipelineTrigger.CronExpression, out var problem))
+        {
+            throw TriggerManagementServiceException.InvalidCronExpression(pipelineTrigger.RtId,
+                pipelineTrigger.CronExpression, problem);
+        }
     }
 
     private async Task ScheduleTriggerAsync(string tenantId, string scheduleGroup, RtPipelineTrigger pipelineTrigger,
@@ -695,6 +705,7 @@ internal class TriggerManagementService(
             {
                 try
                 {
+                    ThrowIfCronExpressionIsInvalid(pipelineTrigger);
                     await ScheduleTriggerAsync(tenantId, scheduleGroup, pipelineTrigger,
                         triggeredPipelines.Where(pipeline => pipelineRtIds.Contains(pipeline.RtId)));
                 }
