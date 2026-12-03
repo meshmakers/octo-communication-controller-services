@@ -14,9 +14,12 @@
   invalid one reads `Error`, and its recurring jobs are removed first: `DeployDataFlow` cancels its pipeline,
   lease-queue and co-wake jobs for every pipeline it triggers and every pipeline of its data flow, so also one
   detached from it since its last deploy (the other paths remove its jobs before they schedule). No job is left only
-  when every cancel succeeds; a failed cancel leaves the trigger `Error` with that failure in its error event. A
-  tenant start where only some triggers could not be scheduled (an invalid cron, for example) no longer fails the
-  tenant setup: it is logged as a warning, the notification schedule is still rebuilt and the setup is not retried
+  when every cancel succeeds; a failed cancel leaves the trigger `Error` with that failure in its error event. The
+  pipelines the trigger triggers are cancelled before its data flow is read; a failed read is recorded in the
+  trigger's error event and no longer counts as a data flow without pipelines (only "not found" does, also when the
+  selected triggers are removed). A tenant start where every trigger that could not be scheduled has an invalid cron
+  no longer fails the tenant setup: it is logged as a warning, the notification schedule is still rebuilt and the
+  setup is not retried. Any other trigger failure still fails the start, so the setup retry schedules it again
   (`docs/tenant-enable-disable.md`). A `Paused` trigger with an invalid cron stays `Paused` through a tenant start and
   a blueprint update; `DeployTriggers` or its data-flow deploy ends the pause in `Error`.
 - AB#9894 New (security, Feature F5.3): the narrow CD role `WorkloadDeployment`. System.Communication 4.26.0 adds it to

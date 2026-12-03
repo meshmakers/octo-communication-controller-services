@@ -142,10 +142,12 @@ jobs, so a cron trigger that came with a blueprint read `Deployed` but never ran
 - A trigger that fails to schedule does not stop the others, in `SchedulePipelinesAsync` and `UpdateScheduleAsync`
   alike: it is set `Error` first, then an error event naming it is stored, the loop goes on, and the call throws once
   at the end. A failure to write that state or event is logged and does not stop the loop either. At a tenant start
-  (`StartTenantAsync`) such a partial failure (an invalid cron, for example) is logged as a warning and the start goes
-  on to the notification schedule: the tenant setup does not count as failed and is not retried, because a retry would
-  not change those triggers. A rebuild that failed as a whole (the schedule group could not be removed, or every
-  trigger that tried to schedule failed) still fails the start and is retried.
+  (`StartTenantAsync`), when every trigger that could not be scheduled has an invalid cron, it is logged as a warning
+  and the start goes on to the notification schedule: the tenant setup does not count as failed and is not retried,
+  because a retry would not change those triggers until their cron is corrected. Any other failure still fails the
+  start, and the tenant setup retry schedules the triggers again: a trigger that failed for another reason (a
+  scheduler error, for example, also next to invalid crons), or a rebuild that failed as a whole (the schedule group
+  could not be removed, or every trigger that tried to schedule failed).
 - The operator's entry points and the tenant lifecycle are separate (AB#10362). `UndeployAll` (`RemoveScheduleAsync`)
   sets every trigger `Paused` before it removes the jobs. `DeployTriggers` (`UpdateScheduleAsync`) sets the triggers
   `Pending`, which only means that the rebuild is running, and schedules every enabled trigger: it ends a pause. A

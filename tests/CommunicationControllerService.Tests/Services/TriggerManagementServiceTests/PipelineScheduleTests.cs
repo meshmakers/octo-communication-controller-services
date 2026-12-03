@@ -342,6 +342,58 @@ internal class PipelineScheduleTests : TriggerManagementServiceTestsBase
     }
 
     [Test]
+    public async Task SchedulePipelinesAsync_InvalidCronAndTheDataFlowQueryFails_CancelsItsPipelinesAndRecordsTheQueryFailure()
+    {
+        var editedTrigger = RtEntityCreator.CreatePipelineTrigger("not a cron");
+        var triggerDataFlow = RtEntityCreator.CreateDataFlow();
+        ArrangeTriggerOfDataFlow(editedTrigger, triggerDataFlow);
+        CommunicationRepository.GetPipelinesAsync(TenantId, triggerDataFlow.RtId).ThrowsAsync(
+            CommunicationRepositoryException.CommonFailedGettingByDataFlow(TenantId, triggerDataFlow.RtId,
+                new TimeoutException("MongoDB election")));
+
+        await Assert.That(async () => await TriggerManagementService.SchedulePipelinesAsync(TenantId,
+                [_deployedFlowPipeline.RtId]))
+            .Throws<TriggerManagementServiceException>();
+
+        using var _ = Assert.Multiple();
+        foreach (var scheduleId in TriggerManagementService.ScheduleIds(editedTrigger.RtId, _deployedFlowPipeline.RtId))
+        {
+            await DistributionEventHubService.Received(1).CancelScheduledRecurringSendAsync(scheduleId, ScheduleGroup);
+        }
+
+        await CommunicationRepository.Received(1).SetPipelineTriggerDeploymentStateAsync(TenantId,
+            editedTrigger.RtId, RtDeploymentStateEnum.Error);
+        await CommunicationEventService.Received(1).StoreErrorEventAsync(TenantId,
+            Arg.Is<string>(message => message.StartsWith($"Trigger '{editedTrigger.RtId}'") &&
+                                      message.Contains($"Failed to get by data flow '{triggerDataFlow.RtId}'")));
+    }
+
+    [Test]
+    public async Task SchedulePipelinesAsync_InvalidCronAndTheDataFlowHasNoPipelines_RecordsTheInvalidCron()
+    {
+        var editedTrigger = RtEntityCreator.CreatePipelineTrigger("not a cron");
+        var triggerDataFlow = RtEntityCreator.CreateDataFlow();
+        ArrangeTriggerOfDataFlow(editedTrigger, triggerDataFlow);
+        CommunicationRepository.GetPipelinesAsync(TenantId, triggerDataFlow.RtId).ThrowsAsync(
+            CommunicationRepositoryException.DataFlowNotFound(TenantId, triggerDataFlow.RtId));
+
+        await Assert.That(async () => await TriggerManagementService.SchedulePipelinesAsync(TenantId,
+                [_deployedFlowPipeline.RtId]))
+            .Throws<TriggerManagementServiceException>();
+
+        await AssertTheInvalidCronTriggerIsInErrorAndUnscheduledAsync(editedTrigger);
+    }
+
+    private void ArrangeTriggerOfDataFlow(RtPipelineTrigger trigger, RtDataFlow dataFlow)
+    {
+        ArrangeTriggers((trigger, [_deployedFlowPipeline]));
+        CommunicationRepository.GetTriggerTopologyAsync(TenantId).Returns(new List<PipelineTriggerTopology>
+        {
+            new(trigger, dataFlow.RtId, [_deployedFlowPipeline.RtId])
+        });
+    }
+
+    [Test]
     public async Task SchedulePipelinesAsync_InvalidCronAndACancelFails_TheTriggerReadsErrorWithTheCancelFailure()
     {
         var editedTrigger = RtEntityCreator.CreatePipelineTrigger("not a cron");

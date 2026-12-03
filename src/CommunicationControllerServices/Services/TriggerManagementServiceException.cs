@@ -25,6 +25,19 @@ public class TriggerManagementServiceException : Exception
     /// </summary>
     public bool SomeTriggersNotScheduled { get; private init; }
 
+    /// <summary>True when the trigger was not scheduled because its cron expression is invalid.</summary>
+    public bool IsInvalidCronExpression { get; private init; }
+
+    /// <summary>
+    ///     True when only some triggers could not be scheduled and every one of them has an invalid cron expression, so
+    ///     scheduling them again changes nothing until the cron is corrected.
+    /// </summary>
+    public bool OnlyInvalidCronExpressionsNotScheduled =>
+        SomeTriggersNotScheduled &&
+        InnerException is AggregateException triggerFailures &&
+        triggerFailures.InnerExceptions.All(failure =>
+            failure is TriggerManagementServiceException { IsInvalidCronExpression: true });
+
     internal static Exception UpdateScheduleFailed(string tenantId, Exception exception)
     {
         return new TriggerManagementServiceException($"Failed to update schedule for tenant {tenantId}", exception);
@@ -48,7 +61,10 @@ public class TriggerManagementServiceException : Exception
     internal static Exception InvalidCronExpression(OctoObjectId triggerRtId, string? cronExpression, string? problem)
     {
         return new TriggerManagementServiceException(
-            $"Trigger {triggerRtId} has the invalid cron expression '{cronExpression}': {problem}");
+            $"Trigger {triggerRtId} has the invalid cron expression '{cronExpression}': {problem}")
+        {
+            IsInvalidCronExpression = true
+        };
     }
 
     internal static Exception ExecutePipelineFailed(string tenantId, OctoObjectId dataFlowRtId, string? errorMessage)

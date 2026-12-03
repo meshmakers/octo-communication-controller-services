@@ -618,8 +618,9 @@ internal class TriggerManagementService(
     ///     Unlike the tenant-wide and the selected deploy, a deploy of pipelines removes no schedule first, so a trigger that
     ///     ran with a valid cron would keep its recurring sends. With an invalid cron they are cancelled before it reads Error,
     ///     for the pipelines it triggers now and every pipeline of its data flow (as <see cref="RemoveSelectedSchedulesAsync" />),
-    ///     so a job of a pipeline detached from it since its last deploy is cancelled too. Only when every cancel succeeds does
-    ///     nothing of it run; a failed cancel leaves it Error with that failure in its event.
+    ///     so a job of a pipeline detached from it since its last deploy is cancelled too. The pipelines it triggers are
+    ///     cancelled before the data flow is read. Only when every cancel and that read succeed does nothing of it run; a
+    ///     failure leaves it Error with that failure in its event.
     /// </summary>
     private async Task UnscheduleAndThrowIfCronExpressionIsInvalidAsync(string tenantId, string scheduleGroup,
         RtPipelineTrigger pipelineTrigger, IEnumerable<RtPipeline> triggeredPipelines)
@@ -629,17 +630,26 @@ internal class TriggerManagementService(
             return;
         }
 
-        var candidatePipelineRtIds = triggeredPipelines.Select(pipeline => pipeline.RtId).ToHashSet();
-        candidatePipelineRtIds.UnionWith(await PipelinesOfTriggerDataFlowAsync(tenantId, pipelineTrigger.RtId));
-        foreach (var pipelineRtId in candidatePipelineRtIds)
+        var triggeredPipelineRtIds = triggeredPipelines.Select(pipeline => pipeline.RtId).ToHashSet();
+        await CancelSchedulesAsync(scheduleGroup, pipelineTrigger, triggeredPipelineRtIds);
+
+        var detachedPipelineRtIds = (await PipelinesOfTriggerDataFlowAsync(tenantId, pipelineTrigger.RtId))
+            .Where(pipelineRtId => !triggeredPipelineRtIds.Contains(pipelineRtId));
+        await CancelSchedulesAsync(scheduleGroup, pipelineTrigger, detachedPipelineRtIds);
+
+        ThrowIfCronExpressionIsInvalid(pipelineTrigger);
+    }
+
+    private async Task CancelSchedulesAsync(string scheduleGroup, RtPipelineTrigger pipelineTrigger,
+        IEnumerable<OctoObjectId> pipelineRtIds)
+    {
+        foreach (var pipelineRtId in pipelineRtIds)
         {
             foreach (var scheduleId in ScheduleIds(pipelineTrigger.RtId, pipelineRtId))
             {
                 await distributionEventHubService.CancelScheduledRecurringSendAsync(scheduleId, scheduleGroup);
             }
         }
-
-        ThrowIfCronExpressionIsInvalid(pipelineTrigger);
     }
 
     private async Task<IReadOnlyCollection<OctoObjectId>> PipelinesOfTriggerDataFlowAsync(string tenantId,
@@ -1050,7 +1060,7 @@ internal class TriggerManagementService(
             return (await communicationRepository.GetPipelinesAsync(tenantId, dataFlowRtId)).Select(x => x.RtId)
                 .ToList();
         }
-        catch (CommunicationRepositoryException)
+        catch (CommunicationRepositoryException notFound) when (notFound.IsDataFlowNotFound)
         {
             // a data flow without pipelines answers "not found" here: no candidates from it
             return [];

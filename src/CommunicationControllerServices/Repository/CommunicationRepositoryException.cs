@@ -266,9 +266,14 @@ internal class CommunicationRepositoryException : Exception
             exception);
     }
 
+    public bool IsDataFlowNotFound { get; private init; }
+
     internal static Exception DataFlowNotFound(string tenantId, OctoObjectId dataFlowRtId)
     {
-        return new CommunicationRepositoryException($"[{tenantId}] Data flow '{dataFlowRtId}' does not exist");
+        return new CommunicationRepositoryException($"[{tenantId}] Data flow '{dataFlowRtId}' does not exist")
+        {
+            IsDataFlowNotFound = true
+        };
     }
 
     internal static Exception CommonFailedGettingByDataFlow(string tenantId, OctoObjectId dataFlowRtId,

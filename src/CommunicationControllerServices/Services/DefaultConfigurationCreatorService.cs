@@ -145,12 +145,13 @@ internal class DefaultConfigurationCreatorService(
         {
             await triggerManagementService.StartScheduleAsync(tenantId);
         }
-        catch (TriggerManagementServiceException someTriggersNotScheduled)
-            when (someTriggersNotScheduled.SomeTriggersNotScheduled)
+        catch (TriggerManagementServiceException invalidCronTriggers)
+            when (invalidCronTriggers.OnlyInvalidCronExpressionsNotScheduled)
         {
             // those triggers read Error with their own events; retrying the tenant setup would not change them
-            logger.LogWarning(someTriggersNotScheduled,
-                "[{TenantId}] Some cron triggers could not be scheduled at tenant start; they read Error", tenantId);
+            logger.LogWarning(invalidCronTriggers,
+                "[{TenantId}] Cron triggers with an invalid cron expression were not scheduled at tenant start; they read Error",
+                tenantId);
         }
 
         await RunNotificationScheduleStepAsync(tenantId, "rebuilt",
