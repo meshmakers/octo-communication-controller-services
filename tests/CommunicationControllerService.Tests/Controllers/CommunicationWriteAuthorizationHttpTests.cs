@@ -317,6 +317,38 @@ internal class CommunicationWriteAuthorizationHttpTests
         await Assert.That(host.ExecuteExecutions).IsEqualTo(1);
     }
 
+    // The rollout reads this warning to list the callers that Enforce would refuse: a role-less execute under LogOnly
+    // must leave exactly one would-be-refusal line naming the client and the route, and never the token.
+    [Test]
+    [NotInParallel(nameof(NLog.LogManager))]
+    public async Task Execute_RolelessToken_LogOnly_LogsTheWouldBeRefusalWithClientAndRoute()
+    {
+        var target = new CollectingTarget { Name = "execute-logonly-probe" };
+        var previous = NLog.LogManager.Configuration;
+        var probe = new NLog.Config.LoggingConfiguration();
+        probe.AddRule(NLog.LogLevel.Trace, NLog.LogLevel.Fatal, target);
+        NLog.LogManager.Configuration = probe;
+        try
+        {
+            await using var host = await GateHost.StartAsync("LogOnly");
+
+            var response = await host.SendAsync("/execute", Caller.Service("roleless-execute-client"));
+
+            await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+            // Other tests of this class run in parallel and log their own callers; this test's caller is unique.
+            var lines = target.Messages
+                .Where(m => m.Contains("would be refused") && m.Contains("roleless-execute-client")).ToList();
+            await Assert.That(lines.Count).IsEqualTo(1);
+            await Assert.That(lines[0]).Contains("client_id 'roleless-execute-client'");
+            await Assert.That(lines[0]).Contains("POST /execute");
+            await Assert.That(lines[0]).DoesNotContain("not-a-real-token");
+        }
+        finally
+        {
+            NLog.LogManager.Configuration = previous;
+        }
+    }
+
     [Test]
     public async Task Options_DefaultIsLogOnly()
     {
@@ -348,6 +380,16 @@ internal class CommunicationWriteAuthorizationHttpTests
         var message = json.RootElement.GetProperty("message").GetString()!;
         await Assert.That(message).Contains(CommonConstants.CommunicationManagementRole);
         await Assert.That(message).Contains(CommonConstants.TenantManagementRole);
+    }
+
+    /// <summary>Collects the formatted NLog messages in memory.</summary>
+    private sealed class CollectingTarget : NLog.Targets.TargetWithLayout
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<string> _messages = new();
+
+        public IReadOnlyList<string> Messages => _messages.ToArray();
+
+        protected override void Write(NLog.LogEventInfo logEvent) => _messages.Enqueue(logEvent.FormattedMessage);
     }
 
     /// <summary>The claims of a test token; sent to the stand-in handler as a JSON header.</summary>
