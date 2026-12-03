@@ -154,6 +154,87 @@ internal class CommunicationWriteAuthorizationHttpTests
         await Assert.That(host.WriteExecutions).IsEqualTo(1);
     }
 
+    // AB#9894 invariant: the narrow CD role WorkloadDeployment passes only the deploy policy of the two CD endpoints
+    // (TenantCommunicationWorkloadDeployPolicy); every other write endpoint refuses it under Enforce.
+    // Abuse case: a CD client holding only WorkloadDeployment calls an ordinary write endpoint (rotate, execute, undeploy).
+    [Test]
+    public async Task WorkloadDeploymentOnly_Enforce_IsRefusedOnTheWritePolicy()
+    {
+        await using var host = await GateHost.StartAsync("Enforce");
+
+        var response = await host.SendAsync("/write", Caller.Service("ci-deploy-test", CommonConstants.WorkloadDeploymentRole));
+
+        await AssertRoleRefusalAsync(response);
+        await Assert.That(host.WriteExecutions).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task WorkloadDeploymentOnly_Enforce_PassesTheDeployPolicy()
+    {
+        await using var host = await GateHost.StartAsync("Enforce");
+
+        var response = await host.SendAsync("/deploy", Caller.Service("ci-deploy-test", CommonConstants.WorkloadDeploymentRole));
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(host.DeployExecutions).IsEqualTo(1);
+    }
+
+    // Regression: the writer roles keep the CD endpoints.
+    [Test]
+    [Arguments(CommonConstants.CommunicationManagementRole)]
+    [Arguments(CommonConstants.TenantManagementRole)]
+    public async Task WriterRole_Enforce_PassesTheDeployPolicy(string role)
+    {
+        await using var host = await GateHost.StartAsync("Enforce");
+
+        var response = await host.SendAsync("/deploy", Caller.Service("octo-pipeline-sa-abc", role));
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(host.DeployExecutions).IsEqualTo(1);
+    }
+
+    // Abuse case: a role-less or unrelated-role token on a CD endpoint; the refusal names the three accepted roles.
+    [Test]
+    [Arguments(null)]
+    [Arguments(CommonConstants.DevelopmentRole)]
+    public async Task WithoutAnAcceptedRole_Enforce_TheDeployPolicyRefuses(string? role)
+    {
+        await using var host = await GateHost.StartAsync("Enforce");
+
+        var caller = role == null ? Caller.Service("roleless-client") : Caller.Service("some-client", role);
+        var response = await host.SendAsync("/deploy", caller);
+
+        await AssertRoleRefusalAsync(response);
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        await Assert.That(json.RootElement.GetProperty("message").GetString()!)
+            .Contains(CommonConstants.WorkloadDeploymentRole);
+        await Assert.That(host.DeployExecutions).IsEqualTo(0);
+    }
+
+    // Abuse case: the CD role with the read-only scope never deploys, in either mode (the scope half is not staged).
+    [Test]
+    [Arguments("LogOnly")]
+    [Arguments("Enforce")]
+    public async Task WorkloadDeployment_WithReadOnlyScope_IsRefusedInEveryMode(string mode)
+    {
+        await using var host = await GateHost.StartAsync(mode);
+
+        var response = await host.SendAsync("/deploy",
+            Caller.Service("ci-deploy-test", CommonConstants.WorkloadDeploymentRole).WithScope(CommonConstants.OctoApiReadOnly));
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+        await Assert.That(host.DeployExecutions).IsEqualTo(0);
+    }
+
+    // The write surface's refusal text keeps naming exactly its two roles (the CD role is not a writer role).
+    [Test]
+    public async Task WriterRequirement_DoesNotAcceptTheCdRole()
+    {
+        await Assert.That(CommunicationWriteAuthorization.WriterRoles).DoesNotContain(CommonConstants.WorkloadDeploymentRole);
+        await Assert.That(CommunicationWriteRoleRequirement.Writer.MissingRoleMessage)
+            .DoesNotContain(CommonConstants.WorkloadDeploymentRole);
+    }
+
     [Test]
     public async Task Options_DefaultIsLogOnly()
     {
@@ -252,11 +333,13 @@ internal class CommunicationWriteAuthorizationHttpTests
         private HttpClient? _client;
         private int _writes;
         private int _reads;
+        private int _deploys;
 
         private GateHost(WebApplication app) => _app = app;
 
         public int WriteExecutions => _writes;
         public int ReadExecutions => _reads;
+        public int DeployExecutions => _deploys;
 
         public static async Task<GateHost> StartAsync(string? mode)
         {
@@ -286,6 +369,11 @@ internal class CommunicationWriteAuthorizationHttpTests
                 Interlocked.Increment(ref host._writes);
                 return Results.Ok();
             }).RequireAuthorization(Constants.TenantCommunicationApiReadWritePolicy);
+            app.MapPost("/deploy", () =>
+            {
+                Interlocked.Increment(ref host._deploys);
+                return Results.Ok();
+            }).RequireAuthorization(Constants.TenantCommunicationWorkloadDeployPolicy);
             app.MapPost("/read", () =>
             {
                 Interlocked.Increment(ref host._reads);

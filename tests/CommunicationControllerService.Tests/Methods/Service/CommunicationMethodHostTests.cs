@@ -99,7 +99,12 @@ internal class CommunicationMethodHostTests
         foreach (var (methodId, (timeout, idempotent, instance)) in Expected)
         {
             var method = declared[methodId];
-            await Assert.That(method.Authorization?.Roles).IsEquivalentTo(new[] { "CommunicationManagement" });
+            // AB#9894 (4.25.0): the two CD methods also accept the narrow role WorkloadDeployment.
+            string[] roles = methodId is SystemCommunicationCkIds.DeployableWorkloadSetChartVersionMethodId
+                or SystemCommunicationCkIds.DeployableWorkloadDeployMethodId
+                ? ["CommunicationManagement", "WorkloadDeployment"]
+                : ["CommunicationManagement"];
+            await Assert.That(method.Authorization?.Roles).IsEquivalentTo(roles);
             await Assert.That(method.Authorization!.AllowSelf).IsFalse();
             await Assert.That(method.Execution?.TimeoutSeconds).IsEqualTo(timeout);
             await Assert.That(method.Execution!.Idempotent).IsEqualTo(idempotent);

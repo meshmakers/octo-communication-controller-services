@@ -54,10 +54,20 @@ method envelope to its REST answer, and its previous direct code.
    The audit outcome of a direct answer is `SUCCESS` below status 400, otherwise `REST_<status>` (`REST_ITEM_FAILED` for a
    failed pipeline of a move list).
 
-**Rights (decision B, 2026-11-18).** The REST policy (`octo_api` scope) is not changed and no right is widened or
-narrowed: a caller with the scope but without `CommunicationManagement` keeps the REST behaviour on the guarded direct
+**Rights (decision B, 2026-11-18).** The REST policy (`octo_api` scope; its writer-role half is staged by
+`CommunicationWriteAuthorization:Mode`, `LogOnly` by default, AB#10096, `docs/hub-authorization-gates.md`) is not changed by
+the facades and no right is widened or narrowed by them: a caller with the scope but without `CommunicationManagement` keeps the REST behaviour on the guarded direct
 path, measured by `Reason=role-missing` (per token kind: `TokenKind=service` / `user`). A follow-up story makes the endpoints require the role once that count is zero.
 The communication types have no data permissions of their own, so neither path checks one.
+
+**The CD role (AB#9894).** `DeployableWorkload.SetChartVersion-1` and `Deploy-1` accept `WorkloadDeployment` in addition to
+`CommunicationManagement` (System.Communication 4.25.0). A CD client holding only that role reaches
+`PATCH Workload/{workloadRtId}/chart-version` and `POST DeploymentSite/workloads/deploy` on the **method path** (their REST
+policy `TenantCommunicationWorkloadDeployPolicy` admits the role, also under `Enforce`). On every other endpoint the role is
+no method role: under `LogOnly` such a call still runs on the guarded direct path (`Reason=role-missing`,
+`TokenKind=service`) until the REST-closing story AB#10054; under `Enforce` the write policy refuses it. A tenant still on
+4.24.0 answers the two endpoints on the direct path too (`Reason=role-missing`): the method declares only
+`CommunicationManagement` there.
 
 ## The caller inside the handler
 

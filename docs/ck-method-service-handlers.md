@@ -58,7 +58,11 @@ Code: `src/CommunicationControllerServices/Methods/Service/`. User guide: `octo-
 - **Roles.** The REST policies ask only for the scope `octo_api`. A method without `roles` admits administrators only
   (default-deny of `CkMethodAuthorizationEvaluator`), so every method declares `roles: [CommunicationManagement]` - the role of
   the Studio's integration section and of every pipeline service account. Widening the list later is a Minor, narrowing it a
-  Major. `ReconcileServiceAccount` materialises declared roles only when the validated caller also holds `UserManagement`
+  Major. Since System.Communication 4.25.0 (AB#9894) `DeployableWorkload.SetChartVersion-1` and `Deploy-1` (inherited by
+  Adapter, Application and AdapterPool) declare `[ CommunicationManagement, WorkloadDeployment ]`: `WorkloadDeployment` is the
+  narrow role of the CD clients (seeded by System.Identity.Bootstrap 1.13.0, held by TenantOwners). Every other method keeps
+  `[ CommunicationManagement ]` (`SystemCommunicationCkLanguage2Tests`); the roles come from the tenant's model, so a tenant
+  still on 4.24.0 or older refuses a token that carries only the new role (`METHOD_FORBIDDEN`). `ReconcileServiceAccount` materialises declared roles only when the validated caller also holds `UserManagement`
   (REST parity).
 - **No secret in a result.** `RotateServiceAccountSecret` returns client id, well-known name, `wasCreated`,
   `requiresPipelineRedeploy` and the REST message (`AdapterController.BuildRotationMessage`), never the secret; the result is
@@ -161,8 +165,10 @@ the parity table: `docs/rest-method-facades.md`.
 - **Guarded direct path** (`Reason=role-missing|scope-missing|switch-off|method-not-declared|input-not-routable`): the endpoint's
   previous code behind `CkMethodCallerTenantCheck`, one audit event (transport `fallback`, outcome `SUCCESS` or
   `REST_<status>`) and one WARN line without target id. There is no unguarded direct path; no principal is refused.
-- 🔴 **Rights (decision B, 2026-11-18).** REST authorizes on the scope only (`TenantCommunicationApiReadWritePolicy`);
-  the methods declare `CommunicationManagement`. A caller with the scope but without the role keeps REST on the direct path
+- 🔴 **Rights (decision B, 2026-11-18).** REST authorizes on the scope (`TenantCommunicationApiReadWritePolicy`; its role
+  half is staged by `CommunicationWriteAuthorization:Mode`, `LogOnly` by default, AB#10096; the two CD endpoints carry
+  `TenantCommunicationWorkloadDeployPolicy`, which also admits `WorkloadDeployment`, AB#9894); the methods declare
+  `CommunicationManagement`. A caller with the scope but without the role keeps REST on the direct path
   (`Reason=role-missing`, measure it before requiring the role - follow-up story). Do not "fix" this by routing every caller
   through the method: that narrows REST for callers such as CD clients.
 - 🔴 **Caller inside a handler** (found in review of the REST facades). A handler has no `HttpContext`; services that judge "the

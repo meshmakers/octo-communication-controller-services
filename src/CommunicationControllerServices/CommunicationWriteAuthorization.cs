@@ -23,7 +23,12 @@ namespace Meshmakers.Octo.Backend.CommunicationControllerServices;
 ///         call a write endpoint of the tenant API, and cannot connect to <c>/{tenantId}/adapterHub</c> or
 ///         <c>/adapterPoolHub</c> once both the hub's own gate and this mode enforce (both hubs evaluate this policy).
 ///         "In the tenant" relies on the tenant gate (<c>UseOctoTenantAuthorization()</c>) binding the token tenant to
-///         the route tenant: the role check reads the token's roles only, like the central tenant role policy. Read
+///         the route tenant: the role check reads the token's roles only, like the central tenant role policy. The two CD
+///         endpoints <c>PATCH Workload/{id}/chart-version</c> and <c>POST DeploymentSite/workloads/deploy</c> carry
+///         <see cref="Constants.TenantCommunicationWorkloadDeployPolicy" /> instead: the same scope and staging, and
+///         additionally the narrow CD role <c>WorkloadDeployment</c> (AB#9894), the role their methods
+///         <c>DeployableWorkload.SetChartVersion-1</c> / <c>Deploy-1</c> accept since System.Communication 4.25.0. No other
+///         endpoint and no hub admits that role. Read
 ///         endpoints keep
 ///         <see cref="Constants.TenantCommunicationApiReadOnlyPolicy" />; <c>/operatorHub</c> keeps
 ///         <see cref="Constants.SystemCommunicationApiPolicy" /> plus the operator identity check of AB#10133
@@ -50,9 +55,20 @@ public static class CommunicationWriteAuthorization
         [CommonConstants.CommunicationManagementRole, CommonConstants.TenantManagementRole];
 
     /// <summary>
+    ///     The tenant roles that may call the two CD endpoints (set a workload's chart version, deploy a workload): the
+    ///     <see cref="WriterRoles" /> plus the narrow CD role <c>WorkloadDeployment</c> (AB#9894); any one of them suffices.
+    /// </summary>
+    public static readonly IReadOnlyList<string> WorkloadDeployRoles =
+    [
+        CommonConstants.CommunicationManagementRole, CommonConstants.TenantManagementRole,
+        CommonConstants.WorkloadDeploymentRole
+    ];
+
+    /// <summary>
     ///     Registers every policy of the service, as the host does: the capability toggle (scope plus
     ///     <c>TenantManagement</c>), <see cref="Constants.SystemCommunicationApiPolicy" /> (scope only; the operator hub),
-    ///     <see cref="Constants.TenantCommunicationApiReadWritePolicy" /> (scope plus a writer role, staged) and
+    ///     <see cref="Constants.TenantCommunicationApiReadWritePolicy" /> (scope plus a writer role, staged),
+    ///     <see cref="Constants.TenantCommunicationWorkloadDeployPolicy" /> (scope plus a writer or the CD role, staged) and
     ///     <see cref="Constants.TenantCommunicationApiReadOnlyPolicy" /> (either scope) and
     ///     <see cref="Constants.SystemDiagnosticsPolicy" /> (system tenant and <c>TenantManagement</c>, staged, AB#10133).
     /// </summary>
@@ -70,12 +86,15 @@ public static class CommunicationWriteAuthorization
     }
 
     /// <summary>
-    ///     Registers <see cref="Constants.TenantCommunicationApiReadWritePolicy" /> with the staged role requirement.
+    ///     Registers <see cref="Constants.TenantCommunicationApiReadWritePolicy" /> and
+    ///     <see cref="Constants.TenantCommunicationWorkloadDeployPolicy" /> with the staged role requirement.
     /// </summary>
     public static AuthorizationOptions AddCommunicationWritePolicy(this AuthorizationOptions options)
     {
         options.AddPolicy(Constants.TenantCommunicationApiReadWritePolicy,
-            policy => policy.AddRequirements(new CommunicationWriteRoleRequirement()));
+            policy => policy.AddRequirements(CommunicationWriteRoleRequirement.Writer));
+        options.AddPolicy(Constants.TenantCommunicationWorkloadDeployPolicy,
+            policy => policy.AddRequirements(CommunicationWriteRoleRequirement.WorkloadDeploy));
         return options;
     }
 
@@ -102,10 +121,37 @@ public static class CommunicationWriteAuthorization
 }
 
 /// <summary>
-///     Requires the full-access scope and one of <see cref="CommunicationWriteAuthorization.WriterRoles" />; the role half is
-///     staged by <see cref="CommunicationWriteAuthorizationOptions.Mode" />.
+///     Requires the full-access scope and one of <see cref="Roles" />; the role half is staged by
+///     <see cref="CommunicationWriteAuthorizationOptions.Mode" />.
 /// </summary>
-public sealed record CommunicationWriteRoleRequirement : IAuthorizationRequirement;
+public sealed class CommunicationWriteRoleRequirement : IAuthorizationRequirement
+{
+    /// <summary>The requirement of the write surface: one of <see cref="CommunicationWriteAuthorization.WriterRoles" />.</summary>
+    public static readonly CommunicationWriteRoleRequirement Writer = new(CommunicationWriteAuthorization.WriterRoles);
+
+    /// <summary>
+    ///     The requirement of the two CD endpoints: one of <see cref="CommunicationWriteAuthorization.WorkloadDeployRoles" />.
+    /// </summary>
+    public static readonly CommunicationWriteRoleRequirement WorkloadDeploy =
+        new(CommunicationWriteAuthorization.WorkloadDeployRoles);
+
+    private CommunicationWriteRoleRequirement(IReadOnlyList<string> roles)
+    {
+        Roles = roles;
+        MissingRoleMessage = "Access is denied: this operation requires one of the roles " +
+                             string.Join(", ", roles.Select(r => "'" + r + "'")) + " in the tenant. " +
+                             "The token carries none of them; ask a tenant administrator to grant one.";
+    }
+
+    /// <summary>The tenant roles of which the caller must hold one (any-of).</summary>
+    public IReadOnlyList<string> Roles { get; }
+
+    /// <summary>The text of the <c>403</c> for a missing role; names the roles, never the caller.</summary>
+    public string MissingRoleMessage { get; }
+
+    /// <summary>Whether the principal carries one of <see cref="Roles" /> (either role claim spelling).</summary>
+    public bool IsSatisfiedBy(ClaimsPrincipal principal) => Roles.Any(principal.HasRole);
+}
 
 /// <summary>
 ///     Evaluates <see cref="CommunicationWriteRoleRequirement" />.
@@ -117,11 +163,6 @@ internal sealed class CommunicationWriteRoleHandler(IOptionsMonitor<Communicatio
 
     // The handler the central 403 writer recognises (see the remarks on CommunicationWriteAuthorization).
     private static readonly TenantRoleAuthorizationHandler ReasonHandler = new();
-
-    internal static readonly string MissingRoleMessage =
-        "Access is denied: this operation requires the role '" + CommonConstants.CommunicationManagementRole +
-        "' or '" + CommonConstants.TenantManagementRole + "' in the tenant. " +
-        "The token carries neither; ask a tenant administrator to grant one.";
 
     /// <inheritdoc />
     protected override Task HandleRequirementAsync(AuthorizationHandlerContext context,
@@ -135,7 +176,7 @@ internal sealed class CommunicationWriteRoleHandler(IOptionsMonitor<Communicatio
             return Task.CompletedTask;
         }
 
-        if (CommunicationWriteAuthorization.HasWriterRole(context.User))
+        if (requirement.IsSatisfiedBy(context.User))
         {
             context.Succeed(requirement);
             return Task.CompletedTask;
@@ -145,7 +186,7 @@ internal sealed class CommunicationWriteRoleHandler(IOptionsMonitor<Communicatio
         if (options.CurrentValue.Mode == CommunicationWriteAuthorizationMode.Enforce)
         {
             Logger.Warn("Refused a communication write call without a writer role: {Caller}", caller);
-            context.Fail(new TenantRoleAuthorizationFailureReason(ReasonHandler, MissingRoleMessage,
+            context.Fail(new TenantRoleAuthorizationFailureReason(ReasonHandler, requirement.MissingRoleMessage,
                 CommunicationWriteAuthorization.RoleRequiredErrorCode));
             return Task.CompletedTask;
         }

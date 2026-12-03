@@ -1,5 +1,29 @@
 # Changelog
 
+## 4.25.0 - 2026-12-03
+
+_Required bump level: minor (acknowledged)._
+
+### Changed
+
+- Method 'DeployableWorkload-1/SetChartVersion-1': role 'WorkloadDeployment' added _(minor — requires acknowledge, row M12, looser)_
+- Method 'DeployableWorkload-1/Deploy-1': role 'WorkloadDeployment' added _(minor — requires acknowledge, row M12, looser)_
+
+### Behavioural changes
+
+- security: method access widened — `DeployableWorkload.SetChartVersion-1` and `Deploy-1` (inherited by Adapter,
+  Application and AdapterPool) accept the new built-in role `WorkloadDeployment` in addition to `CommunicationManagement`.
+
+AB#9894 (Feature AB#5701 F5.3): the CD clients (`ci-deploy-<cluster>`) hold only `WorkloadDeployment`, so a leaked CD secret can
+set a workload's chart version and deploy it, and nothing else: rotating or reconciling service accounts, executing or moving
+pipelines, pool leases, undeploy, wake and the deployment-site, data-flow and trigger methods keep `[ CommunicationManagement ]`.
+Roles are any-of, so `CommunicationManagement` holders (Studio users, pipeline service accounts) are unchanged. The role may set any
+version of the configured repository, a lower one included, as `CommunicationManagement` can (decision of 2026-11-28). The role is
+seed data of `System.Identity.Bootstrap` 1.13.0 (octo-identity-services), held by the group `TenantOwners`. A tenant still on
+4.24.0 or older refuses a token that carries only the new role (`METHOD_FORBIDDEN`). Service-managed: embedded in the
+communication controller and imported by the downgrade guard, so no catalog import, no migration and no FixAll; dependents in
+`[4.x,5.0)` keep their ranges. The acknowledgements are valid for this release only.
+
 ## 4.24.0 - 2026-12-02
 
 _Required bump level: minor._

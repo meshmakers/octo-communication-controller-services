@@ -31,7 +31,7 @@ internal class SystemCommunicationCkLanguage2Tests
     }
 
     [Test]
-    public async Task EmbeddedModel_IsSystemCommunication_4_24_0_OnCkLanguage2_WithTheWriteAccessMinEngineVersion()
+    public async Task EmbeddedModel_IsSystemCommunication_4_25_0_OnCkLanguage2_WithTheWriteAccessMinEngineVersion()
     {
         var root = await LoadEmbeddedSystemCommunicationAsync();
 
@@ -40,8 +40,9 @@ internal class SystemCommunicationCkLanguage2Tests
         // 4.20.0 the optional Secret AiConfiguration.ProviderEndpoint, 4.21.0 the type PostgreSqlConfiguration, 4.22.0 the
         // writeAccess blocks on DeployableWorkload and HelmRepositoryConfiguration, 4.23.0 (AB#10273) the MethodOnly
         // attribute DeployableWorkload.DeployedChartVersion (no new engine feature, so the minimum engine version stays),
-        // 4.24.0 (AB#9387) the optional trigger selection parameters of PipelineTrigger.DeployAll / UndeployAll.
-        await Assert.That(root.ModelId.ToString()).IsEqualTo("System.Communication-4.24.0");
+        // 4.24.0 (AB#9387) the optional trigger selection parameters of PipelineTrigger.DeployAll / UndeployAll, 4.25.0
+        // (AB#9894) the role WorkloadDeployment on DeployableWorkload.SetChartVersion-1 and Deploy-1.
+        await Assert.That(root.ModelId.ToString()).IsEqualTo("System.Communication-4.25.0");
         await Assert.That(root.CkLanguage).IsEqualTo(2);
         // The compiler stamps minEngineVersion for a ckLanguage 2 model; the sources never set it. It is the maximum of
         // the model's own features and of its dependencies (CatalogModelResolver). System.Communication itself needs
@@ -169,16 +170,55 @@ internal class SystemCommunicationCkLanguage2Tests
     /// <summary>
     ///     An acknowledgement is valid for one release only - keeping it fails the compile gate with OCTO-CK204 against the
     ///     published baseline (4.17.0 to 4.21.0 carried none). 4.22.0 acknowledged exactly its two writeAccess blocks (row T8);
-    ///     4.23.0 (AB#10273, purely additive) carries none against the published 4.22.0. A new acknowledgement is a deliberate
-    ///     decision that updates this test.
+    ///     4.23.0 and 4.24.0 carried none. 4.25.0 (AB#9894) acknowledges exactly the two widened method role lists (row M12
+    ///     looser), each with a reason that names the security impact. A new acknowledgement is a deliberate decision that
+    ///     updates this test.
     /// </summary>
     [Test]
-    public async Task NoAcknowledgement_AfterThe4_22_0Release()
+    public async Task The4_25_0Release_AcknowledgesExactlyTheTwoWidenedDeployMethods()
     {
         var root = await LoadEmbeddedSystemCommunicationAsync();
 
-        var acknowledged = root.Compatibility?.Acknowledge?.Select(a => a.Change).ToList() ?? [];
-        await Assert.That(acknowledged).IsEmpty();
+        var acknowledged = root.Compatibility?.Acknowledge ?? [];
+        await Assert.That(acknowledged.Select(a => a.Change).ToList()).IsEquivalentTo(new[]
+        {
+            "TypeMethod:DeployableWorkload-1/SetChartVersion-1#Modified:roles",
+            "TypeMethod:DeployableWorkload-1/Deploy-1#Modified:roles"
+        });
+        foreach (var entry in acknowledged)
+        {
+            await Assert.That(entry.Reason).StartsWith("Security: holders of the new built-in role WorkloadDeployment");
+        }
+    }
+
+    /// <summary>
+    ///     AB#9894: the narrow CD role <c>WorkloadDeployment</c> is accepted by exactly two methods,
+    ///     <c>DeployableWorkload.SetChartVersion-1</c> and <c>Deploy-1</c> (inherited by Adapter, Application and AdapterPool),
+    ///     in addition to <c>CommunicationManagement</c>. Every other method of the model declares exactly
+    ///     <c>[ CommunicationManagement ]</c>. Widening another method is row M12 (an acknowledgement) and updates this test.
+    /// </summary>
+    [Test]
+    public async Task OnlySetChartVersionAndDeploy_AcceptWorkloadDeployment_EveryOtherMethodKeepsCommunicationManagement()
+    {
+        var root = await LoadEmbeddedSystemCommunicationAsync();
+
+        var methods = (root.Types ?? [])
+            .SelectMany(t => (t.Methods ?? []).Select(m => (Key: $"{t.TypeId.Name}.{m.MethodId}", Method: m)))
+            .ToList();
+        // the 22 methods the controller hosts (CommunicationMethodHost.Handlers)
+        await Assert.That(methods.Count).IsEqualTo(22);
+
+        string[] widened = ["DeployableWorkload.SetChartVersion-1", "DeployableWorkload.Deploy-1"];
+        foreach (var (key, method) in methods)
+        {
+            var roles = (method.Authorization?.Roles ?? []).OrderBy(r => r, StringComparer.Ordinal).ToList();
+            string[] expected = widened.Contains(key)
+                ? ["CommunicationManagement", "WorkloadDeployment"]
+                : ["CommunicationManagement"];
+            await Assert.That(roles).IsEquivalentTo(expected).Because(key);
+        }
+
+        await Assert.That(methods.Count(m => widened.Contains(m.Key))).IsEqualTo(2);
     }
 
     /// <summary>

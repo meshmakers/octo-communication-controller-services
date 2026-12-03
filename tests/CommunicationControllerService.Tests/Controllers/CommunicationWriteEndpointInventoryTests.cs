@@ -24,6 +24,17 @@ internal class CommunicationWriteEndpointInventoryTests
         "PipelineDefinitionController.ParseAllNodes"
     ];
 
+    /// <summary>
+    ///     AB#9894: the only actions behind <see cref="Constants.TenantCommunicationWorkloadDeployPolicy" />, which admits
+    ///     the narrow CD role <c>WorkloadDeployment</c> besides the writer roles. Any other action with that policy would
+    ///     open more than the two CD operations to the CD clients.
+    /// </summary>
+    private static readonly HashSet<string> WorkloadDeployActions =
+    [
+        "WorkloadController.UpdateChartVersion",
+        "DeploymentSiteController.DeployWorkloadAsync"
+    ];
+
     private static IEnumerable<(string Name, HttpMethodAttribute Verb, string? Policy, bool Anonymous)> Actions()
     {
         var controllers = typeof(Constants).Assembly.GetTypes()
@@ -54,7 +65,8 @@ internal class CommunicationWriteEndpointInventoryTests
     {
         var writePolicies = new[]
         {
-            Constants.TenantCommunicationApiReadWritePolicy, Constants.TenantCommunicationCapabilityTogglePolicy
+            Constants.TenantCommunicationApiReadWritePolicy, Constants.TenantCommunicationCapabilityTogglePolicy,
+            Constants.TenantCommunicationWorkloadDeployPolicy
         };
         var offenders = Actions()
             .Where(a => !a.Verb.HttpMethods.Contains("GET") && !NonGetReads.Contains(a.Name))
@@ -67,12 +79,25 @@ internal class CommunicationWriteEndpointInventoryTests
             .IsGreaterThanOrEqualTo(30);
     }
 
+    // Abuse case (AB#9894): the CD role must not reach any other write action through the deploy policy.
+    [Test]
+    public async Task OnlyTheTwoCdActions_AreBehindTheWorkloadDeployPolicy()
+    {
+        var withDeployPolicy = Actions()
+            .Where(a => a.Policy == Constants.TenantCommunicationWorkloadDeployPolicy)
+            .Select(a => a.Name)
+            .ToList();
+
+        await Assert.That(withDeployPolicy).IsEquivalentTo(WorkloadDeployActions);
+    }
+
     [Test]
     public async Task EveryReadAction_IsNotBehindTheWritePolicy()
     {
         var offenders = Actions()
             .Where(a => a.Verb.HttpMethods.Contains("GET") || NonGetReads.Contains(a.Name))
-            .Where(a => a.Policy == Constants.TenantCommunicationApiReadWritePolicy)
+            .Where(a => a.Policy == Constants.TenantCommunicationApiReadWritePolicy ||
+                        a.Policy == Constants.TenantCommunicationWorkloadDeployPolicy)
             .Select(a => a.Name)
             .ToList();
 

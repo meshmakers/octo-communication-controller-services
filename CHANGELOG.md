@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- AB#9894 New (security, Feature F5.3): the narrow CD role `WorkloadDeployment`. System.Communication 4.25.0 adds it to
+  `DeployableWorkload.SetChartVersion-1` and `Deploy-1` (inherited by Adapter, Application, AdapterPool) in addition to
+  `CommunicationManagement` (row M12 looser: Minor with two acknowledgements, "security: method access widened";
+  service-managed, no migration, no FixAll; dependents keep `[4.x,5.0)`). Every other method keeps
+  `[ CommunicationManagement ]`. The two REST endpoints of the same operations (`PATCH Workload/{id}/chart-version`,
+  `POST DeploymentSite/workloads/deploy`) carry the new policy `TenantCommunicationWorkloadDeployPolicy`: the write policy
+  of AB#10096 (scope `octo_api`, `CommunicationManagement` or `TenantManagement`, staged by
+  `CommunicationWriteAuthorization:Mode`) plus `WorkloadDeployment`, so a CD client on the pinned REST CLI is not refused
+  under `Enforce`. Every other write endpoint and both hubs refuse the role under `Enforce`. The role is seeded by
+  System.Identity.Bootstrap 1.13.0 (octo-identity-services) for the group TenantOwners; the constant is
+  `CommonConstants.WorkloadDeploymentRole` (octo-sdk). A tenant still on 4.24.0 refuses a token with only the new role
+  (`METHOD_FORBIDDEN`). Docs: `docs/hub-authorization-gates.md`, `docs/rest-method-facades.md`,
+  `docs/ck-method-service-handlers.md`, `docs/E2E-CICD-WORKLOAD-ROLLOUT.md`.
 - AB#10400 Fix (hostname guard): the per-adapter-type hosts `adapter-<type>.<platform domain>` (`adapter-finapi`,
   `adapter-eda`; one `/<tenantId>` ingress path per tenant, AB#5300 layout) are shared adapter hosts again, with the
   rules of `adapter.<platform domain>`: reserved for Adapters, a non-adapter (application, pool) is refused there at
