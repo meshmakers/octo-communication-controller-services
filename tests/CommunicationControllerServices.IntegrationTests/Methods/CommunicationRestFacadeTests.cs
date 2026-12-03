@@ -342,8 +342,9 @@ public sealed class CommunicationRestFacadeTests(CommunicationControllerFixture 
     public void TheRestPolicyOfEveryFacadeEndpoint_IsUnchanged_TheScopeOfTheApi(string endpoint, string methodId)
     {
         // A caller without the octo_api scope is refused by the REST policy before the action runs: the facade changes no
-        // policy (the endpoints keep TenantCommunicationApiReadWritePolicy, execute keeps the read-only one). The
-        // two CD endpoints carry TenantCommunicationWorkloadDeployPolicy (same scope, plus the role WorkloadDeployment).
+        // policy (the endpoints keep TenantCommunicationApiReadWritePolicy; execute carries it too since AB#10479, before it
+        // had the read-only one). The two CD endpoints carry TenantCommunicationWorkloadDeployPolicy (same scope, plus the
+        // role WorkloadDeployment).
         var action = new[] { typeof(AdapterController), typeof(AdapterPoolController), typeof(PipelineController),
                 typeof(DataFlowController), typeof(WorkloadController), typeof(DeploymentSiteController),
                 typeof(PipelineTriggerController) }
@@ -351,7 +352,6 @@ public sealed class CommunicationRestFacadeTests(CommunicationControllerFixture 
         var policy = action.GetCustomAttributes<AuthorizeAttribute>().Select(a => a.Policy).Single(p => p != null);
         var expected = endpoint switch
         {
-            nameof(PipelineController.ExecutePipeline) => Constants.TenantCommunicationApiReadOnlyPolicy,
             nameof(WorkloadController.UpdateChartVersion) or nameof(DeploymentSiteController.DeployWorkloadAsync) =>
                 Constants.TenantCommunicationWorkloadDeployPolicy,
             _ => Constants.TenantCommunicationApiReadWritePolicy

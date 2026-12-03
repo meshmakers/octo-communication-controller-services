@@ -14,12 +14,12 @@ namespace Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Controlle
 internal class CommunicationWriteEndpointInventoryTests
 {
     /// <summary>
-    ///     Non-GET actions that are reads by decision: execute keeps the read-only policy (decided with the method
-    ///     facades), the two parse actions only parse a posted definition.
+    ///     Non-GET actions that are reads by decision: the two parse actions only parse a posted definition. Every other
+    ///     POST, PUT, PATCH or DELETE must carry a write policy. <c>PipelineController.ExecutePipeline</c> left this list with
+    ///     AB#10479: it starts a pipeline under its service account and is a write.
     /// </summary>
     private static readonly HashSet<string> NonGetReads =
     [
-        "PipelineController.ExecutePipeline",
         "PipelineDefinitionController.ParseNode",
         "PipelineDefinitionController.ParseAllNodes"
     ];
@@ -102,6 +102,31 @@ internal class CommunicationWriteEndpointInventoryTests
             .ToList();
 
         await Assert.That(offenders).IsEmpty();
+    }
+
+    // Abuse case (AB#10479): POST Pipeline/execute behind the read-only policy let any token with either scope start a
+    // pipeline under its service account, whatever its roles, also under Enforce.
+    [Test]
+    public async Task ExecutePipeline_IsBehindTheWritePolicy_AndIsNoAllowListedRead()
+    {
+        var execute = Actions().Single(a => a.Name == "PipelineController.ExecutePipeline");
+
+        await Assert.That(execute.Policy).IsEqualTo(Constants.TenantCommunicationApiReadWritePolicy);
+        await Assert.That(execute.Anonymous).IsFalse();
+        await Assert.That(NonGetReads).DoesNotContain("PipelineController.ExecutePipeline");
+    }
+
+    // The allow list of non-GET reads stays exactly the two parse actions; a new entry is a decision, not a convenience.
+    [Test]
+    public async Task NonGetReads_AreExactlyTheTwoParseActions()
+    {
+        var nonGetBehindReadPolicy = Actions()
+            .Where(a => !a.Verb.HttpMethods.Contains("GET") && a.Policy == Constants.TenantCommunicationApiReadOnlyPolicy)
+            .Select(a => a.Name)
+            .ToList();
+
+        await Assert.That(nonGetBehindReadPolicy).IsEquivalentTo(NonGetReads);
+        await Assert.That(NonGetReads.Count).IsEqualTo(2);
     }
 
     [Test]

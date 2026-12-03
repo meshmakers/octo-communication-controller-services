@@ -183,8 +183,14 @@ public class PipelineController : ControllerBase
     /// the debug stream instead. Useful for verifying a freshly-authored pipeline against a real
     /// adapter without committing any writes. Default false preserves classic behaviour.</param>
     /// <returns>The pipeline execution id</returns>
+    /// <remarks>
+    ///     AB#10479: behind the write policy (scope <c>octo_api</c> and <c>CommunicationManagement</c> or
+    ///     <c>TenantManagement</c>, the role half staged by <c>CommunicationWriteAuthorization:Mode</c>). An execution runs
+    ///     the pipeline under its service account, so a caller who may only read must not start one. A dry run is gated
+    ///     the same way: it still starts an execution, and that it has no side effect is not proven.
+    /// </remarks>
     [HttpPost("execute")]
-    [Authorize(Constants.TenantCommunicationApiReadOnlyPolicy)]
+    [Authorize(Constants.TenantCommunicationApiReadWritePolicy)]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ErrorResponse),StatusCodes.Status404NotFound)]
     [OctoRestDeprecated(Wave = CommunicationRestDeprecation.Wave3, Link = CommunicationRestDeprecation.MethodsLink)]

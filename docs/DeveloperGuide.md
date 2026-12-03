@@ -425,30 +425,33 @@ Content-Type: text/plain
 
 #### Execute Pipeline
 
-Manually triggers a pipeline execution.
+Starts an execution of a pipeline under the pipeline's service account. It is the REST facade of the CK method
+`Pipeline.Execute-1`: the method starts the execution and answers its id at once; the execution runs on.
 
 ```http
-POST /{tenantId}/v1/pipeline/execute?dataFlowRtId={dataFlowRtId}
+POST /{tenantId}/v1/pipeline/execute?pipelineRtId={pipelineRtId}&isDryRun=false
 Content-Type: text/plain
 
 {optional_input_json}
 ```
 
-**Authorization**: `TenantCommunicationApiReadOnlyPolicy`
+**Authorization**: `TenantCommunicationApiReadWritePolicy` (scope `octo_api`; `CommunicationManagement` or `TenantManagement` under `CommunicationWriteAuthorization:Mode=Enforce`, AB#10479). A dry run is gated the same way.
 
 **Parameters**:
 | Name | Type | Location | Required | Description |
 |------|------|----------|----------|-------------|
-| `dataFlowRtId` | OctoObjectId | query | Yes | Data pipeline MongoDB ObjectId |
+| `pipelineRtId` | OctoObjectId | query | Yes | Runtime id of the pipeline to execute |
+| `isDryRun` | bool | query | No | `true`: every Load node that honours dry runs suppresses its side effect and writes the would-be payload to the debug stream. Default `false` |
 
-**Body**: Optional JSON input for the pipeline
+**Body**: Optional input for the pipeline (read as text)
 
-**Response**: `200 OK`
+**Response**: `200 OK` with a `PipelineExecutionDataDto`: the execution id (for the debug endpoints below) and the start
+time.
 ```json
-"3fa85f64-5717-4562-b3fc-2c963f66afa6"
+{ "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6", "dateTime": "2026-12-03T15:00:00Z" }
 ```
 
-Returns a GUID representing the pipeline execution ID for tracking/debugging.
+`400 Bad Request` when the pipeline is not found in the tenant or the execution cannot be started.
 
 ---
 
