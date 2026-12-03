@@ -49,7 +49,7 @@ case), `CommunicationWriteRoleHubTests`.
 Invariant: a token whose only role is `WorkloadDeployment` passes exactly two REST **write** actions,
 `WorkloadController.UpdateChartVersion` (`PATCH Workload/{id}/chart-version`) and
 `DeploymentSiteController.DeployWorkloadAsync` (`POST DeploymentSite/workloads/deploy`), the facades of
-`DeployableWorkload.SetChartVersion-1` / `Deploy-1`, which accept the role since System.Communication 4.25.0. Every other
+`DeployableWorkload.SetChartVersion-1` / `Deploy-1`, which accept the role since System.Communication 4.26.0. Every other
 write action and both hubs keep the write policy and refuse it under `Enforce`. **Not covered:** the actions behind
 `TenantCommunicationApiReadOnlyPolicy` check only the scope, so such a token still reaches every read and
 `POST Pipeline/execute` (`PipelineController.ExecutePipeline`, real writes on the guarded direct path), also under

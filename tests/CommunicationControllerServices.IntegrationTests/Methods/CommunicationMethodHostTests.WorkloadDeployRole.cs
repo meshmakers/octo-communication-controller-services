@@ -17,7 +17,7 @@ namespace Meshmakers.Octo.Backend.CommunicationControllerServices.IntegrationTes
 ///         Invariant: a caller whose only role is <c>WorkloadDeployment</c> may call exactly
 ///         <c>DeployableWorkload.SetChartVersion-1</c> and <c>Deploy-1</c> (on an Adapter, an Application and an AdapterPool),
 ///         in the tenant its token names, and nothing else; <c>CommunicationManagement</c> keeps every method. The roles come
-///         from the tenant's System.Communication (4.25.0 here); a tenant on 4.24.0 or older declares
+///         from the tenant's System.Communication (4.26.0 here); a tenant on 4.25.0 or older declares
 ///         <c>[ CommunicationManagement ]</c> on both methods and refuses the role, as every other method does below.
 ///     </para>
 ///     The tokens are real client-credentials tokens (no <c>sub</c>, <c>client_id</c> of a CD client), validated by the

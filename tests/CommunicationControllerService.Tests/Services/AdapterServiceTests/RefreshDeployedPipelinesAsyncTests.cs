@@ -298,14 +298,18 @@ internal class RefreshDeployedPipelinesAsyncTests : AdapterServiceTestsBase
 
     [Test]
     [SuppressMessage("Non-substitutable member", "NS1004:Argument matcher used with a non-virtual member of a class.")]
-    public async Task TenantNotLoaded_ReturnsZero()
+    public async Task TenantNotLoadedOrStopped_ReturnsZero_AndSchedulesNoTrigger()
     {
         AdapterCache.TryGetTenant("unknownTenant", out Arg.Any<AdapterTenant?>()).Returns(false);
 
         var refreshed = await AdapterService.RefreshDeployedPipelinesAsync("unknownTenant");
 
+        using var _ = Assert.Multiple();
         await Assert.That(refreshed).IsEqualTo(0);
         await TriggerManagementService.DidNotReceiveWithAnyArgs().UpdateScheduleAsync(default!, default(IReadOnlySet<OctoObjectId>)!);
+        await TriggerManagementService.DidNotReceiveWithAnyArgs().UpdateScheduleAsync(default!);
+        await TriggerManagementService.DidNotReceiveWithAnyArgs().StartScheduleAsync(default!);
+        await TriggerManagementService.DidNotReceiveWithAnyArgs().SchedulePipelinesAsync(default!, default!);
     }
 
     [Test]

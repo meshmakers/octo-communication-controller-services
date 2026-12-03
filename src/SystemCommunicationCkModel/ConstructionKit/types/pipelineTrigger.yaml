@@ -44,7 +44,7 @@ types:
           idempotent: true
       - methodId: UndeployAll-1
         kind: Static
-        description: "Removes the schedules of the pipeline triggers of the calling tenant and sets them Pending (REST POST PipelineTrigger/undeploy). Without a selection: every trigger of the tenant. With a selection (AB#9387): only the selected triggers; every other trigger and its schedule stays untouched. A refused or empty selection answers PIPELINE_TRIGGERS_UNDEPLOY_FAILED with parameter reason selection-invalid or selection-empty before anything changes."
+        description: "Removes the schedules of the pipeline triggers of the calling tenant and sets them Paused (REST POST PipelineTrigger/undeploy). Blueprint installs and updates, tenant stops and starts keep the pause; DeployAll or a data-flow deploy ends it. Without a selection: every trigger of the tenant. With a selection (AB#9387): only the selected triggers; every other trigger and its schedule stays untouched. A refused or empty selection answers PIPELINE_TRIGGERS_UNDEPLOY_FAILED with parameter reason selection-invalid or selection-empty before anything changes."
         parameters:
           - { name: triggerRtIds, valueType: StringArray, isOptional: true, description: "Selection (AB#9387): only these pipeline triggers of the calling tenant (RtIds, 24 hexadecimal characters each). At most one of triggerRtIds, pipelineRtId and dataFlowRtId. Default (none of them): every trigger of the tenant." }
           - { name: pipelineRtId, valueType: String, isOptional: true, description: "Selection (AB#9387): only the triggers that trigger this pipeline of the calling tenant." }

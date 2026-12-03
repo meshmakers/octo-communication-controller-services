@@ -58,11 +58,11 @@ Code: `src/CommunicationControllerServices/Methods/Service/`. User guide: `octo-
 - **Roles.** The REST policies ask only for the scope `octo_api`. A method without `roles` admits administrators only
   (default-deny of `CkMethodAuthorizationEvaluator`), so every method declares `roles: [CommunicationManagement]` - the role of
   the Studio's integration section and of every pipeline service account. Widening the list later is a Minor, narrowing it a
-  Major. Since System.Communication 4.25.0 `DeployableWorkload.SetChartVersion-1` and `Deploy-1` (inherited by
+  Major. Since System.Communication 4.26.0 `DeployableWorkload.SetChartVersion-1` and `Deploy-1` (inherited by
   Adapter, Application and AdapterPool) declare `[ CommunicationManagement, WorkloadDeployment ]`: `WorkloadDeployment` is the
   narrow role of the CD clients (seeded by System.Identity.Bootstrap 1.14.0, held by TenantOwners). Every other method keeps
   `[ CommunicationManagement ]` (`SystemCommunicationCkLanguage2Tests`); the roles come from the tenant's model, so a tenant
-  still on 4.24.0 or older refuses a token that carries only the new role (`METHOD_FORBIDDEN`) on the method path; the REST facades of the two operations serve it on their guarded direct path (`docs/rest-method-facades.md`). `ReconcileServiceAccount` materialises declared roles only when the validated caller also holds `UserManagement`
+  still on 4.25.0 or older refuses a token that carries only the new role (`METHOD_FORBIDDEN`) on the method path; the REST facades of the two operations serve it on their guarded direct path (`docs/rest-method-facades.md`). `ReconcileServiceAccount` materialises declared roles only when the validated caller also holds `UserManagement`
   (REST parity).
 - **No secret in a result.** `RotateServiceAccountSecret` returns client id, well-known name, `wasCreated`,
   `requiresPipelineRedeploy` and the REST message (`AdapterController.BuildRotationMessage`), never the secret; the result is
@@ -218,18 +218,19 @@ the check covers the bus, in-process and pipeline transports.
   code: the compile gate rates a new code a Major (OCTO-CK200, row M8). The selection is resolved against
   `ICommunicationRepository.GetTriggerTopologyAsync` (every trigger with its data flow and pipelines, enabled or not).
 - **Only the selected schedules change.** A limited call never sends `RemoveRecurringJobsByScheduleGroup` (it would remove
-  the jobs of every trigger of the tenant). It sets the selected triggers `Pending` and cancels their recurring sends by
+  the jobs of every trigger of the tenant). It sets the selected triggers `Pending` on a deploy and `Paused` on an undeploy
+  (System.Communication 4.25.0, AB#10362; a blueprint update keeps that pause) and cancels their recurring sends by
   schedule id (`IDistributionEventHubService.CancelScheduledRecurringSendAsync`): `{trigger}-pipeline-{pipeline}`,
   `{trigger}-lease-{pipeline}`, `{trigger}-wake-{pipeline}` for the pipelines the trigger triggers now and every pipeline of
   its data flow (so a schedule left from an earlier association is removed too). A deploy then schedules the enabled
   selected triggers through the same code as the tenant-wide deploy (`ScheduleTriggersAsync`, same schedule ids, same group);
-  a disabled selected trigger is set `Undeployed` on a deploy (as the tenant-wide deploy does, AB#10359) and `Pending` on
+  a disabled selected trigger is set `Undeployed` on a deploy (as the tenant-wide deploy does, AB#10359) and `Paused` on
   an undeploy. A trigger that fails to schedule is set `Error` with its error event, the others are still scheduled, and
   the call fails once at the end (AB#10167). Every other trigger keeps its deployment state, rtVersion and Hangfire job.
 - **A cancel that fails** fails the call (`RemoveScheduleFailed`). A selected trigger no cancel of which returned yet
-  gets its state from before the call back (as the tenant-wide removal: `Pending` would read as paused while its job
-  still runs, AB#10359). A trigger all of whose cancels returned stays `Pending` (`Deployed` would claim a schedule that
-  is gone). The trigger whose cancels were under way is set `Error` with an error event (as AB#10167): a cancel that
+  gets its state from before the call back (as the tenant-wide removal: `Paused` would read as paused while its job
+  still runs, AB#10359). A trigger all of whose cancels returned stays `Paused` on an undeploy, `Pending` on a deploy
+  (`Deployed` would claim a schedule that is gone). The trigger whose cancels were under way is set `Error` with an error event (as AB#10167): a cancel that
   returned may have hit an id without a job (a lease-routed trigger has no `-pipeline-` job), so some of its sends may
   still fire. A retry of the call heals all of them.
 - **Known limit.** A schedule of a pipeline that was detached from the trigger AND moved to another data flow since the

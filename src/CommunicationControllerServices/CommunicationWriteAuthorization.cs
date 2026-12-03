@@ -27,7 +27,7 @@ namespace Meshmakers.Octo.Backend.CommunicationControllerServices;
 ///         endpoints <c>PATCH Workload/{id}/chart-version</c> and <c>POST DeploymentSite/workloads/deploy</c> carry
 ///         <see cref="Constants.TenantCommunicationWorkloadDeployPolicy" /> instead: the same scope and staging, and
 ///         additionally the narrow CD role <c>WorkloadDeployment</c>, the role their methods
-///         <c>DeployableWorkload.SetChartVersion-1</c> / <c>Deploy-1</c> accept since System.Communication 4.25.0. No other
+///         <c>DeployableWorkload.SetChartVersion-1</c> / <c>Deploy-1</c> accept since System.Communication 4.26.0. No other
 ///         endpoint and no hub admits that role. Read
 ///         endpoints keep
 ///         <see cref="Constants.TenantCommunicationApiReadOnlyPolicy" />; <c>/operatorHub</c> keeps

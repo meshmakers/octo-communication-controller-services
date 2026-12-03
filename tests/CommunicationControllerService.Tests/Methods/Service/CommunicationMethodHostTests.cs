@@ -99,7 +99,7 @@ internal class CommunicationMethodHostTests
         foreach (var (methodId, (timeout, idempotent, instance)) in Expected)
         {
             var method = declared[methodId];
-            // 4.25.0: the two CD methods also accept the narrow role WorkloadDeployment.
+            // 4.26.0: the two CD methods also accept the narrow role WorkloadDeployment.
             string[] roles = methodId is SystemCommunicationCkIds.DeployableWorkloadSetChartVersionMethodId
                 or SystemCommunicationCkIds.DeployableWorkloadDeployMethodId
                 ? ["CommunicationManagement", "WorkloadDeployment"]

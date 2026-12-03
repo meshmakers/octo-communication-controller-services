@@ -61,13 +61,13 @@ path, measured by `Reason=role-missing` (per token kind: `TokenKind=service` / `
 The communication types have no data permissions of their own, so neither path checks one.
 
 **The CD role.** `DeployableWorkload.SetChartVersion-1` and `Deploy-1` accept `WorkloadDeployment` in addition to
-`CommunicationManagement` (System.Communication 4.25.0). A CD client holding only that role reaches
+`CommunicationManagement` (System.Communication 4.26.0). A CD client holding only that role reaches
 `PATCH Workload/{workloadRtId}/chart-version` and `POST DeploymentSite/workloads/deploy` on the **method path** (their REST
 policy `TenantCommunicationWorkloadDeployPolicy` admits the role, also under `Enforce`). A deploy also reconciles the adapter's service accounts from the tenant's declarations (as every deploy does). On every
 other endpoint the role is no method role: under `LogOnly` such a call still runs on the guarded direct path (`Reason=role-missing`,
 `TokenKind=service`) until the REST-closing story; under `Enforce` the write policy refuses it. The read actions check only the scope, so the token still reaches them
 and `POST Pipeline/execute` (behind the read-only policy) under `Enforce` (`docs/hub-authorization-gates.md`). A tenant still on
-4.24.0 answers the two endpoints on the direct path too (`Reason=role-missing`): the method declares only
+4.25.0 answers the two endpoints on the direct path too (`Reason=role-missing`): the method declares only
 `CommunicationManagement` there.
 
 ## The caller inside the handler

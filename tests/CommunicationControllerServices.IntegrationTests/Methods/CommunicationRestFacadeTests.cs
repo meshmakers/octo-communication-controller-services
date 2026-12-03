@@ -199,7 +199,7 @@ public sealed class CommunicationRestFacadeTests(CommunicationControllerFixture 
     }
 
     // A CD client holding only WorkloadDeployment reaches the two CD endpoints on the method path (the method
-    // declares the role since System.Communication 4.25.0), with exactly one Method audit event and no token in any log line.
+    // declares the role since System.Communication 4.26.0), with exactly one Method audit event and no token in any log line.
     [Theory]
     [InlineData(nameof(WorkloadController.UpdateChartVersion), SystemCommunicationCkIds.DeployableWorkloadSetChartVersionMethodId)]
     [InlineData(nameof(DeploymentSiteController.DeployWorkloadAsync), SystemCommunicationCkIds.DeployableWorkloadDeployMethodId)]
