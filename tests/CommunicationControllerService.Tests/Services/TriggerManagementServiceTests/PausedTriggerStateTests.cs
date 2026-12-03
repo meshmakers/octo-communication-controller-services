@@ -212,6 +212,57 @@ internal class PausedTriggerStateTests : TriggerManagementServiceTestsBase
     }
 
     [Test]
+    public async Task PausedTriggerWithAnInvalidCron_StaysPausedWithoutAnErrorOnTenantStartAndBlueprintRebuild()
+    {
+        _trigger.DeploymentState = RtDeploymentStateEnum.Paused;
+        _trigger.CronExpression = "not a cron";
+
+        await TriggerManagementService.StartScheduleAsync(TenantId);
+        await RunBlueprintRebuildAsync();
+
+        using var _ = Assert.Multiple();
+        await AssertTheTriggerWasScheduledAsync(0);
+        await Assert.That(_trigger.DeploymentState).IsEqualTo(RtDeploymentStateEnum.Paused);
+        await CommunicationRepository.DidNotReceive().SetPipelineTriggerDeploymentStateAsync(TenantId,
+            _trigger.RtId, RtDeploymentStateEnum.Error);
+        await CommunicationEventService.DidNotReceive().StoreErrorEventAsync(TenantId, Arg.Any<string>());
+    }
+
+    [Test]
+    public async Task DeployDataFlow_PausedTriggerWithAnInvalidCron_EndsThePauseInErrorAndCancelsItsJobs()
+    {
+        _trigger.DeploymentState = RtDeploymentStateEnum.Paused;
+        _trigger.CronExpression = "not a cron";
+
+        await Assert.That(async () =>
+                await TriggerManagementService.SchedulePipelinesAsync(TenantId, [_pipeline.RtId]))
+            .Throws<TriggerManagementServiceException>();
+
+        using var _ = Assert.Multiple();
+        await AssertTheTriggerWasScheduledAsync(0);
+        await Assert.That(_trigger.DeploymentState).IsEqualTo(RtDeploymentStateEnum.Error);
+        foreach (var scheduleId in TriggerManagementService.ScheduleIds(_trigger.RtId, _pipeline.RtId))
+        {
+            await DistributionEventHubService.Received(1).CancelScheduledRecurringSendAsync(scheduleId,
+                Arg.Any<string>());
+        }
+    }
+
+    [Test]
+    public async Task DeployTriggers_PausedTriggerWithAnInvalidCron_EndsThePauseInError()
+    {
+        _trigger.DeploymentState = RtDeploymentStateEnum.Paused;
+        _trigger.CronExpression = "not a cron";
+
+        await Assert.That(async () => await TriggerManagementService.UpdateScheduleAsync(TenantId))
+            .Throws<TriggerManagementServiceException>();
+
+        using var _ = Assert.Multiple();
+        await AssertTheTriggerWasScheduledAsync(0);
+        await Assert.That(_trigger.DeploymentState).IsEqualTo(RtDeploymentStateEnum.Error);
+    }
+
+    [Test]
     public async Task TriggerPendingAtTheUpgrade_IsNotTakenAsPausedByTheBlueprintRebuild()
     {
         _trigger.DeploymentState = RtDeploymentStateEnum.Pending;
