@@ -174,10 +174,10 @@ internal static class PipelineSchemaCompiler
     ///     <c>dependentSchemas</c>, a property next to <c>patternProperties</c>, <c>items</c> next to
     ///     <c>contains</c>, two unions with one way back each): each level evaluates the descendant twice. The
     ///     branches of the type dispatch (<see cref="Discriminate" />) and <c>then</c> against <c>else</c> exclude each
-    ///     other and do not count together. Fails closed: a reference this check cannot resolve to a definition of the
-    ///     document (an absolute URI, an <c>$anchor</c>, <c>$dynamicRef</c>, a pointer into the middle of a schema, the
-    ///     root <c>#</c>) counts as a way back, and is refused when it applies to the definition's own instance (it may
-    ///     never descend). A schema with an embedded resource (<c>$id</c>, <c>$anchor</c>, <c>$dynamicAnchor</c> or
+    ///     other and do not count together. Fails closed: a reference that names no definition of the root (an absolute
+    ///     URI, an <c>$anchor</c>, <c>$dynamicRef</c>, <c>$recursiveRef</c>, a pointer into the middle of a schema, the
+    ///     root <c>#</c>) is refused, as its target lies where this check does not look, and so is a reference to a
+    ///     missing definition that applies to the definition's own instance (it may never descend). A schema with an embedded resource (<c>$id</c>, <c>$anchor</c>, <c>$dynamicAnchor</c> or
     ///     <c>$recursiveAnchor</c> below the root) is refused too: its references resolve against that resource, not the
     ///     root's definitions this check follows.
     /// </summary>
@@ -274,7 +274,7 @@ internal static class PipelineSchemaCompiler
                 target => target == owner ||
                           Reaches(new HashSet<string>(StringComparer.Ordinal) { target }, false, owner), owner);
             collector.Walk(schema, [], []);
-            if (collector.InPlaceUnresolved || collector.HasOverlappingWaysBack())
+            if (collector.UnmappableReference || collector.InPlaceUnresolved || collector.HasOverlappingWaysBack())
             {
                 return true;
             }
@@ -424,6 +424,12 @@ internal static class PipelineSchemaCompiler
         /// <summary>True when a reference the check cannot resolve applies to the owner's own instance.</summary>
         public bool InPlaceUnresolved { get; private set; }
 
+        /// <summary>
+        ///     True when a reference names no definition of the root: a pointer into a subschema, an anchor, the root
+        ///     <c>#</c>, a <c>$dynamicRef</c> or <c>$recursiveRef</c>. Its target lies where this walk does not look.
+        /// </summary>
+        public bool UnmappableReference { get; private set; }
+
         public void Walk(JsonNode? node, IReadOnlyList<string> path, IReadOnlyList<(int, int)> choices)
         {
             if (node is not JsonObject schema)
@@ -444,6 +450,9 @@ internal static class PipelineSchemaCompiler
                         {
                             _waysBack.Add(new WayBack(path, true, choices));
                             InPlaceUnresolved |= path.Count == 0;
+                            UnmappableReference |= target is null ||
+                                                   !(target.StartsWith("#/$defs/", StringComparison.Ordinal) ||
+                                                     target.StartsWith("#/definitions/", StringComparison.Ordinal));
                             break;
                         }
 

@@ -140,6 +140,7 @@ internal class PipelineSchemaCompilerTests
     [Arguments("""{ "$ref": "#/$defs/Y" }""")]
     [Arguments("""{ "allOf": [ { "$ref": "#/$defs/X/allOf/0" } ] }""")]
     [Arguments("""{ "anyOf": [ { "$dynamicRef": "#node" }, { "type": "null" } ] }""")]
+    [Arguments("""{ "allOf": [ { "$ref": "#/$defs/Missing" } ] }""")]
     public async Task HasRecursiveUnions_ASelfReferenceThatNeverDescends_IsTrue(string definition)
     {
         var root = JsonNode.Parse($$"""
@@ -178,6 +179,30 @@ internal class PipelineSchemaCompilerTests
             """)!.AsObject();
 
         await Assert.That(PipelineSchemaCompiler.HasRecursiveUnions(root)).IsTrue();
+    }
+
+    [Test]
+    [Arguments("""{ "properties": { "c": { "$ref": "#/$defs/X/properties/c" } } }""")]
+    [Arguments("""{ "properties": { "c": { "$ref": "#/$defs/X/$defs/N" } }, "$defs": { "N": { "properties": { "c": { "allOf": [ { "$ref": "#/$defs/X/$defs/N" }, { "$ref": "#/$defs/X/$defs/N" } ] } } } } }""")]
+    [Arguments("""{ "items": { "$recursiveRef": "#" } }""")]
+    [Arguments("""{ "properties": { "c": { "$ref": "#" } } }""")]
+    public async Task HasRecursiveUnions_AReferenceThatNamesNoDefinitionOfTheRoot_IsTrue(string definition)
+    {
+        var root = JsonNode.Parse($$"""
+            { "properties": { "root": { "$ref": "#/$defs/X" } }, "$defs": { "X": {{definition}} } }
+            """)!.AsObject();
+
+        await Assert.That(PipelineSchemaCompiler.HasRecursiveUnions(root)).IsTrue();
+    }
+
+    [Test]
+    public async Task HasRecursiveUnions_AReferenceToAMissingDefinitionBelowAProperty_IsFalse()
+    {
+        var root = JsonNode.Parse("""
+            { "properties": { "transformations": { "$ref": "#/$defs/Missing" } }, "$defs": { "X": { "type": "object" } } }
+            """)!.AsObject();
+
+        await Assert.That(PipelineSchemaCompiler.HasRecursiveUnions(root)).IsFalse();
     }
 
     [Test]

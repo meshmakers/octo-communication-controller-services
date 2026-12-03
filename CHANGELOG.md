@@ -14,10 +14,11 @@
   is hidden), an adapter schema that cannot be built or evaluated, or that refers to a document outside itself, gives
   one fixed finding naming only the exception type instead of an exception or a download, and every definition is
   refused against a schema that keeps a self-referencing union after the type dispatch, applies a definition to itself
-  twice on the same part of the definition through any other keyword, refers to itself without descending, or embeds a
-  resource or anchor below the root (no SDK-generated schema does; the MCP's `validate_pipeline_definition` still
-  evaluates such a schema up to two levels of node lists). The failed branch of a union another branch satisfied is no
-  finding next to an invalid node. JsonSchema.Net is referenced directly (9.6.0).
+  twice on the same part of the definition through any other keyword, refers to itself without descending, embeds a
+  resource or anchor below the root, or refers to anything but a definition of the root (no SDK-generated schema does;
+  the MCP's `validate_pipeline_definition` still evaluates such a schema up to two levels of node lists). The failed
+  branch of a union another branch satisfied is no finding next to an invalid node. JsonSchema.Net is referenced
+  directly (9.6.0).
 - AB#10362 New: a paused cron trigger has a state of its own, System.Communication 4.25.0 adds the `DeploymentState`
   value `Paused`. `PipelineTrigger.UndeployAll` sets the triggers `Paused`; only `DeployTriggers` and a data-flow
   deploy end the pause. A blueprint install or update, a tenant stop and a tenant start (also the controller

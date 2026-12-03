@@ -121,10 +121,12 @@ Code: `src/CommunicationControllerServices/Methods/Service/`. User guide: `octo-
   of the definition through any other keyword (`allOf`, `if`/`then`/`else`, `not`, `dependentSchemas`, a property next
   to a `patternProperties` or `additionalProperties` entry, `items` next to `contains`; the branches of the type
   dispatch and `then` against `else` exclude each other), or that refers to itself without descending (`allOf: [$ref
-  self]`, a cycle of plain `$ref`s, or a reference the check cannot resolve on its own instance, which would recurse
+  self]`, a cycle of plain `$ref`s, or a reference to a missing definition on its own instance, which would recurse
   until the stack overflows), or that embeds a resource or anchor below the root (`$id`, `$anchor`, `$dynamicAnchor`,
-  `$recursiveAnchor`: its references resolve against that resource, not the root definitions the check follows)
-  (`HasRecursiveUnions`; no SDK-generated schema does, pinned by `Services/SdkGeneratedPipelineSchemaTests` on the
+  `$recursiveAnchor`: its references resolve against that resource, not the root definitions the check follows), or that
+  holds a reference naming no definition of the root (anything but `#/$defs/<name>` and `#/definitions/<name>`: a
+  pointer into a subschema, an anchor, `#`, `$dynamicRef`, `$recursiveRef`; its target lies where the check does not
+  look) (`HasRecursiveUnions`; no SDK-generated schema does, pinned by `Services/SdkGeneratedPipelineSchemaTests` on the
   simulation plug's generated schema) every definition is refused with `PIPELINE_DEFINITION_LIMIT_EXCEEDED`: its cost
   grows exponentially with the nesting (of node lists or of a node configuration type) and with the number of nodes, so
   no depth limit bounds it (2,000 nodes with an 8-level configuration union allocated 7.8 GB). This differs from the
