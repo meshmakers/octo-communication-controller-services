@@ -60,7 +60,7 @@ Code: `src/CommunicationControllerServices/Methods/Service/`. User guide: `octo-
   the Studio's integration section and of every pipeline service account. Widening the list later is a Minor, narrowing it a
   Major. Since System.Communication 4.25.0 `DeployableWorkload.SetChartVersion-1` and `Deploy-1` (inherited by
   Adapter, Application and AdapterPool) declare `[ CommunicationManagement, WorkloadDeployment ]`: `WorkloadDeployment` is the
-  narrow role of the CD clients (seeded by System.Identity.Bootstrap 1.13.0, held by TenantOwners). Every other method keeps
+  narrow role of the CD clients (seeded by System.Identity.Bootstrap 1.14.0, held by TenantOwners). Every other method keeps
   `[ CommunicationManagement ]` (`SystemCommunicationCkLanguage2Tests`); the roles come from the tenant's model, so a tenant
   still on 4.24.0 or older refuses a token that carries only the new role (`METHOD_FORBIDDEN`) on the method path; the REST facades of the two operations serve it on their guarded direct path (`docs/rest-method-facades.md`). `ReconcileServiceAccount` materialises declared roles only when the validated caller also holds `UserManagement`
   (REST parity).

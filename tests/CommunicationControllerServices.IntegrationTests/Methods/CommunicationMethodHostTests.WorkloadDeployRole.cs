@@ -1,5 +1,6 @@
 using FluentAssertions;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Methods.Service;
+using Meshmakers.Octo.Communication.Contracts;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.System.Communication.v4;
 using Meshmakers.Octo.Services.Contracts.DistributionEventHub.Methods;
@@ -24,7 +25,7 @@ namespace Meshmakers.Octo.Backend.CommunicationControllerServices.IntegrationTes
 /// </summary>
 public sealed partial class CommunicationMethodHostTests
 {
-    private const string WorkloadDeployment = "WorkloadDeployment";
+    private const string WorkloadDeployment = CommonConstants.WorkloadDeploymentRole;
     private const string CdClientId = "ci-deploy-test-2";
 
     private static readonly string[] CdMethods =
@@ -138,13 +139,13 @@ public sealed partial class CommunicationMethodHostTests
         NoServiceWasCalled();
     }
 
-    // Abuse case: the read-only scope with the role (a token issued without octo_api).
+    // Abuse case: the read-only scope (octo_api_read) with the role, a token issued without octo_api.
     [Theory]
     [MemberData(nameof(CdMethodIds))]
     public async Task ACdClientWithoutTheFullAccessScope_IsRefused(string methodId)
     {
         var response = await InvokeAsync(methodId, OctoObjectId.GenerateNewId().ToString(), ValidParameters(methodId),
-            ServiceToken([WorkloadDeployment], scopes: ["octo_api.read_only"]));
+            ServiceToken([WorkloadDeployment], scopes: [CommonConstants.OctoApiReadOnly]));
 
         response.Success.Should().BeFalse();
         response.Error!.Code.Should().Be(CkMethodErrorCodes.MethodForbidden);

@@ -10,7 +10,7 @@ compatibility:
 # looser: Minor with two acknowledgements, valid for this release only; "security: method access widened"). The CD clients
 # hold only that role, so a leaked CD secret can no longer reach the other 20 methods. Every other method keeps
 # [ CommunicationManagement ]. Service-managed (embedded, imported by the downgrade guard): no catalog import, no
-# migration, no FixAll; dependents keep their ranges. The role is seed data of System.Identity.Bootstrap 1.13.0.
+# migration, no FixAll; dependents keep their ranges. The role is seed data of System.Identity.Bootstrap 1.14.0.
 # 4.24.0 (AB#9387, Feature AB#5701) adds the optional selection parameters triggerRtIds, pipelineRtId and dataFlowRtId to
 # PipelineTrigger.DeployAll-1 and UndeployAll-1 - additive, a Minor against 4.23.0. A refused selection answers the declared
 # PIPELINE_TRIGGERS_DEPLOY_FAILED / _UNDEPLOY_FAILED with parameter reason (a new error code would be a Major, row M8). No access changes, no acknowledgement.
