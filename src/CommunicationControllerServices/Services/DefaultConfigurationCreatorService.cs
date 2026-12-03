@@ -141,7 +141,18 @@ internal class DefaultConfigurationCreatorService(
         await adapterService.PosUpdateTenantAsync(tenantId);
         await poolService.PosUpdateTenantAsync(tenantId);
 
-        await triggerManagementService.StartScheduleAsync(tenantId);
+        try
+        {
+            await triggerManagementService.StartScheduleAsync(tenantId);
+        }
+        catch (TriggerManagementServiceException someTriggersNotScheduled)
+            when (someTriggersNotScheduled.SomeTriggersNotScheduled)
+        {
+            // those triggers read Error with their own events; retrying the tenant setup would not change them
+            logger.LogWarning(someTriggersNotScheduled,
+                "[{TenantId}] Some cron triggers could not be scheduled at tenant start; they read Error", tenantId);
+        }
+
         await RunNotificationScheduleStepAsync(tenantId, "rebuilt",
             () => notificationScheduleService.UpdateScheduleAsync(tenantId));
     }

@@ -14,7 +14,11 @@
   invalid one reads `Error`, and its recurring jobs are removed first: `DeployDataFlow` cancels its pipeline,
   lease-queue and co-wake jobs for every pipeline it triggers and every pipeline of its data flow, so also one
   detached from it since its last deploy (the other paths remove its jobs before they schedule). No job is left only
-  when every cancel succeeds; a failed cancel leaves the trigger `Error` with that failure in its error event.
+  when every cancel succeeds; a failed cancel leaves the trigger `Error` with that failure in its error event. A
+  tenant start where only some triggers could not be scheduled (an invalid cron, for example) no longer fails the
+  tenant setup: it is logged as a warning, the notification schedule is still rebuilt and the setup is not retried
+  (`docs/tenant-enable-disable.md`). A `Paused` trigger with an invalid cron stays `Paused` through a tenant start and
+  a blueprint update; `DeployTriggers` or its data-flow deploy ends the pause in `Error`.
 - AB#10362 New: a paused cron trigger has a state of its own, System.Communication 4.25.0 adds the `DeploymentState`
   value `Paused`. `PipelineTrigger.UndeployAll` sets the triggers `Paused`; only `DeployTriggers` and a data-flow
   deploy end the pause. A blueprint install or update, a tenant stop and a tenant start (also the controller

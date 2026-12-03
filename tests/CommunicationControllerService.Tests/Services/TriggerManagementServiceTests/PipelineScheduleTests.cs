@@ -342,6 +342,31 @@ internal class PipelineScheduleTests : TriggerManagementServiceTestsBase
     }
 
     [Test]
+    public async Task SchedulePipelinesAsync_InvalidCronAndACancelFails_TheTriggerReadsErrorWithTheCancelFailure()
+    {
+        var editedTrigger = RtEntityCreator.CreatePipelineTrigger("not a cron");
+        ArrangeTriggers((editedTrigger, [_deployedFlowPipeline]));
+        DistributionEventHubService.CancelScheduledRecurringSendAsync(
+                PipelineJobId(editedTrigger, _deployedFlowPipeline), ScheduleGroup)
+            .ThrowsAsync(new InvalidOperationException("scheduler unreachable"));
+
+        await Assert.That(async () => await TriggerManagementService.SchedulePipelinesAsync(TenantId,
+                [_deployedFlowPipeline.RtId]))
+            .Throws<TriggerManagementServiceException>();
+
+        using var _ = Assert.Multiple();
+        await CommunicationRepository.Received(1).SetPipelineTriggerDeploymentStateAsync(TenantId,
+            editedTrigger.RtId, RtDeploymentStateEnum.Error);
+        await CommunicationRepository.DidNotReceive().SetPipelineTriggerDeploymentStateAsync(TenantId,
+            editedTrigger.RtId, RtDeploymentStateEnum.Deployed);
+        await DistributionEventHubService.DidNotReceive().ScheduleRecurringSendAsync(
+            Arg.Any<PipelineTriggerSchedule>(), Arg.Any<string>(), Arg.Any<RecurringSchedulingOptions>());
+        await CommunicationEventService.Received(1).StoreErrorEventAsync(TenantId,
+            Arg.Is<string>(message => message.StartsWith($"Trigger '{editedTrigger.RtId}'") &&
+                                      message.Contains("scheduler unreachable")));
+    }
+
+    [Test]
     public async Task UpdateScheduleAsync_BlueprintRefreshOfATriggerEditedToAnInvalidCron_RemovesItsJobsWithTheGroup()
     {
         var editedTrigger = RtEntityCreator.CreatePipelineTrigger("not a cron");

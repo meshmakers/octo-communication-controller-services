@@ -20,6 +20,31 @@ internal sealed class TenantTriggerScheduleWiringTests
 
     private readonly ITriggerManagementService _triggerManagementService = Substitute.For<ITriggerManagementService>();
     private readonly ISystemContext _systemContext = Substitute.For<ISystemContext>();
+    private readonly INotificationScheduleService _notificationScheduleService =
+        Substitute.For<INotificationScheduleService>();
+
+    [Test]
+    public async Task TenantStart_SomeTriggersNotScheduled_DoesNotFailTheStartAndRebuildsTheNotificationSchedule()
+    {
+        ArrangeEnabledTenant();
+        var someTriggersNotScheduled = TriggerManagementServiceException.TriggersNotScheduled(TenantId,
+            new AggregateException("1 of 2 trigger(s) could not be scheduled", new InvalidOperationException("not a cron")));
+        _triggerManagementService.StartScheduleAsync(TenantId).Returns(Task.FromException(someTriggersNotScheduled));
+
+        await CreateSut().StartAsync(TenantId);
+
+        await _notificationScheduleService.Received(1).UpdateScheduleAsync(TenantId);
+    }
+
+    [Test]
+    public async Task TenantStart_ScheduleRebuildFailedAsAWhole_StillFailsTheStart()
+    {
+        ArrangeEnabledTenant();
+        _triggerManagementService.StartScheduleAsync(TenantId)
+            .Returns(Task.FromException(new InvalidOperationException("scheduler unreachable")));
+
+        await Assert.That(async () => await CreateSut().StartAsync(TenantId)).Throws<InvalidOperationException>();
+    }
 
     [Test]
     public async Task TenantStart_KeepsAnOperatorsPause_AndDoesNotRunTheOperatorsDeployAll()
@@ -53,16 +78,17 @@ internal sealed class TenantTriggerScheduleWiringTests
             .Returns(new DefaultConfigurationEnabled { IsEnabled = true });
     }
 
-    private TestableCreator CreateSut() => new(_triggerManagementService, _systemContext);
+    private TestableCreator CreateSut() => new(_triggerManagementService, _systemContext, _notificationScheduleService);
 
     private sealed class TestableCreator(
         ITriggerManagementService triggerManagementService,
-        ISystemContext systemContext) : DefaultConfigurationCreatorService(
+        ISystemContext systemContext,
+        INotificationScheduleService notificationScheduleService) : DefaultConfigurationCreatorService(
         NullLogger<DefaultConfigurationCreatorService>.Instance,
         Substitute.For<IDiagnosticsService>(),
         Options.Create(new CommunicationControllerOptions()),
         triggerManagementService,
-        Substitute.For<INotificationScheduleService>(),
+        notificationScheduleService,
         Substitute.For<ICommandClient<CreateIdentityDataCommandRequest>>(),
         systemContext,
         Substitute.For<IDeploymentSiteService>(),
