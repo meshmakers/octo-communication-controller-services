@@ -16,7 +16,7 @@ internal class WorkloadHostnameIndexBackgroundServiceTests
     private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan QuietPeriod = TimeSpan.FromMilliseconds(300);
 
-    private readonly FakeTimeProvider _clock = new();
+    private readonly TimerCountingTimeProvider _clock = new();
     private readonly IWorkloadHostnameIndex _index = Substitute.For<IWorkloadHostnameIndex>();
     private int _refreshCount;
 
@@ -51,6 +51,7 @@ internal class WorkloadHostnameIndexBackgroundServiceTests
         await AdvancePastTheWarmupWindowAsync();
 
         var refreshesAfterWarmup = RefreshCount;
+        await WaitUntilWaitIsRegisteredAsync();
         await Task.Delay(QuietPeriod);
         await Assert.That(RefreshCount).IsEqualTo(refreshesAfterWarmup);
 
@@ -73,6 +74,7 @@ internal class WorkloadHostnameIndexBackgroundServiceTests
         await AdvancePastTheWarmupWindowAsync();
 
         var refreshesAfterWarmup = RefreshCount;
+        await WaitUntilWaitIsRegisteredAsync();
         _clock.Advance(TimeSpan.FromMinutes(5));
         await WaitUntilAsync(() => RefreshCount > refreshesAfterWarmup);
 
@@ -102,6 +104,7 @@ internal class WorkloadHostnameIndexBackgroundServiceTests
         var lastRefreshAfterWarmup = false;
         while (!lastRefreshAfterWarmup && DateTime.UtcNow < until)
         {
+            await WaitUntilWaitIsRegisteredAsync();
             _clock.Advance(WorkloadHostnameIndexBackgroundService.WarmupInterval);
             await Task.Delay(20);
             if (RefreshCount > refreshesSeen)
@@ -116,7 +119,17 @@ internal class WorkloadHostnameIndexBackgroundServiceTests
             throw new TimeoutException("The warmup polling did not reach the end of the warmup window");
         }
 
+        await WaitUntilWaitIsRegisteredAsync();
         await Task.Delay(QuietPeriod);
+    }
+
+    private async Task WaitUntilWaitIsRegisteredAsync()
+    {
+        await WaitUntilAsync(() => _clock.TimersCreated >= RefreshCount);
+        if (_clock.TimersCreated < RefreshCount)
+        {
+            throw new TimeoutException("The service did not register its next wait");
+        }
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition)
@@ -126,5 +139,19 @@ internal class WorkloadHostnameIndexBackgroundServiceTests
         {
             await Task.Delay(20);
         }
+    }
+}
+
+internal sealed class TimerCountingTimeProvider : FakeTimeProvider
+{
+    private int _timersCreated;
+
+    public int TimersCreated => Volatile.Read(ref _timersCreated);
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        var timer = base.CreateTimer(callback, state, dueTime, period);
+        Interlocked.Increment(ref _timersCreated);
+        return timer;
     }
 }
