@@ -40,8 +40,15 @@ internal class PipelineSchemaValidatorNodeTests
               "skip": { "type": "integer" }, "skipPath": { "type": "string", "minLength": 1 } } },
           { "type": "object", "required": ["type"],
             "properties": { "type": { "type": "string", "const": "If@1" }, "condition": { "type": "string" },
-              "transformations": { "type": "array", "items": { "$ref": "#/$defs/TransformationNode" } } } }
+              "transformations": { "type": "array", "items": { "$ref": "#/$defs/TransformationNode" } } } },
+          { "type": "object", "required": ["cases", "type"],
+            "properties": { "type": { "type": "string", "const": "Switch@1" }, "path": { "type": "string" },
+              "cases": { "type": "array", "items": { "$ref": "#/$defs/Switch@1_SwitchCase" } },
+              "default": { "type": ["array", "null"], "items": { "$ref": "#/$defs/TransformationNode" } } } }
         ] },
+        "Switch@1_SwitchCase": { "type": "object", "required": ["value", "transformations"],
+          "properties": { "value": {},
+            "transformations": { "type": "array", "items": { "$ref": "#/$defs/TransformationNode" } } } },
         "SetPrimitiveValue@1_ValueType": { "type": "string", "enum": ["String", "Int", "Double", "Boolean"] },
         "Sort@1_SortKey": { "type": "object", "required": ["keyPath"],
           "properties": { "keyPath": { "type": "string", "minLength": 1 },
@@ -129,6 +136,82 @@ internal class PipelineSchemaValidatorNodeTests
 
         await Assert.That(errors).IsNotEmpty();
         await Assert.That(errors.All(e => e.StartsWith("/transformations/0/transformations/0"))).IsTrue();
+    }
+
+    [Test]
+    [Arguments("""{ "type": "Take@1", "path": "$.items" }""", """{ "type": "Sort@1", "path": "$.items", "keys": [ { "keyPath": "$.v" } ] }""",
+        "/transformations/0/cases/0/transformations/0")]
+    [Arguments("""{ "type": "Sort@1", "path": "$.items", "keys": [ { "keyPath": "$.v" } ] }""",
+        """{ "type": "Sort@1", "path": "$.items", "keys": [ { "keyPath": "$.v" } ], "order": "Descending" }""",
+        "/transformations/0/default/0")]
+    public async Task InvalidNodeInsideASwitchCaseOrDefault_IsRejected_WithItsNestedPath(string caseNode,
+        string defaultNode, string nodePath)
+    {
+        var errors = _validator.Validate($$"""
+            { "transformations": [ { "type": "Switch@1", "path": "$.kind",
+                "cases": [ { "value": "a", "transformations": [ {{caseNode}} ] } ],
+                "default": [ {{defaultNode}} ] } ] }
+            """, Schema);
+
+        await Assert.That(errors).IsNotEmpty();
+        await Assert.That(errors.All(e => e.StartsWith(nodePath))).IsTrue();
+    }
+
+    [Test]
+    public async Task ValidNodesInsideASwitchCaseAndDefault_AreAccepted()
+    {
+        var errors = _validator.Validate("""
+            { "transformations": [ { "type": "Switch@1", "path": "$.kind",
+                "cases": [ { "value": "a", "transformations": [ { "type": "Take@1", "path": "$.items", "count": 3 } ] } ],
+                "default": [ { "type": "Sort@1", "path": "$.items", "keys": [ { "keyPath": "$.v" } ] } ] } ] }
+            """, Schema);
+
+        await Assert.That(errors).IsEmpty();
+    }
+
+    private const string SchemaWithARecursiveUnion = """
+    {
+      "type": "object",
+      "properties": { "transformations": { "type": "array", "items": { "$ref": "#/$defs/TransformationNode" } } },
+      "$defs": {
+        "TransformationNode": { "oneOf": [
+          { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "a" },
+            "transformations": { "type": "array", "items": { "$ref": "#/$defs/TransformationNode" } } } },
+          { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "b" },
+            "transformations": { "type": "array", "items": { "$ref": "#/$defs/TransformationNode" } } } }
+        ] }
+      }
+    }
+    """;
+
+    private static string NestedLists(int depth)
+    {
+        var node = """{ "kind": "a" }""";
+        for (var level = 1; level < depth; level++)
+        {
+            node = $$"""{ "kind": "b", "transformations": [ {{node}} ] }""";
+        }
+
+        return $$"""{ "transformations": [ {{node}} ] }""";
+    }
+
+    [Test]
+    public async Task SchemaWithARecursiveUnion_DefinitionNestedThreeLists_IsRefused()
+    {
+        var errors = _validator.Validate(NestedLists(3), SchemaWithARecursiveUnion);
+
+        await Assert.That(errors).Count().IsEqualTo(1);
+        await Assert.That(errors[0]).StartsWith(PipelineDefinitionLimits.RefusedCode);
+    }
+
+    [Test]
+    public async Task SchemaWithARecursiveUnion_DefinitionNestedTwoLists_IsEvaluated()
+    {
+        await Assert.That(_validator.Validate(NestedLists(2), SchemaWithARecursiveUnion)).IsEmpty();
+
+        var errors = _validator.Validate(NestedLists(2).Replace("\"a\"", "\"c\""), SchemaWithARecursiveUnion);
+        await Assert.That(errors).IsNotEmpty();
+        await Assert.That(errors.Any(e => e.StartsWith(PipelineDefinitionLimits.RefusedCode))).IsFalse();
     }
 
     [Test]

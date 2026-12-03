@@ -5,8 +5,9 @@
 - AB#9943 Fix: the deploy-time pipeline schema validation (`EnablePipelineSchemaValidation`) evaluates with
   JsonSchema.Net and the MCP server's type dispatch (`PipelineSchemaCompiler`, ported from octo-mcp-service)
   instead of NJsonSchema, which threw on a `$ref` between `$defs` entries, so every definition with a node that
-  has an enum or a nested record failed, and which never validated nodes inside control nodes. Findings name the
-  node path (`/transformations/1/keys: ...`); strict node configurations such as Sort@1 and Take@1 are rejected for
+  has an enum or a nested record failed, and which never validated nodes inside control nodes. Every node list the
+  schema refers to `TransformationNode` is now followed, including Switch@1 cases and default with the SDK that
+  generates them that way. Findings name the node path (`/transformations/1/keys: ...`); strict node configurations such as Sort@1 and Take@1 are rejected for
   a missing required setting or an unknown property (`docs/ck-method-service-handlers.md`).
 - AB#10400 Fix (hostname guard): the per-adapter-type hosts `adapter-<type>.<platform domain>` (`adapter-finapi`,
   `adapter-eda`; one `/<tenantId>` ingress path per tenant, AB#5300 layout) are shared adapter hosts again, with the

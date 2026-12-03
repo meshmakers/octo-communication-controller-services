@@ -117,8 +117,10 @@ Code: `src/CommunicationControllerServices/Methods/Service/`. User guide: `octo-
   `TriggerNode`) into a dispatch on the node's `type` (`Discriminate`), so only the schema of the node's own type is
   evaluated and the cost stays linear in the nesting of control nodes; a schema that still holds a self-referencing
   node union (`HasRecursiveUnions`) is evaluated only up to two levels of node lists, deeper definitions are refused
-  with `PIPELINE_DEFINITION_LIMIT_EXCEEDED`. Nested `transformations` and `$ref`s between `$defs` entries (an enum or
-  a record of a node configuration) are followed: NJsonSchema, used before, threw on such a reference, so every
+  with `PIPELINE_DEFINITION_LIMIT_EXCEEDED`. Every node list the schema refers to `$defs/TransformationNode` is
+  followed (`transformations` of a control node; Switch@1 `cases[].transformations` and `default` from the SDK
+  version that generates them that way), and so are `$ref`s between `$defs` entries (an enum or a record of a node
+  configuration): NJsonSchema, used before, threw on such a reference, so every
   definition with such a node failed once `EnablePipelineSchemaValidation` was on, and nested nodes were never
   validated. The verdict comes from the flag output; only an invalid definition is evaluated again for the findings,
   each `<instance location>: <message>` (the node path, e.g. `/transformations/1/keys`), without the failing `if` of
@@ -128,7 +130,9 @@ Code: `src/CommunicationControllerServices/Methods/Service/`. User guide: `octo-
   Sort@1 and Take@1) are rejected here for an unknown property; every other node stays lenient. Keep
   `PipelineSchemaValidatorBoundsTests` (4 and 8 nested If@1, time and allocation budget) green. Tests:
   `Services/PipelineSchemaValidatorBoundsTests` (generator-shaped schema in `GeneratorShapedPipelineSchema`, copied from
-  the MCP tests), `Services/PipelineSchemaValidatorNodeTests` (enum and record `$defs`, strict nodes, node paths).
+  the MCP tests), `Services/PipelineSchemaValidatorNodeTests` (enum and record `$defs`, strict nodes, node paths, Switch cases and
+  default, the depth refusal for a recursive union) and `Services/PipelineSchemaCompilerTests` (`Discriminate`,
+  `HasRecursiveUnions`).
 - **Move retries.** `MoveToAdapter` with `redeploy: true` redeploys also when the move is a no-op (REST skips it),
   so a retry after a timed-out first call does not report success without the deploy. Tests:
   `CommunicationMethodHostTests.Pipeline` (integration, `AssertNeverEchoed`), `PipelineMethodSupportTests` (unit).
