@@ -92,7 +92,7 @@ internal class SelectedScheduleTests : TriggerManagementServiceTestsBase
             new PipelineTriggerSelection(PipelineRtId: _pA.RtId.ToString()));
 
         await AssertScheduledOnly(_tA1, _pA);
-        // as the tenant-wide deploy (AB#10359): a disabled trigger is Undeployed, never Pending (= paused)
+        // as the tenant-wide deploy (AB#10359): a disabled trigger is Undeployed, never Paused
         await AssertStateWrites(deployed: [_tA1], pending: [_tA1], undeployed: [_tA2]);
         await AssertTenantGroupNeverRemoved();
         await DistributionEventHubService.DidNotReceive().CancelScheduledRecurringSendAsync(
@@ -155,11 +155,11 @@ internal class SelectedScheduleTests : TriggerManagementServiceTestsBase
                 new PipelineTriggerSelection(TriggerRtIds: [_tB.RtId.ToString()])))
             .Throws<TriggerManagementServiceException>();
 
-        // Pending would read as paused (AB#10359) while the job still runs: the state before the call comes back
+        // Paused would claim a pause (AB#10359) while the job still runs: the state before the call comes back
         Received.InOrder(() =>
         {
             CommunicationRepository.SetPipelineTriggerDeploymentStateAsync(TenantId, _tB.RtId,
-                RtDeploymentStateEnum.Pending);
+                RtDeploymentStateEnum.Paused);
             CommunicationRepository.SetPipelineTriggerDeploymentStateAsync(TenantId, _tB.RtId,
                 RtDeploymentStateEnum.Deployed);
         });
@@ -167,7 +167,7 @@ internal class SelectedScheduleTests : TriggerManagementServiceTestsBase
     }
 
     [Test]
-    public async Task Undeploy_Limited_ACancelThatFailsLater_TheRemovedTriggerStaysPending_ThePartlyRemovedOneIsError()
+    public async Task Undeploy_Limited_ACancelThatFailsLater_TheRemovedTriggerStaysPaused_ThePartlyRemovedOneIsError()
     {
         _tA1.DeploymentState = RtDeploymentStateEnum.Deployed;
         _tB.DeploymentState = RtDeploymentStateEnum.Deployed;
@@ -180,18 +180,18 @@ internal class SelectedScheduleTests : TriggerManagementServiceTestsBase
                 new PipelineTriggerSelection(TriggerRtIds: [_tA1.RtId.ToString(), _tB.RtId.ToString()])))
             .Throws<TriggerManagementServiceException>();
 
-        // tA1: all its sends are gone, Pending is true - Deployed would claim a schedule that is gone
+        // tA1: all its sends are gone, Paused is true - Deployed would claim a schedule that is gone
         await CommunicationRepository.Received(1)
-            .SetPipelineTriggerDeploymentStateAsync(TenantId, _tA1.RtId, RtDeploymentStateEnum.Pending);
+            .SetPipelineTriggerDeploymentStateAsync(TenantId, _tA1.RtId, RtDeploymentStateEnum.Paused);
         await CommunicationRepository.DidNotReceive()
             .SetPipelineTriggerDeploymentStateAsync(TenantId, _tA1.RtId, RtDeploymentStateEnum.Deployed);
         await CommunicationRepository.DidNotReceive()
             .SetPipelineTriggerDeploymentStateAsync(TenantId, _tA1.RtId, RtDeploymentStateEnum.Error);
-        // tB: neither Deployed nor Pending (= paused) is true, it is Error with an event (as AB#10167); a retry heals it
+        // tB: neither Deployed nor Paused is true, it is Error with an event (as AB#10167); a retry heals it
         Received.InOrder(() =>
         {
             CommunicationRepository.SetPipelineTriggerDeploymentStateAsync(TenantId, _tB.RtId,
-                RtDeploymentStateEnum.Pending);
+                RtDeploymentStateEnum.Paused);
             CommunicationRepository.SetPipelineTriggerDeploymentStateAsync(TenantId, _tB.RtId,
                 RtDeploymentStateEnum.Error);
         });
@@ -210,7 +210,7 @@ internal class SelectedScheduleTests : TriggerManagementServiceTestsBase
         await TriggerManagementService.RemoveScheduleAsync(TenantId,
             new PipelineTriggerSelection(TriggerRtIds: [_tB.RtId.ToString()]));
 
-        await AssertStateWrites(deployed: [], pending: [_tB]);
+        await AssertStateWrites(deployed: [], pending: [], paused: [_tB]);
         await AssertCancelledOnly(_tB, [_pB]);
         await AssertNothingScheduled();
         await AssertTenantGroupNeverRemoved();
@@ -222,7 +222,7 @@ internal class SelectedScheduleTests : TriggerManagementServiceTestsBase
         await TriggerManagementService.RemoveScheduleAsync(TenantId,
             new PipelineTriggerSelection(PipelineRtId: _pA.RtId.ToString()));
 
-        await AssertStateWrites(deployed: [], pending: [_tA1, _tA2]);
+        await AssertStateWrites(deployed: [], pending: [], paused: [_tA1, _tA2]);
         await AssertNothingScheduled();
         await AssertTenantGroupNeverRemoved();
         await DistributionEventHubService.DidNotReceive().CancelScheduledRecurringSendAsync(
@@ -235,7 +235,7 @@ internal class SelectedScheduleTests : TriggerManagementServiceTestsBase
         await TriggerManagementService.RemoveScheduleAsync(TenantId,
             new PipelineTriggerSelection(DataFlowRtId: _dataFlowA.ToString()));
 
-        await AssertStateWrites(deployed: [], pending: [_tA1, _tA2]);
+        await AssertStateWrites(deployed: [], pending: [], paused: [_tA1, _tA2]);
         // pA2 is not triggered by tA1 now; a schedule left from an earlier association is removed too
         foreach (var kind in new[] { "pipeline", "lease", "wake" })
         {
@@ -276,7 +276,7 @@ internal class SelectedScheduleTests : TriggerManagementServiceTestsBase
         foreach (var trigger in new[] { _tA1, _tA2, _tB })
         {
             await CommunicationRepository.Received(1).SetPipelineTriggerDeploymentStateAsync(TenantId, trigger.RtId,
-                RtDeploymentStateEnum.Pending);
+                RtDeploymentStateEnum.Paused);
         }
     }
 
@@ -380,9 +380,10 @@ internal class SelectedScheduleTests : TriggerManagementServiceTestsBase
     }
 
     private async Task AssertStateWrites(RtPipelineTrigger[] deployed, RtPipelineTrigger[] pending,
-        RtPipelineTrigger[]? undeployed = null)
+        RtPipelineTrigger[]? undeployed = null, RtPipelineTrigger[]? paused = null)
     {
         undeployed ??= [];
+        paused ??= [];
         foreach (var trigger in new[] { _tA1, _tA2, _tB })
         {
             await CommunicationRepository.Received(deployed.Contains(trigger) ? 1 : 0)
@@ -391,6 +392,8 @@ internal class SelectedScheduleTests : TriggerManagementServiceTestsBase
                 .SetPipelineTriggerDeploymentStateAsync(TenantId, trigger.RtId, RtDeploymentStateEnum.Pending);
             await CommunicationRepository.Received(undeployed.Contains(trigger) ? 1 : 0)
                 .SetPipelineTriggerDeploymentStateAsync(TenantId, trigger.RtId, RtDeploymentStateEnum.Undeployed);
+            await CommunicationRepository.Received(paused.Contains(trigger) ? 1 : 0)
+                .SetPipelineTriggerDeploymentStateAsync(TenantId, trigger.RtId, RtDeploymentStateEnum.Paused);
             await CommunicationRepository.DidNotReceive()
                 .SetPipelineTriggerDeploymentStateAsync(TenantId, trigger.RtId, RtDeploymentStateEnum.Error);
         }
