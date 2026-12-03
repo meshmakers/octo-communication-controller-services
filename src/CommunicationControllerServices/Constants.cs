@@ -86,6 +86,12 @@ internal static class Constants
     public const string TenantCommunicationApiReadWritePolicy = "SystemCommunicationApiReadWritePolicy";
 
     /// <summary>
+    ///     Policy of the two CD endpoints (<c>PATCH Workload/{id}/chart-version</c>, <c>POST DeploymentSite/workloads/deploy</c>):
+    ///     like <see cref="TenantCommunicationApiReadWritePolicy" />, and the narrow CD role <c>WorkloadDeployment</c> passes too.
+    /// </summary>
+    public const string TenantCommunicationWorkloadDeployPolicy = "TenantCommunicationWorkloadDeployPolicy";
+
+    /// <summary>
     ///     Policy for enabling and disabling the communication capability of a tenant: full-access scope plus the tenant role
     ///     <c>TenantManagement</c> (AB#7319)
     /// </summary>
