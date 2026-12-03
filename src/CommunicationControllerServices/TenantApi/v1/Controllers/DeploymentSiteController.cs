@@ -205,7 +205,7 @@ public class DeploymentSiteController : ControllerBase
     /// <remarks>AB#9050: facade of <c>DeployableWorkload.Deploy-1</c> (docs/rest-method-facades.md).</remarks>
     /// <param name="workloadRtId">The runtime id of the workload.</param>
     [HttpPost("workloads/deploy")]
-    [Authorize(Constants.TenantCommunicationApiReadWritePolicy)]
+    [Authorize(Constants.TenantCommunicationWorkloadDeployPolicy)] // The CD role WorkloadDeployment passes too
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(typeof(DeployWorkloadResultDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ErrorResponse), StatusCodes.Status404NotFound)]

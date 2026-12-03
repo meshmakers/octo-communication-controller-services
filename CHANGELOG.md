@@ -19,6 +19,19 @@
   tenant setup: it is logged as a warning, the notification schedule is still rebuilt and the setup is not retried
   (`docs/tenant-enable-disable.md`). A `Paused` trigger with an invalid cron stays `Paused` through a tenant start and
   a blueprint update; `DeployTriggers` or its data-flow deploy ends the pause in `Error`.
+- AB#9894 New (security, Feature F5.3): the narrow CD role `WorkloadDeployment`. System.Communication 4.26.0 adds it to
+  `DeployableWorkload.SetChartVersion-1` and `Deploy-1` (inherited by Adapter, Application, AdapterPool) in addition to
+  `CommunicationManagement` (row M12 looser: Minor with two acknowledgements, "security: method access widened";
+  service-managed, no migration, no FixAll; dependents keep `[4.x,5.0)`). Every other method keeps
+  `[ CommunicationManagement ]`. The two REST endpoints of the same operations (`PATCH Workload/{id}/chart-version`,
+  `POST DeploymentSite/workloads/deploy`) carry the new policy `TenantCommunicationWorkloadDeployPolicy`: the write policy
+  of AB#10096 (scope `octo_api`, `CommunicationManagement` or `TenantManagement`, staged by
+  `CommunicationWriteAuthorization:Mode`) plus `WorkloadDeployment`, so a CD client on the pinned REST CLI is not refused
+  under `Enforce`. Every other write endpoint and both hubs refuse the role under `Enforce`. The role is seeded by
+  System.Identity.Bootstrap 1.14.0 (octo-identity-services) for the group TenantOwners; the constant is
+  `CommonConstants.WorkloadDeploymentRole` (octo-sdk). A tenant still on 4.25.0 refuses a token with only the new role
+  (`METHOD_FORBIDDEN`) on the method path; the two REST facades serve it on their guarded direct path. Docs: `docs/hub-authorization-gates.md`, `docs/rest-method-facades.md`,
+  `docs/ck-method-service-handlers.md`, `docs/E2E-CICD-WORKLOAD-ROLLOUT.md`.
 - AB#10362 New: a paused cron trigger has a state of its own, System.Communication 4.25.0 adds the `DeploymentState`
   value `Paused`. `PipelineTrigger.UndeployAll` sets the triggers `Paused`; only `DeployTriggers` and a data-flow
   deploy end the pause. A blueprint install or update, a tenant stop and a tenant start (also the controller
