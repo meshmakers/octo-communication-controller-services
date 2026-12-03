@@ -196,22 +196,14 @@ internal class PipelineSchemaValidatorNodeTests
     }
 
     [Test]
-    public async Task SchemaWithARecursiveUnion_DefinitionNestedThreeLists_IsRefused()
+    [Arguments(1)]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task SchemaWithARecursiveUnion_DefinitionAtAnyNesting_IsRefused(int depth)
     {
-        var errors = _validator.Validate(NestedLists(3), SchemaWithARecursiveUnion);
+        var errors = _validator.Validate(NestedLists(depth), SchemaWithARecursiveUnion);
 
-        await Assert.That(errors).Count().IsEqualTo(1);
-        await Assert.That(errors[0]).StartsWith(PipelineDefinitionLimits.RefusedCode);
-    }
-
-    [Test]
-    public async Task SchemaWithARecursiveUnion_DefinitionNestedTwoLists_IsEvaluated()
-    {
-        await Assert.That(_validator.Validate(NestedLists(2), SchemaWithARecursiveUnion)).IsEmpty();
-
-        var errors = _validator.Validate(NestedLists(2).Replace("\"a\"", "\"c\""), SchemaWithARecursiveUnion);
-        await Assert.That(errors).IsNotEmpty();
-        await Assert.That(errors.Any(e => e.StartsWith(PipelineDefinitionLimits.RefusedCode))).IsFalse();
+        await Assert.That(errors).IsEquivalentTo([PipelineSchemaValidator.RecursiveUnionRefusal]);
     }
 
     [Test]
@@ -267,27 +259,14 @@ internal class PipelineSchemaValidatorNodeTests
         """;
 
     [Test]
-    public async Task SchemaWithARecursiveUnion_DefinitionNestedThreeListsThroughSwitchCasesAndDefault_IsRefused()
+    public async Task SchemaWithARecursiveUnion_DefinitionThroughSwitchCasesAndDefault_IsRefused()
     {
         var errors = _validator.Validate(SwitchCaseThenDefault, SchemaWithARecursiveSwitchUnion);
 
-        await Assert.That(errors).Count().IsEqualTo(1);
-        await Assert.That(errors[0]).StartsWith(PipelineDefinitionLimits.RefusedCode);
-        await Assert.That(errors[0])
-            .Contains($"node lists nested more than {PipelineSchemaValidator.MaxDepthForRecursiveUnions}");
+        await Assert.That(errors).IsEquivalentTo([PipelineSchemaValidator.RecursiveUnionRefusal]);
     }
 
-    [Test]
-    public async Task SchemaWithARecursiveUnion_DefinitionNestedTwoListsThroughASwitchCase_IsEvaluated()
-    {
-        var errors = _validator.Validate("""
-            { "transformations": [ { "kind": "a", "cases": [ { "transformations": [ { "kind": "b" } ] } ] } ] }
-            """, SchemaWithARecursiveSwitchUnion);
-
-        await Assert.That(errors).IsEmpty();
-    }
-
-    private const string SchemaWithARecursiveConfigUnion = """
+    internal const string SchemaWithARecursiveConfigUnion = """
     {
       "type": "object",
       "properties": { "transformations": { "type": "array", "items": { "$ref": "#/$defs/Node" } } },
@@ -301,37 +280,29 @@ internal class PipelineSchemaValidatorNodeTests
     }
     """;
 
-    private static string NestedExpression(int depth)
+    internal static string Expression(int depth, string leaf = "left")
     {
-        var expression = """{ "left": 1 }""";
+        var expression = $$"""{ "{{leaf}}": 1 }""";
         for (var level = 1; level < depth; level++)
         {
             expression = $$"""{ "left": 1, "next": {{expression}} }""";
         }
 
-        return $$"""{ "transformations": [ { "expression": {{expression}} } ] }""";
+        return expression;
     }
 
-    [Test]
-    public async Task SchemaWithARecursiveConfigUnion_DefinitionNestedDeepInJsonWithinOneNodeList_IsRefused()
-    {
-        var errors = _validator.Validate(NestedExpression(20), SchemaWithARecursiveConfigUnion);
-
-        await Assert.That(errors).Count().IsEqualTo(1);
-        await Assert.That(errors[0]).StartsWith(PipelineDefinitionLimits.RefusedCode);
-        await Assert.That(errors[0])
-            .Contains($"JSON nested more than {PipelineSchemaValidator.MaxJsonDepthForRecursiveUnions} levels");
-    }
+    private static string NestedExpression(int depth) =>
+        $$"""{ "transformations": [ { "expression": {{Expression(depth)}} } ] }""";
 
     [Test]
-    public async Task SchemaWithARecursiveConfigUnion_ShallowDefinition_IsEvaluated()
+    [Arguments(1)]
+    [Arguments(3)]
+    [Arguments(20)]
+    public async Task SchemaWithARecursiveConfigUnion_DefinitionAtAnyJsonDepth_IsRefused(int depth)
     {
-        await Assert.That(_validator.Validate(NestedExpression(3), SchemaWithARecursiveConfigUnion)).IsEmpty();
+        var errors = _validator.Validate(NestedExpression(depth), SchemaWithARecursiveConfigUnion);
 
-        var errors = _validator.Validate(NestedExpression(3).Replace("\"left\"", "\"middle\""),
-            SchemaWithARecursiveConfigUnion);
-        await Assert.That(errors).IsNotEmpty();
-        await Assert.That(errors.Any(e => e.StartsWith(PipelineDefinitionLimits.RefusedCode))).IsFalse();
+        await Assert.That(errors).IsEquivalentTo([PipelineSchemaValidator.RecursiveUnionRefusal]);
     }
 
     private const string SchemaWithValueConstraints = """

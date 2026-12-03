@@ -28,14 +28,14 @@ internal interface IPipelineSchemaValidator
 /// </remarks>
 internal class PipelineSchemaValidator : IPipelineSchemaValidator
 {
-    /// <summary>Deepest nesting of node lists evaluated against a schema with a self-referencing node union.</summary>
-    public const int MaxDepthForRecursiveUnions = 2;
-
     /// <summary>
-    ///     Deepest JSON nesting of a definition evaluated against a schema with a self-referencing union: a union of a
-    ///     node configuration type recurses with the JSON nesting, not with the node lists.
+    ///     The refusal of every definition against a schema that keeps a self-referencing union after the type dispatch:
+    ///     its evaluation costs time and memory exponential in the nesting and multiplied by the number of nodes, so no
+    ///     depth limit bounds it.
     /// </summary>
-    public const int MaxJsonDepthForRecursiveUnions = 12;
+    internal static readonly string RecursiveUnionRefusal = PipelineDefinitionLimits.Refusal(
+        "The adapter's pipeline schema has a self-referencing union that cannot be evaluated in bounded time; no " +
+        "definition is validated against it.");
 
     /// <summary>The finding of an invalid definition whose evaluation named no failing keyword.</summary>
     internal const string NoDetailFinding = "/: The definition does not match the adapter's pipeline schema.";
@@ -97,9 +97,9 @@ internal class PipelineSchemaValidator : IPipelineSchemaValidator
             return [SchemaNotEvaluableFinding];
         }
 
-        if (compiled.RecursiveUnions && RecursiveUnionRefusal(definition) is { } refusal)
+        if (compiled.RecursiveUnions)
         {
-            return [refusal];
+            return [RecursiveUnionRefusal];
         }
 
         JsonDocument document;
@@ -174,35 +174,6 @@ internal class PipelineSchemaValidator : IPipelineSchemaValidator
         }
 
         return findings.Count > 0 ? findings : [NoDetailFinding];
-    }
-
-    /// <summary>
-    ///     The refusal of a definition that a schema with a self-referencing union cannot evaluate in bounded time: node
-    ///     lists (If, ForEach, Group, Switch cases and default) nested more than <see cref="MaxDepthForRecursiveUnions" />
-    ///     levels, or JSON nested more than <see cref="MaxJsonDepthForRecursiveUnions" /> levels; null when neither.
-    /// </summary>
-    private static string? RecursiveUnionRefusal(JsonNode? definition)
-    {
-        var nestingDepth = PipelineDefinitionLimits.MeasureNodes(definition, PipelineDefinitionLimits.MaxPipelineNodes,
-            PipelineDefinitionLimits.MaxNestingDepth).Depth;
-        if (nestingDepth > MaxDepthForRecursiveUnions)
-        {
-            return PipelineDefinitionLimits.Refusal(
-                "The adapter's pipeline schema has a node union that cannot be evaluated in bounded time for node " +
-                $"lists nested more than {MaxDepthForRecursiveUnions} levels deep; this definition nests " +
-                $"{nestingDepth} levels.");
-        }
-
-        var jsonDepth = PipelineDefinitionLimits.MeasureJsonDepth(definition, PipelineDefinitionLimits.MaxJsonDepth);
-        if (jsonDepth > MaxJsonDepthForRecursiveUnions)
-        {
-            return PipelineDefinitionLimits.Refusal(
-                "The adapter's pipeline schema has a self-referencing union that cannot be evaluated in bounded time " +
-                $"for JSON nested more than {MaxJsonDepthForRecursiveUnions} levels deep; this definition nests " +
-                $"{jsonDepth} levels.");
-        }
-
-        return null;
     }
 
     /// <summary>

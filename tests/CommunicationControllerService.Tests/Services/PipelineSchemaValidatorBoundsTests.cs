@@ -191,6 +191,34 @@ internal class PipelineSchemaValidatorBoundsTests
         await AssertBounded(allocated);
     }
 
+    // ===== a self-referencing union in a node configuration type ===============
+
+    [Test]
+    public async Task RecursiveConfigUnion_MaximumNodesEachNestedEightLevels_IsRefusedWithinBounds()
+    {
+        const int expressionDepth = 8;
+        var definition = new StringBuilder("{ \"transformations\": [ ");
+        for (var i = 0; i < PipelineDefinitionLimits.MaxPipelineNodes; i++)
+        {
+            definition.Append(i == 0 ? "" : ", ").Append("{ \"expression\": ")
+                .Append(PipelineSchemaValidatorNodeTests.Expression(expressionDepth, leaf: "middle")).Append(" }");
+        }
+
+        definition.Append(" ] }");
+        var validator = new PipelineSchemaValidator();
+
+        var (findings, allocated) = await Task.Run(() =>
+        {
+            var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+            var result = validator.Validate(definition.ToString(),
+                PipelineSchemaValidatorNodeTests.SchemaWithARecursiveConfigUnion);
+            return (result, GC.GetAllocatedBytesForCurrentThread() - allocatedBefore);
+        }).WaitAsync(RunawayGuard);
+
+        await Assert.That(findings).IsEquivalentTo([PipelineSchemaValidator.RecursiveUnionRefusal]);
+        await AssertBounded(allocated);
+    }
+
     // ===== bounded output =======================================================
 
     [Test]

@@ -115,10 +115,12 @@ Code: `src/CommunicationControllerServices/Methods/Service/`. User guide: `octo-
   octo-mcp-service gives the same verdict). `PipelineSchemaCompiler` builds the schema into a registry of its own per
   call (no process-wide retention) and rewrites the generator's node `oneOf` (`$defs/TransformationNode`,
   `TriggerNode`) into a dispatch on the node's `type` (`Discriminate`), so only the schema of the node's own type is
-  evaluated and the cost stays linear in the nesting of control nodes; a schema that still holds a self-referencing
-  union (`HasRecursiveUnions`) is evaluated only up to two levels of node lists (Switch cases and default included)
-  and 12 levels of JSON (a union of a node configuration type recurses with the JSON nesting), deeper definitions are
-  refused with `PIPELINE_DEFINITION_LIMIT_EXCEEDED`. Every node list the schema refers to `$defs/TransformationNode` is
+  evaluated and the cost stays linear in the nesting of control nodes. Against a schema that still holds a
+  self-referencing union after the rewrite (`HasRecursiveUnions`; no SDK-generated schema does) every definition is
+  refused with `PIPELINE_DEFINITION_LIMIT_EXCEEDED`: its cost grows exponentially with the nesting (of node lists or of
+  a node configuration type) and with the number of nodes, so no depth limit bounds it (2,000 nodes with an 8-level
+  configuration union allocated 7.8 GB). This differs from the MCP's `validate_pipeline_definition`, which evaluates
+  such a schema up to two levels of node lists. Every node list the schema refers to `$defs/TransformationNode` is
   followed (`transformations` of a control node; Switch@1 `cases[].transformations` and `default` from the SDK
   version that generates them that way), and so are `$ref`s between `$defs` entries (an enum or a record of a node
   configuration): NJsonSchema, used before, threw on such a reference, so every
@@ -136,7 +138,7 @@ Code: `src/CommunicationControllerServices/Methods/Service/`. User guide: `octo-
   `PipelineSchemaValidatorBoundsTests` (4 and 8 nested If@1, time and allocation budget) green. Tests:
   `Services/PipelineSchemaValidatorBoundsTests` (generator-shaped schema in `GeneratorShapedPipelineSchema`, copied from
   the MCP tests), `Services/PipelineSchemaValidatorNodeTests` (enum and record `$defs`, strict nodes, node paths, Switch cases and
-  default, the depth refusals for a recursive union, findings without values, a broken adapter schema) and
+  default, the refusal for a recursive union, findings without values, a broken adapter schema) and
   `Services/PipelineSchemaCompilerTests` (`Discriminate`, `HasRecursiveUnions`, no retention in
   `SchemaRegistry.Global`).
 - **Move retries.** `MoveToAdapter` with `redeploy: true` redeploys also when the move is a no-op (REST skips it),
