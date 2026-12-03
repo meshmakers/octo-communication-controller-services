@@ -15,6 +15,18 @@
   lease-queue and co-wake jobs for every pipeline it triggers and every pipeline of its data flow, so also one
   detached from it since its last deploy (the other paths remove its jobs before they schedule). No job is left only
   when every cancel succeeds; a failed cancel leaves the trigger `Error` with that failure in its error event.
+- AB#10362 New: a paused cron trigger has a state of its own, System.Communication 4.25.0 adds the `DeploymentState`
+  value `Paused`. `PipelineTrigger.UndeployAll` sets the triggers `Paused`; only `DeployTriggers` and a data-flow
+  deploy end the pause. A blueprint install or update, a tenant stop and a tenant start (also the controller
+  restart of a release) leave `Paused` triggers unscheduled; a blueprint update and a tenant start schedule the
+  others, a tenant stop removes their jobs: the tenant lifecycle uses its
+  own entry points (`StartScheduleAsync`, `StopScheduleAsync`) instead of the operator's, and a tenant stop sets
+  the triggers `Pending` without pausing them, so a disable and enable registers the crons again. `Pending` on a trigger means only that its schedule is being rebuilt, so a
+  rebuild that died after removing the schedule group (pod crash, MongoDB election) no longer leaves the tenant
+  without cron jobs after the next blueprint update. Upgrade: a trigger stored `Pending` before 4.25.0 reads as not
+  paused and is scheduled by the controller restart of the release (a tenant start) or the next blueprint update;
+  pause such a tenant again with `UndeployAll` after the rollout
+  (`docs/blueprint-update-and-seeded-pipelines.md`).
 - AB#10400 Fix (hostname guard): the per-adapter-type hosts `adapter-<type>.<platform domain>` (`adapter-finapi`,
   `adapter-eda`; one `/<tenantId>` ingress path per tenant, AB#5300 layout) are shared adapter hosts again, with the
   rules of `adapter.<platform domain>`: reserved for Adapters, a non-adapter (application, pool) is refused there at
@@ -67,8 +79,8 @@
   `FakeTimeProvider` instead of asserting wall-clock time, so a loaded machine cannot fail it. The clock is
   advanced to the 1 s deadline and never towards the 5 s method timeout.
 - AB#10359 Fix: `DeployTriggers` and a tenant start set a disabled cron trigger `Undeployed` instead of `Pending`,
-  so once it is enabled, the next blueprint update schedules it instead of taking it as paused. `UndeployAll` still
-  sets it `Pending`, so a trigger enabled while the tenant is paused stays paused
+  so once it is enabled, the next blueprint update schedules it instead of taking it as paused. `UndeployAll` sets it
+  `Paused` (`Pending` before AB#10362), so a trigger enabled while the tenant is paused stays paused
   (`docs/tenant-enable-disable.md`).
 - AB#10167 Fix: a blueprint update reschedules the tenant's cron triggers. The refresh of the deployed pipelines
   ends with the full reschedule of `DeployTriggers` (`UpdateScheduleAsync`) instead of scheduling only the pipelines

@@ -619,7 +619,7 @@ internal class PipelineScheduleTests : TriggerManagementServiceTestsBase
     }
 
     [Test]
-    public async Task RemoveScheduleAsync_TheJobsCannotBeRemoved_RestoresTheTriggerStatesBeforePending()
+    public async Task RemoveScheduleAsync_TheJobsCannotBeRemoved_RestoresTheTriggerStatesBeforeThePause()
     {
         _deployedFlowTrigger.DeploymentState = RtDeploymentStateEnum.Deployed;
         CommunicationRepository.GetTriggersAsync(TenantId).Returns([_deployedFlowTrigger]);
@@ -634,21 +634,23 @@ internal class PipelineScheduleTests : TriggerManagementServiceTestsBase
         Received.InOrder(() =>
         {
             CommunicationRepository.SetPipelineTriggerDeploymentStateAsync(TenantId, _deployedFlowTrigger.RtId,
-                RtDeploymentStateEnum.Pending);
+                RtDeploymentStateEnum.Paused);
             CommunicationRepository.SetPipelineTriggerDeploymentStateAsync(TenantId, _deployedFlowTrigger.RtId,
                 RtDeploymentStateEnum.Deployed);
         });
     }
 
     [Test]
-    public async Task GetPausedTriggerRtIdsAsync_ReturnsOnlyThePendingTriggers()
+    public async Task GetPausedTriggerRtIdsAsync_ReturnsOnlyThePausedTriggers()
     {
         _deployedFlowTrigger.DeploymentState = RtDeploymentStateEnum.Deployed;
-        _otherFlowTrigger.DeploymentState = RtDeploymentStateEnum.Pending;
+        _otherFlowTrigger.DeploymentState = RtDeploymentStateEnum.Paused;
         var newTrigger = RtEntityCreator.CreatePipelineTrigger();
         newTrigger.DeploymentState = RtDeploymentStateEnum.Undeployed;
+        var triggerOfAnInterruptedRebuild = RtEntityCreator.CreatePipelineTrigger();
+        triggerOfAnInterruptedRebuild.DeploymentState = RtDeploymentStateEnum.Pending;
         CommunicationRepository.GetTriggersAsync(TenantId)
-            .Returns([_deployedFlowTrigger, _otherFlowTrigger, newTrigger]);
+            .Returns([_deployedFlowTrigger, _otherFlowTrigger, newTrigger, triggerOfAnInterruptedRebuild]);
 
         var pausedTriggerRtIds = await TriggerManagementService.GetPausedTriggerRtIdsAsync(TenantId);
 

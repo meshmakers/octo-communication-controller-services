@@ -42,21 +42,30 @@ public interface ITriggerManagementService
         Meshmakers.Octo.Communication.Contracts.MessageObjects.ExecutePipelineMethodInvocation? methodInvocation = null);
     
     /// <summary>
-    /// Remove the schedule for the triggers of the tenant
+    /// The operator's UndeployAll: remove the schedule for the triggers of the tenant and set them Paused. The pause
+    /// holds through blueprint updates, tenant stops and starts until <see cref="UpdateScheduleAsync(string)" /> or
+    /// <see cref="SchedulePipelinesAsync" /> ends it
     /// </summary>
     /// <param name="tenantId">The tenant id</param>
     /// <returns></returns>
     Task RemoveScheduleAsync(string tenantId);
-    
+
     /// <summary>
-    /// Update the schedule for the triggers of the tenant
+    /// Tenant stop: remove the schedule for the triggers of the tenant without pausing them; Paused triggers stay Paused
+    /// </summary>
+    /// <param name="tenantId">The tenant id</param>
+    Task StopScheduleAsync(string tenantId);
+
+    /// <summary>
+    /// The operator's DeployAll: rebuild the schedule for every trigger of the tenant and end a pause; the triggers read
+    /// Pending while it runs
     /// </summary>
     /// <param name="tenantId">The tenant id</param>
     /// <returns></returns>
     Task UpdateScheduleAsync(string tenantId);
 
     /// <summary>
-    /// AB#9387: remove the schedules of the selected triggers only and set them Pending. Every other trigger of the tenant
+    /// AB#9387: remove the schedules of the selected triggers only and set them Paused. Every other trigger of the tenant
     /// keeps its schedule and deployment state. <see cref="PipelineTriggerSelection.All" /> is
     /// <see cref="RemoveScheduleAsync(string)" />.
     /// </summary>
@@ -76,6 +85,13 @@ public interface ITriggerManagementService
     Task UpdateScheduleAsync(string tenantId, PipelineTriggerSelection selection);
 
     /// <summary>
+    /// Tenant start: rebuild the schedule like <see cref="UpdateScheduleAsync(string)" />, but Paused triggers keep
+    /// their state and stay unscheduled
+    /// </summary>
+    /// <param name="tenantId">The tenant id</param>
+    Task StartScheduleAsync(string tenantId);
+
+    /// <summary>
     /// Update the schedule for the triggers of the tenant, leaving the given paused triggers unscheduled. The trigger
     /// states are not set Pending first, so a concurrent call on another controller still sees the same paused triggers.
     /// </summary>
@@ -84,7 +100,8 @@ public interface ITriggerManagementService
     Task UpdateScheduleAsync(string tenantId, IReadOnlySet<OctoObjectId> pausedTriggerRtIds);
 
     /// <summary>
-    /// The triggers of the tenant that are paused: Pending after <see cref="RemoveScheduleAsync(string)" />
+    /// The triggers of the tenant that are paused: Paused after <see cref="RemoveScheduleAsync(string)" />; a Pending trigger is
+    /// not paused, its rebuild was interrupted
     /// </summary>
     /// <param name="tenantId">The tenant id</param>
     Task<IReadOnlySet<OctoObjectId>> GetPausedTriggerRtIdsAsync(string tenantId);
