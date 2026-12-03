@@ -18,7 +18,8 @@ A pipeline trigger has a state of its own for a pause (AB#10362): `PipelineTrigg
 unscheduled, and only `DeployAll` and a data-flow deploy end the pause. A tenant stop no longer pauses. `Pending` on a trigger now means only that its schedule is being
 rebuilt, so a rebuild that died midway leaves `Pending` triggers that the next blueprint update schedules. Other
 entities never take the value. No stored value changes and no migration: a trigger stored `Pending` before the upgrade
-reads as not paused and is scheduled by the next blueprint update. No access changes, no acknowledgement.
+reads as not paused and is scheduled by the controller restart of the release (a tenant start) or the next blueprint
+update; pause such a tenant again with `UndeployAll` after the rollout. No access changes, no acknowledgement.
 
 ## 4.24.0 - 2026-12-02
 
