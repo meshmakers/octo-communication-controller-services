@@ -38,6 +38,7 @@ internal class PipelineSchemaCompilerTests
         """;
 
     [Test]
+    [NotInParallel(nameof(SchemaRegistry))]
     public async Task Compile_LeavesNoSchemaInTheGlobalRegistry()
     {
         using var definition = JsonDocument.Parse("""{ "transformations": [ { "type": "A@1" } ] }""");
@@ -110,6 +111,85 @@ internal class PipelineSchemaCompilerTests
 
         await Assert.That(compiled.Discriminated).IsTrue();
         await Assert.That(compiled.RecursiveUnions).IsFalse();
+    }
+
+    [Test]
+    [Arguments("""{ "allOf": [ { "properties": { "n": { "$ref": "#/$defs/X" } } }, { "properties": { "n": { "$ref": "#/$defs/X" } } } ] }""")]
+    [Arguments("""{ "properties": { "n": { "$ref": "#/$defs/X" } }, "allOf": [ { "properties": { "n": { "$ref": "#/$defs/X" } } } ] }""")]
+    [Arguments("""{ "if": { "properties": { "n": { "$ref": "#/$defs/X" } } }, "then": { "properties": { "n": { "$ref": "#/$defs/X" } } } }""")]
+    [Arguments("""{ "properties": { "n": { "$ref": "#/$defs/X" } }, "else": { "properties": { "n": { "$ref": "#/$defs/X" } } } }""")]
+    [Arguments("""{ "properties": { "n": { "$ref": "#/$defs/X" } }, "dependentSchemas": { "n": { "properties": { "n": { "$ref": "#/$defs/X" } } } } }""")]
+    [Arguments("""{ "properties": { "n": { "$ref": "#/$defs/X" } }, "not": { "properties": { "n": { "$ref": "#/$defs/X" } } } }""")]
+    [Arguments("""{ "properties": { "n": { "$ref": "#/$defs/X" } }, "patternProperties": { "^n": { "$ref": "#/$defs/X" } } }""")]
+    [Arguments("""{ "properties": { "n": { "$ref": "#/$defs/X" } }, "additionalProperties": { "$ref": "#/$defs/X" }, "allOf": [ { "additionalProperties": { "$ref": "#/$defs/X" } } ] }""")]
+    [Arguments("""{ "items": { "$ref": "#/$defs/X" }, "contains": { "$ref": "#/$defs/X" } }""")]
+    [Arguments("""{ "properties": { "n": { "allOf": [ { "oneOf": [ { "type": "null" }, { "$ref": "#/$defs/X" } ] }, { "oneOf": [ { "type": "null" }, { "$ref": "#/$defs/X" } ] } ] } } }""")]
+    [Arguments("""{ "properties": { "n": { "$ref": "#/$defs/Y" } }, "allOf": [ { "properties": { "n": { "properties": { "m": { "$ref": "#/$defs/X" } } } } } ] }""")]
+    public async Task HasRecursiveUnions_ASelfReferenceAppliedTwiceToTheSameChild_IsTrue(string definition)
+    {
+        var root = JsonNode.Parse($$"""
+            { "properties": { "root": { "$ref": "#/$defs/X" } },
+              "$defs": { "X": {{definition}}, "Y": { "properties": { "m": { "$ref": "#/$defs/X" } } } } }
+            """)!.AsObject();
+
+        await Assert.That(PipelineSchemaCompiler.HasRecursiveUnions(root)).IsTrue();
+    }
+
+    [Test]
+    [Arguments("""{ "allOf": [ { "$ref": "#/$defs/X" } ] }""")]
+    [Arguments("""{ "$ref": "#/$defs/Y" }""")]
+    public async Task HasRecursiveUnions_ASelfReferenceThatNeverDescends_IsTrue(string definition)
+    {
+        var root = JsonNode.Parse($$"""
+            { "properties": { "root": { "$ref": "#/$defs/X" } },
+              "$defs": { "X": {{definition}}, "Y": { "anyOf": [ { "$ref": "#/$defs/X" }, { "type": "null" } ] } } }
+            """)!.AsObject();
+
+        await Assert.That(PipelineSchemaCompiler.HasRecursiveUnions(root)).IsTrue();
+    }
+
+    [Test]
+    [Arguments("""{ "properties": { "left": { "$ref": "#/$defs/X" }, "right": { "$ref": "#/$defs/X" } } }""")]
+    [Arguments("""{ "if": { "required": ["k"] }, "then": { "properties": { "n": { "$ref": "#/$defs/X" } } }, "else": { "properties": { "n": { "$ref": "#/$defs/X" } } } }""")]
+    [Arguments("""{ "properties": { "n": { "oneOf": [ { "type": "null" }, { "$ref": "#/$defs/X" } ] } } }""")]
+    [Arguments("""{ "items": { "$ref": "#/$defs/X" }, "properties": { "n": { "$ref": "#/$defs/X" } } }""")]
+    public async Task HasRecursiveUnions_SelfReferencesOnDifferentChildrenOrExclusiveBranches_IsFalse(string definition)
+    {
+        var root = JsonNode.Parse($$"""
+            { "properties": { "root": { "$ref": "#/$defs/X" } }, "$defs": { "X": {{definition}} } }
+            """)!.AsObject();
+
+        await Assert.That(PipelineSchemaCompiler.HasRecursiveUnions(root)).IsFalse();
+    }
+
+    [Test]
+    [Arguments("""{ "properties": { "transformations": { "$ref": "https://remote.example/node.json" } } }""")]
+    [Arguments("""{ "properties": { "transformations": { "$ref": "node.json#/$defs/Node" } } }""")]
+    [Arguments("""{ "properties": { "transformations": { "$dynamicRef": "https://remote.example/node.json" } } }""")]
+    [Arguments("""{ "$schema": "https://remote.example/meta.json", "type": "object" }""")]
+    [NotInParallel(nameof(SchemaRegistry))]
+    public async Task Compile_AReferenceOutsideTheSchema_IsRefusedBeforeAnythingIsFetched(string schema)
+    {
+        var fetched = new List<Uri>();
+        var previous = SchemaRegistry.Global.Fetch;
+        SchemaRegistry.Global.Fetch = (uri, _) =>
+        {
+            lock (fetched)
+            {
+                fetched.Add(uri);
+            }
+
+            return JsonSchema.FromText("""{ "type": "object" }""");
+        };
+        try
+        {
+            await Assert.That(() => PipelineSchemaCompiler.Compile(schema)).Throws<InvalidOperationException>();
+            await Assert.That(fetched).IsEmpty();
+        }
+        finally
+        {
+            SchemaRegistry.Global.Fetch = previous;
+        }
     }
 
     [Test]

@@ -3,16 +3,21 @@
 ## Unreleased
 
 - AB#9943 Fix: the deploy-time pipeline schema validation (`EnablePipelineSchemaValidation`) evaluates with
-  JsonSchema.Net and the MCP server's type dispatch (`PipelineSchemaCompiler`, ported from octo-mcp-service)
-  instead of NJsonSchema, which threw on a `$ref` between `$defs` entries, so every definition with a node that
-  has an enum or a nested record failed, and which never validated nodes inside control nodes. Every node list the
-  schema refers to `TransformationNode` is now followed, including Switch@1 cases and default with the SDK that
-  generates them that way. Findings name the node path (`/transformations/1/keys: ...`); strict node configurations such as Sort@1 and Take@1 are rejected for
-  a missing required setting or an unknown property (`docs/ck-method-service-handlers.md`). A finding never quotes a
-  value of the definition (`minimum`, `maximum`, `multipleOf` and the like name the keyword only), an adapter schema
-  that cannot be built or evaluated gives one fixed finding instead of an exception, and every definition is refused
-  against a schema that keeps a self-referencing union after the type dispatch (no SDK-generated schema does; the
-  MCP's `validate_pipeline_definition` still evaluates such a schema up to two levels of node lists).
+  JsonSchema.Net and the MCP server's type dispatch (`PipelineSchemaCompiler`, ported from octo-mcp-service) instead of
+  NJsonSchema, which threw on a `$ref` between `$defs` entries, so every definition with a node that has an enum or a
+  nested record failed, and which never validated nodes inside control nodes. Every node list the schema refers to
+  `TransformationNode` is now followed, including Switch@1 cases and default with the SDK that generates them that way.
+  Findings name the node path (`/transformations/1/keys: ...`); strict node configurations such as Sort@1 and Take@1 are
+  rejected for a missing required setting or an unknown property (`docs/ck-method-service-handlers.md`). A finding never
+  quotes a value of the definition (only keywords on an allow-list show the library's message, every other keyword is
+  named only; a property key longer than 64 characters is shown as its length, the key a `propertyNames` schema checked
+  is hidden), an adapter schema that cannot be built or evaluated, or that refers to a document outside itself, gives
+  one fixed finding naming only the exception type instead of an exception or a download, and every definition is
+  refused against a schema that keeps a self-referencing union after the type dispatch, applies a definition to itself
+  twice on the same part of the definition through any other keyword, or refers to itself without descending (no
+  SDK-generated schema does; the MCP's `validate_pipeline_definition` still evaluates such a schema up to two levels of
+  node lists). The failed branch of a union another branch satisfied is no finding next to an invalid node.
+  JsonSchema.Net is referenced directly (9.6.0).
 - AB#10362 New: a paused cron trigger has a state of its own, System.Communication 4.25.0 adds the `DeploymentState`
   value `Paused`. `PipelineTrigger.UndeployAll` sets the triggers `Paused`; only `DeployTriggers` and a data-flow
   deploy end the pause. A blueprint install or update, a tenant stop and a tenant start (also the controller

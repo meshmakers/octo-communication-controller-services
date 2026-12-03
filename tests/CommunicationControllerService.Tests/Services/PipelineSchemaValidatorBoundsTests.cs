@@ -1,14 +1,15 @@
 using System.Text;
+using System.Text.Json.Nodes;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
 
 namespace Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Services;
 
 /// <summary>
-///     AB#9667: the deploy-time schema validation reads a caller-supplied definition, so it must stay within bounded
+///     The deploy-time schema validation reads a caller-supplied definition, so it must stay within bounded
 ///     time and memory whatever the definition looks like, and refuse what is too large with a finding (never an
 ///     exception, never a crash of the controller). The schema is generator-shaped: a <c>oneOf</c> over every node
-///     schema, with nested <c>transformations</c> referring back to it (the shape that exhausted the MCP process in
-///     AB#9666).
+///     schema, with nested <c>transformations</c> referring back to it (the shape that once exhausted the MCP
+///     process).
 /// </summary>
 internal class PipelineSchemaValidatorBoundsTests
 {
@@ -47,7 +48,7 @@ internal class PipelineSchemaValidatorBoundsTests
         await Assert.That(findings[0]).Contains(limitText);
     }
 
-    // ===== nested If@1, the shape of AB#9666 ====================================
+    // ===== nested If@1 ==========================================================
 
     [Test]
     [Arguments(4)]
@@ -212,6 +213,43 @@ internal class PipelineSchemaValidatorBoundsTests
             var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
             var result = validator.Validate(definition.ToString(),
                 PipelineSchemaValidatorNodeTests.SchemaWithARecursiveConfigUnion);
+            return (result, GC.GetAllocatedBytesForCurrentThread() - allocatedBefore);
+        }).WaitAsync(RunawayGuard);
+
+        await Assert.That(findings).IsEquivalentTo([PipelineSchemaValidator.RecursiveUnionRefusal]);
+        await AssertBounded(allocated);
+    }
+
+    [Test]
+    [Arguments("""{ "allOf": [ { "properties": { "n": { "$ref": "#/$defs/Node" } } } ] }""")]
+    [Arguments("""{ "if": { "properties": { "n": { "$ref": "#/$defs/Node" } } }, "then": true }""")]
+    public async Task SelfReferenceAppliedTwicePerLevel_FiftyLevelChain_IsRefusedWithinBounds(string secondWayBack)
+    {
+        var node = JsonNode.Parse(secondWayBack)!.AsObject();
+        node["type"] = "object";
+        node["properties"] ??= new JsonObject();
+        node["properties"]!["n"] = new JsonObject { ["$ref"] = "#/$defs/Node" };
+        var schema = new JsonObject
+        {
+            ["type"] = "object",
+            ["properties"] = new JsonObject
+            {
+                ["transformations"] = new JsonObject
+                {
+                    ["type"] = "array", ["items"] = new JsonObject { ["$ref"] = "#/$defs/Node" }
+                }
+            },
+            ["$defs"] = new JsonObject { ["Node"] = node }
+        }.ToJsonString();
+        const int levels = 50;
+        var definition = "{ \"transformations\": [ " + string.Concat(Enumerable.Repeat("{ \"n\": ", levels)) + "{}" +
+                         new string('}', levels) + " ] }";
+        var validator = new PipelineSchemaValidator();
+
+        var (findings, allocated) = await Task.Run(() =>
+        {
+            var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+            var result = validator.Validate(definition, schema);
             return (result, GC.GetAllocatedBytesForCurrentThread() - allocatedBefore);
         }).WaitAsync(RunawayGuard);
 

@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
 
 namespace Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Services;
@@ -347,15 +348,119 @@ internal class PipelineSchemaValidatorNodeTests
     }
 
     [Test]
-    [Arguments("""{ "type": "object", "properties": """)]
-    [Arguments("""{ "type": "object", "properties": { "transformations": { "$ref": "https://schemas.invalid/none.json" } } }""")]
-    [Arguments("""{ "type": "object", "properties": { "transformations": { "$ref": "#/$defs/Missing" } } }""")]
-    public async Task BrokenAdapterSchema_GivesOneFixedFinding_NotAnException(string schema)
+    [Arguments("type", """{ "type": "integer" }""", "\"s3nt1nel-credential\"")]
+    [Arguments("enum", """{ "enum": ["a"] }""", "\"s3nt1nel-credential\"")]
+    [Arguments("const", """{ "const": "a" }""", "\"s3nt1nel-credential\"")]
+    [Arguments("minLength", """{ "minLength": 64 }""", "\"s3nt1nel-credential\"")]
+    [Arguments("maxLength", """{ "maxLength": 2 }""", "\"s3nt1nel-credential\"")]
+    [Arguments("pattern", """{ "pattern": "^a$" }""", "\"s3nt1nel-credential\"")]
+    [Arguments("minItems", """{ "minItems": 5 }""", "[\"s3nt1nel-credential\"]")]
+    [Arguments("maxItems", """{ "maxItems": 0 }""", "[\"s3nt1nel-credential\"]")]
+    [Arguments("uniqueItems", """{ "uniqueItems": true }""", "[\"s3nt1nel-credential\", \"s3nt1nel-credential\"]")]
+    [Arguments("contains", """{ "contains": { "type": "integer" } }""", "[\"s3nt1nel-credential\"]")]
+    [Arguments("minProperties", """{ "minProperties": 5 }""", """{ "k": "s3nt1nel-credential" }""")]
+    [Arguments("maxProperties", """{ "maxProperties": 0 }""", """{ "k": "s3nt1nel-credential" }""")]
+    [Arguments("required", """{ "required": ["zz"] }""", """{ "k": "s3nt1nel-credential" }""")]
+    [Arguments("dependentRequired", """{ "dependentRequired": { "k": ["zz"] } }""", """{ "k": "s3nt1nel-credential" }""")]
+    [Arguments("", """{ "properties": { "k": false } }""", """{ "k": "s3nt1nel-credential" }""")]
+    public async Task Findings_OfAKeywordWhoseMessageIsShown_NeverQuoteAValueOfTheDefinition(string keyword,
+        string constraint, string value)
+    {
+        await Assert.That(PipelineSchemaValidator.KeywordsWithAValueFreeMessage).Contains(keyword);
+
+        var errors = _validator.Validate($$"""{ "transformations": [ { "v": {{value}} } ] }""",
+            $$"""{ "properties": { "transformations": { "items": { "properties": { "v": {{constraint}} } } } } }""");
+
+        await Assert.That(errors).IsNotEmpty();
+        await Assert.That(errors.Any(e => e.Contains("s3nt1nel-credential"))).IsFalse();
+    }
+
+    [Test]
+    public async Task SchemaWithASelfReferenceThatNeverDescends_IsRefused_NotEvaluated()
+    {
+        var errors = _validator.Validate("""{ "transformations": [ { "type": "Take@1", "count": 1 } ] }""",
+            """{ "$ref": "#/$defs/A", "$defs": { "A": { "allOf": [ { "$ref": "#/$defs/B" } ] }, "B": { "$ref": "#/$defs/A" } } }""");
+
+        await Assert.That(errors).IsEquivalentTo([PipelineSchemaValidator.RecursiveUnionRefusal]);
+    }
+
+    [Test]
+    public async Task ValidNodesWithAUnion_NextToAnInvalidNode_GiveNoFindings()
+    {
+        var errors = _validator.Validate("""
+            { "transformations": [
+              { "type": "Take@1", "path": "$.items", "count": 3 },
+              { "type": "Sort@1", "path": "$.items", "keys": [ { "keyPath": "$.v", "direction": "Descending" } ] },
+              { "type": "Sort@1", "path": "$.items" } ] }
+            """, Schema);
+
+        await Assert.That(errors).IsNotEmpty();
+        await Assert.That(errors.All(e => e.StartsWith("/transformations/2"))).IsTrue();
+    }
+
+    [Test]
+    public async Task Findings_OfAKeywordOutsideTheShownList_NameTheKeywordOnly()
+    {
+        var errors = _validator.Validate("""{ "transformations": [ { "s3nt1nel-credential": 1 } ] }""",
+            """{ "properties": { "transformations": { "items": { "propertyNames": { "maxLength": 4 } } } } }""");
+
+        await Assert.That(errors).IsNotEmpty();
+        await Assert.That(errors).Contains("/transformations/0: Value does not satisfy the schema keyword 'propertyNames'");
+        await Assert.That(errors.Any(e => e.Contains("s3nt1nel-credential"))).IsFalse();
+        await Assert.That(PipelineSchemaValidator.KeywordsWithAValueFreeMessage).DoesNotContain("propertyNames");
+    }
+
+    [Test]
+    public async Task UnknownProperty_IsNamedInTheLocation_UpToTheLengthLimit()
+    {
+        var longKey = new string('k', PipelineSchemaValidator.MaxLocationSegmentLength + 16);
+        var limitKey = new string('l', PipelineSchemaValidator.MaxLocationSegmentLength);
+        var errors = _validator.Validate(Pipeline($$"""
+            { "type": "Take@1", "count": 1, "limit": 5, "{{limitKey}}": 1, "{{longKey}}": 1, "tab\tkey": 1 }
+            """), Schema);
+
+        await Assert.That(errors.Any(e => e.StartsWith("/transformations/1/limit:"))).IsTrue();
+        await Assert.That(errors.Any(e => e.StartsWith($"/transformations/1/{limitKey}:"))).IsTrue();
+        await Assert.That(errors.Any(e =>
+            e.StartsWith($"/transformations/1/<{PipelineSchemaValidator.MaxLocationSegmentLength + 16} characters>:")))
+            .IsTrue();
+        await Assert.That(errors.Any(e => e.StartsWith("/transformations/1/tab\\u0009key:"))).IsTrue();
+        await Assert.That(errors.Any(e => e.Contains(longKey) || e.Contains('\t'))).IsFalse();
+    }
+
+    [Test]
+    [Arguments("/transformations/0/s3nt1nel-credential", "/properties/transformations/items/propertyNames",
+        "/transformations/0/<property name>")]
+    [Arguments("/transformations/0/propertyNames", "/properties/transformations/items/properties/propertyNames/type",
+        "/transformations/0/propertyNames")]
+    [Arguments("", "", "/")]
+    public async Task Location_HidesTheNameAPropertyNamesSchemaEvaluated(string instance, string evaluationPath,
+        string expected)
+    {
+        await Assert.That(PipelineSchemaValidator.Location(instance, evaluationPath)).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments("""{ "type": "object", "properties": """, null)]
+    [Arguments("""{ "type": "object", "properties": { "transformations": { "$ref": "https://schemas.invalid/none.json" } } }""",
+        "InvalidOperationException")]
+    [Arguments("""{ "type": "object", "properties": { "transformations": { "$ref": "#/$defs/Missing" } } }""", null)]
+    public async Task BrokenAdapterSchema_GivesOneFixedFindingNamingTheCauseType_NotAnException(string schema,
+        string? causeType)
     {
         var errors = _validator.Validate("""{ "transformations": [ { "type": "Take@1", "count": 1 } ] }""", schema);
 
         await Assert.That(errors).Count().IsEqualTo(1);
-        await Assert.That(errors[0]).IsEqualTo(PipelineSchemaValidator.SchemaNotEvaluableFinding);
+        await Assert.That(Regex.IsMatch(errors[0],
+            @"^/: The adapter's pipeline schema could not be evaluated \(\w+Exception\), so the definition cannot be validated against it\.$"))
+            .IsTrue();
+        if (causeType is not null)
+        {
+            await Assert.That(errors[0]).Contains($"({causeType})");
+        }
+
+        await Assert.That(errors[0]).DoesNotContain("schemas.invalid");
+        await Assert.That(errors[0]).DoesNotContain("Missing");
     }
 
     [Test]

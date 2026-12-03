@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Json.Pointer;
 using Json.Schema;
 using Meshmakers.Octo.Communication.Contracts.Serialization;
 
@@ -29,27 +30,45 @@ internal interface IPipelineSchemaValidator
 internal class PipelineSchemaValidator : IPipelineSchemaValidator
 {
     /// <summary>
-    ///     The refusal of every definition against a schema that keeps a self-referencing union after the type dispatch:
-    ///     its evaluation costs time and memory exponential in the nesting and multiplied by the number of nodes, so no
-    ///     depth limit bounds it.
+    ///     The refusal of every definition against a schema that keeps a self-referencing union after the type dispatch,
+    ///     or applies a definition to itself twice on the same part of the definition: its evaluation costs time and
+    ///     memory exponential in the nesting and multiplied by the number of nodes, so no depth limit bounds it.
     /// </summary>
     internal static readonly string RecursiveUnionRefusal = PipelineDefinitionLimits.Refusal(
-        "The adapter's pipeline schema has a self-referencing union that cannot be evaluated in bounded time; no " +
-        "definition is validated against it.");
+        "The adapter's pipeline schema refers back to a definition more than once per level (a self-referencing " +
+        "union or a repeated self-reference), so it cannot be evaluated in bounded time; no definition is validated " +
+        "against it.");
 
     /// <summary>The finding of an invalid definition whose evaluation named no failing keyword.</summary>
     internal const string NoDetailFinding = "/: The definition does not match the adapter's pipeline schema.";
 
-    /// <summary>The finding when the adapter's pipeline schema cannot be built or evaluated.</summary>
-    internal const string SchemaNotEvaluableFinding =
-        "/: The adapter's pipeline schema could not be evaluated, so the definition cannot be validated against it.";
+    /// <summary>
+    ///     The finding when the adapter's pipeline schema cannot be built or evaluated. It names the exception type, so
+    ///     an operator can tell the cause, and never its message, which can quote a value.
+    /// </summary>
+    internal static string SchemaNotEvaluableFinding(Exception cause) =>
+        $"/: The adapter's pipeline schema could not be evaluated ({cause.GetType().Name}), so the definition cannot " +
+        "be validated against it.";
 
-    // Keywords whose JsonSchema.Net message quotes the value of the definition ("[[received]] should be at least ...",
-    // "Value does not match format [[format]]: [[detail]]"): their finding names the keyword only.
-    private static readonly HashSet<string> KeywordsQuotingTheValue = new(StringComparer.Ordinal)
-    {
-        "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "format"
-    };
+    /// <summary>
+    ///     Keywords whose JsonSchema.Net message quotes no value and no property name of the definition, only the
+    ///     schema's own values ("Value should be at most 2 characters", "Required properties [...] are not present";
+    ///     the empty keyword is a <c>false</c> schema). Every other keyword's finding names the keyword only: the
+    ///     messages of <c>minimum</c>, <c>multipleOf</c> and the like quote the number, <c>propertyNames</c> quotes the
+    ///     property names, and a keyword a library update adds or changes is covered the same way.
+    /// </summary>
+    internal static readonly IReadOnlySet<string> KeywordsWithAValueFreeMessage =
+        new HashSet<string>(StringComparer.Ordinal)
+        {
+            "", "type", "enum", "const", "required", "dependentRequired", "minLength", "maxLength", "pattern",
+            "minItems", "maxItems", "uniqueItems", "contains", "minProperties", "maxProperties"
+        };
+
+    /// <summary>
+    ///     The longest property name a finding's location shows; a longer one is replaced by its length. Property names
+    ///     are named in a location because a finding must say which property is unknown or wrong.
+    /// </summary>
+    internal const int MaxLocationSegmentLength = 64;
 
     /// <inheritdoc />
     public IReadOnlyList<string> Validate(string pipelineDefinition, string pipelineSchemaJson)
@@ -92,9 +111,9 @@ internal class PipelineSchemaValidator : IPipelineSchemaValidator
         {
             compiled = PipelineSchemaCompiler.Compile(pipelineSchemaJson);
         }
-        catch (Exception)
+        catch (Exception e)
         {
-            return [SchemaNotEvaluableFinding];
+            return [SchemaNotEvaluableFinding(e)];
         }
 
         if (compiled.RecursiveUnions)
@@ -122,9 +141,9 @@ internal class PipelineSchemaValidator : IPipelineSchemaValidator
             {
                 validationErrors = Evaluate(compiled.Schema, document.RootElement);
             }
-            catch (Exception)
+            catch (Exception e)
             {
-                return [SchemaNotEvaluableFinding];
+                return [SchemaNotEvaluableFinding(e)];
             }
         }
 
@@ -144,7 +163,9 @@ internal class PipelineSchemaValidator : IPipelineSchemaValidator
     ///     <c>&lt;instance location&gt;: &lt;message&gt;</c>. As in the MCP server's <c>PipelineSchemaEvaluator</c>, except
     ///     that applicators (<c>properties</c>, <c>items</c>, <c>$ref</c>, <c>allOf</c>, ...) add no summary on every
     ///     level above a failing keyword, which also keeps the allocation of a definition with many invalid nodes
-    ///     within the budget. An invalid definition always yields at least one finding.
+    ///     within the budget. A failing keyword below a union that passed is no finding: the failed branch of an
+    ///     <c>anyOf</c> or <c>oneOf</c> that another branch satisfied (<c>countPath</c> of a Take@1 that sets
+    ///     <c>count</c>) does not make the definition invalid. An invalid definition always yields at least one finding.
     /// </summary>
     private static List<string> Evaluate(JsonSchema schema, JsonElement definition)
     {
@@ -155,25 +176,65 @@ internal class PipelineSchemaValidator : IPipelineSchemaValidator
 
         var details = schema.Evaluate(definition,
             new EvaluationOptions { OutputFormat = OutputFormat.List, IncludeApplicatorErrors = false });
+        var passedBranches = new List<(JsonPointer Union, JsonPointer Instance)>();
+        foreach (var unit in details.Details ?? [])
+        {
+            if (unit.IsValid && IsUnionBranch(unit.EvaluationPath) && unit.EvaluationPath.GetParent() is { } union)
+            {
+                passedBranches.Add((union, unit.InstanceLocation));
+            }
+        }
+
         var findings = new List<string>();
         foreach (var detail in details.Details ?? [])
         {
-            if (detail.Errors is null || IsInsideIf(detail.EvaluationPath.ToString()))
+            if (detail.Errors is null || IsInsideIf(detail.EvaluationPath.ToString()) ||
+                IsInAPassedUnion(detail.EvaluationPath, detail.InstanceLocation, passedBranches))
             {
                 continue;
             }
 
-            var instance = detail.InstanceLocation.ToString();
+            var instance = Location(detail.InstanceLocation.ToString(), detail.EvaluationPath.ToString());
             foreach (var (keyword, message) in detail.Errors)
             {
-                var text = KeywordsQuotingTheValue.Contains(keyword)
-                    ? $"Value does not satisfy the schema keyword '{keyword}'"
-                    : message;
-                findings.Add($"{(instance.Length == 0 ? "/" : instance)}: {text}");
+                var text = KeywordsWithAValueFreeMessage.Contains(keyword)
+                    ? message
+                    : $"Value does not satisfy the schema keyword '{keyword}'";
+                findings.Add($"{instance}: {text}");
             }
         }
 
         return findings.Count > 0 ? findings : [NoDetailFinding];
+    }
+
+    // True when the path ends in a branch of an anyOf or oneOf keyword (not a property of that name).
+    private static bool IsUnionBranch(JsonPointer evaluationPath)
+    {
+        var count = evaluationPath.SegmentCount;
+        if (count < 2 || !(evaluationPath[count - 2] == "anyOf" || evaluationPath[count - 2] == "oneOf"))
+        {
+            return false;
+        }
+
+        return count < 3 || !(evaluationPath[count - 3] == "properties" ||
+                              evaluationPath[count - 3] == "patternProperties" ||
+                              evaluationPath[count - 3] == "dependentSchemas");
+    }
+
+    // True when the unit lies below a union one of whose branches passed at or above its instance location.
+    private static bool IsInAPassedUnion(JsonPointer evaluationPath, JsonPointer instanceLocation,
+        List<(JsonPointer Union, JsonPointer Instance)> passedBranches)
+    {
+        foreach (var (union, instance) in passedBranches)
+        {
+            if (evaluationPath.SegmentCount > union.SegmentCount && evaluationPath.StartsWith(union) &&
+                instanceLocation.StartsWith(instance))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -182,12 +243,50 @@ internal class PipelineSchemaValidator : IPipelineSchemaValidator
     ///     node union fails the <c>if</c> of every node type but the node's own). A property named <c>if</c>
     ///     (<c>/properties/if</c>) is not the keyword.
     /// </summary>
-    internal static bool IsInsideIf(string evaluationPath)
+    internal static bool IsInsideIf(string evaluationPath) => IsInsideKeyword(evaluationPath, "if");
+
+    /// <summary>
+    ///     The instance location of a finding as shown: <c>/</c> for the root, every property name longer than
+    ///     <see cref="MaxLocationSegmentLength" /> replaced by <c>&lt;N characters&gt;</c>, control characters escaped,
+    ///     and the property name a <c>propertyNames</c> subschema evaluated (the last segment, a value of the
+    ///     definition in that keyword) replaced by <c>&lt;property name&gt;</c>.
+    /// </summary>
+    internal static string Location(string instanceLocation, string evaluationPath)
+    {
+        if (instanceLocation.Length == 0)
+        {
+            return "/";
+        }
+
+        var segments = instanceLocation.Split('/');
+        var shown = new List<string>(segments.Length);
+        for (var i = 1; i < segments.Length; i++)
+        {
+            var segment = segments[i];
+            if (i == segments.Length - 1 && IsInsideKeyword(evaluationPath, "propertyNames"))
+            {
+                shown.Add("<property name>");
+            }
+            else if (segment.Length > MaxLocationSegmentLength)
+            {
+                shown.Add($"<{segment.Length} characters>");
+            }
+            else
+            {
+                shown.Add(string.Concat(segment.Select(c => char.IsControl(c) ? $"\\u{(int)c:x4}" : c.ToString())));
+            }
+        }
+
+        return "/" + string.Join('/', shown);
+    }
+
+    // True when a segment of the evaluation path is the keyword, not a property or definition of that name.
+    private static bool IsInsideKeyword(string evaluationPath, string keyword)
     {
         var segments = evaluationPath.Split('/');
         for (var i = 1; i < segments.Length; i++)
         {
-            if (segments[i] == "if" && segments[i - 1] is not ("properties" or "patternProperties" or "$defs" or
+            if (segments[i] == keyword && segments[i - 1] is not ("properties" or "patternProperties" or "$defs" or
                     "definitions" or "dependentSchemas"))
             {
                 return true;
