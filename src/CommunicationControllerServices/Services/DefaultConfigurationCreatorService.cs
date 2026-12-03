@@ -36,6 +36,7 @@ internal class DefaultConfigurationCreatorService(
     FailedTenantRegistry failedTenantRegistry,
     TenantSetupRetryTracker tenantSetupRetryTracker,
     ICommunicationEventService communicationEventService,
+    IWorkloadHostnameIndexRefreshSignal hostnameIndexRefreshSignal,
     IBlueprintService blueprintService,
     IEnumerable<IBlueprintEmbeddedSource> embeddedBlueprintSources)
     : DefaultConfigurationCreatorServiceStandardized(logger, systemContext, createIdentityDataCommandClient,
@@ -393,6 +394,7 @@ internal class DefaultConfigurationCreatorService(
 
     protected override async Task OnTenantRetrySucceededAsync(string tenantId)
     {
+        hostnameIndexRefreshSignal.RequestRefresh($"tenant '{tenantId}' started by the setup retry loop");
         await communicationEventService.StoreInformationEventAsync(tenantId,
             "Tenant startup retry succeeded.");
     }

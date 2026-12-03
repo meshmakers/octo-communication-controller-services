@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- AB#10364 Fix: a tenant that the tenant setup retry loop starts after the activator's 2 min warmup window is in the
+  hostname index within seconds instead of after the next regular refresh (`ActivatorHostnameRefreshIntervalMinutes`,
+  default 5 min), so its hibernated OnDemand workloads can be woken. The retry success asks the index for a refresh
+  through a coalescing signal; the refresh runs in the index's own loop, with the same timeout and never next to
+  another one. With the activator disabled nothing is indexed, as before (`docs/startup-and-readiness.md`).
 - AB#10400 Fix (hostname guard): the per-adapter-type hosts `adapter-<type>.<platform domain>` (`adapter-finapi`,
   `adapter-eda`; one `/<tenantId>` ingress path per tenant, AB#5300 layout) are shared adapter hosts again, with the
   rules of `adapter.<platform domain>`: reserved for Adapters, a non-adapter (application, pool) is refused there at

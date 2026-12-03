@@ -55,6 +55,17 @@ internal class TenantSetupRetryWiringTests
         await Assert.That(_tracker.Snapshot().Single().Attempts).IsEqualTo(2);
     }
 
+    [Test]
+    public async Task SucceededRetry_RequestsAHostnameIndexRefresh()
+    {
+        var refreshSignal = Substitute.For<IWorkloadHostnameIndexRefreshSignal>();
+        var creator = new RetrySucceededProbe(refreshSignal, _systemContext, _tracker);
+
+        await creator.ReportRetrySucceededAsync(TenantId);
+
+        refreshSignal.Received(1).RequestRefresh(Arg.Is<string>(reason => reason.Contains(TenantId)));
+    }
+
     private DefaultConfigurationCreatorService CreateSut() => new(
         NullLogger<DefaultConfigurationCreatorService>.Instance,
         Substitute.For<IDiagnosticsService>(),
@@ -72,6 +83,34 @@ internal class TenantSetupRetryWiringTests
         new FailedTenantRegistry(),
         _tracker,
         Substitute.For<ICommunicationEventService>(),
+        Substitute.For<IWorkloadHostnameIndexRefreshSignal>(),
         Substitute.For<IBlueprintService>(),
         Array.Empty<IBlueprintEmbeddedSource>());
+
+    private sealed class RetrySucceededProbe(
+        IWorkloadHostnameIndexRefreshSignal refreshSignal,
+        ISystemContext systemContext,
+        TenantSetupRetryTracker tracker) : DefaultConfigurationCreatorService(
+        NullLogger<DefaultConfigurationCreatorService>.Instance,
+        Substitute.For<IDiagnosticsService>(),
+        Microsoft.Extensions.Options.Options.Create(new CommunicationControllerOptions()),
+        Substitute.For<ITriggerManagementService>(),
+        Substitute.For<INotificationScheduleService>(),
+        Substitute.For<ICommandClient<CreateIdentityDataCommandRequest>>(),
+        systemContext,
+        Substitute.For<IDeploymentSiteService>(),
+        Substitute.For<IAdapterCachePublish>(),
+        Substitute.For<IAdapterService>(),
+        Substitute.For<IPipelineServiceAccountProvisioningService>(),
+        Substitute.For<IAdapterPoolMirrorProvisioningService>(),
+        Substitute.For<ISecretDefaultProvisioningService>(),
+        new FailedTenantRegistry(),
+        tracker,
+        Substitute.For<ICommunicationEventService>(),
+        refreshSignal,
+        Substitute.For<IBlueprintService>(),
+        Array.Empty<IBlueprintEmbeddedSource>())
+    {
+        public Task ReportRetrySucceededAsync(string tenantId) => OnTenantRetrySucceededAsync(tenantId);
+    }
 }

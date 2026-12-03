@@ -128,6 +128,7 @@ internal sealed class EnsureSecretDefaultsAsyncTests
         new FailedTenantRegistry(),
         new TenantSetupRetryTracker(),
         eventService,
+        Substitute.For<IWorkloadHostnameIndexRefreshSignal>(),
         Substitute.For<IBlueprintService>(),
         Array.Empty<IBlueprintEmbeddedSource>())
     {

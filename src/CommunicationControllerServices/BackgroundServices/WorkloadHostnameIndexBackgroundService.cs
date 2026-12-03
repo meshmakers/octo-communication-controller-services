@@ -6,7 +6,7 @@ using NLog;
 namespace Meshmakers.Octo.Backend.CommunicationControllerServices.BackgroundServices;
 
 /// <summary>
-/// Keeps the HTTP activator's hostname index fresh (AB#4923).
+/// Keeps the HTTP activator's hostname index fresh.
 ///
 /// The index is what lets the activator attribute an inbound request to a workload from nothing but
 /// its Host header. It is built once at startup and rebuilt on this interval, which covers workloads
@@ -18,7 +18,7 @@ namespace Meshmakers.Octo.Backend.CommunicationControllerServices.BackgroundServ
 /// until the first tick.
 ///
 /// That immediate build usually finds nothing, because tenants reach the adapter cache a moment
-/// after the host starts (observed on test-2: "rebuilt with 0 entries" at startup). So the service
+/// after the host starts ("rebuilt with 0 entries" at startup). So the service
 /// polls every <see cref="WarmupInterval"/> for the first <see cref="WarmupWindow"/> before settling
 /// on the configured interval — otherwise every controller restart leaves hibernated workloads
 /// unreachable for a full refresh interval.
@@ -27,11 +27,17 @@ namespace Meshmakers.Octo.Backend.CommunicationControllerServices.BackgroundServ
 /// first build and the warmup window wait for the end of the pass: started at the bind, the window could run
 /// out while tenants are still starting, and a tenant started after its last poll would miss the index until
 /// the first regular refresh. No request reaches the activator during the pass (readiness is false).
+///
+/// A tenant whose start failed and that the tenant setup retry loop starts later, after the warmup window, asks for a
+/// refresh through <see cref="IWorkloadHostnameIndexRefreshSignal"/>. That refresh runs in this loop like every
+/// other, so it has the same timeout and never runs next to another one.
 /// </summary>
 internal class WorkloadHostnameIndexBackgroundService(
     IWorkloadHostnameIndex hostnameIndex,
     IOptions<CommunicationControllerOptions> options,
-    ITenantInitializationGate initializationGate) : BackgroundService
+    ITenantInitializationGate initializationGate,
+    IWorkloadHostnameIndexRefreshSignal refreshSignal,
+    TimeProvider timeProvider) : BackgroundService
 {
     /// <summary>Refresh cadence while the host is still starting up.</summary>
     internal static readonly TimeSpan WarmupInterval = TimeSpan.FromSeconds(15);
@@ -58,8 +64,8 @@ internal class WorkloadHostnameIndexBackgroundService(
             return;
         }
 
-        var interval =TimeSpan.FromMinutes(Math.Max(1, options.Value.ActivatorHostnameRefreshIntervalMinutes));
-        var warmupUntil = DateTime.UtcNow + WarmupWindow;
+        var interval = TimeSpan.FromMinutes(Math.Max(1, options.Value.ActivatorHostnameRefreshIntervalMinutes));
+        var warmupUntil = timeProvider.GetUtcNow() + WarmupWindow;
         Logger.Info("HTTP activator hostname index starting with a refresh interval of {IntervalMinutes} minute(s)",
             interval.TotalMinutes);
 
@@ -92,7 +98,8 @@ internal class WorkloadHostnameIndexBackgroundService(
 
             try
             {
-                await Task.Delay(DateTime.UtcNow < warmupUntil ? WarmupInterval : interval, stoppingToken);
+                var wait = timeProvider.GetUtcNow() < warmupUntil ? WarmupInterval : interval;
+                await refreshSignal.WaitForRefreshAsync(wait, stoppingToken);
             }
             catch (OperationCanceledException)
             {
