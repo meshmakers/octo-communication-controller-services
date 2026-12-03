@@ -591,6 +591,28 @@ internal class TriggerManagementService(
         }
     }
 
+    /// <summary>
+    ///     Unlike the tenant-wide and the selected deploy, a deploy of pipelines removes no schedule first, so a trigger that
+    ///     ran with a valid cron would keep its recurring sends. With an invalid cron they are cancelled for every pipeline of
+    ///     the trigger before it reads Error, so Error means that nothing of it runs.
+    /// </summary>
+    private async Task UnscheduleAndThrowIfCronExpressionIsInvalidAsync(string scheduleGroup,
+        RtPipelineTrigger pipelineTrigger, IEnumerable<RtPipeline> triggeredPipelines)
+    {
+        if (PipelineTriggerCron.IsValid(pipelineTrigger.CronExpression, out _))
+        {
+            return;
+        }
+
+        foreach (var triggeredPipeline in triggeredPipelines)
+        {
+            await CancelUnusedRoutesAsync(scheduleGroup, pipelineTrigger, triggeredPipeline,
+                PipelineRoute, LeaseRoute, WakeRoute);
+        }
+
+        ThrowIfCronExpressionIsInvalid(pipelineTrigger);
+    }
+
     private async Task ScheduleTriggerAsync(string tenantId, string scheduleGroup, RtPipelineTrigger pipelineTrigger,
         IEnumerable<RtPipeline> triggeredPipelines)
     {
@@ -705,7 +727,8 @@ internal class TriggerManagementService(
             {
                 try
                 {
-                    ThrowIfCronExpressionIsInvalid(pipelineTrigger);
+                    await UnscheduleAndThrowIfCronExpressionIsInvalidAsync(scheduleGroup, pipelineTrigger,
+                        triggeredPipelines);
                     await ScheduleTriggerAsync(tenantId, scheduleGroup, pipelineTrigger,
                         triggeredPipelines.Where(pipeline => pipelineRtIds.Contains(pipeline.RtId)));
                 }

@@ -51,7 +51,8 @@ only the pipelines whose definition changed). Deliberate limits:
   their own error events, the others have their jobs. The controller checks a trigger's cron with the rules of the
   scheduler in bot-services (Hangfire's parser Cronos: five fields, or six with seconds first) before it schedules
   it, because the scheduler refuses an invalid cron only after the controller sent it; such a trigger is not sent and
-  does not count as a scheduling attempt. When every trigger that tried to schedule fails, it counts as
+  does not count as a scheduling attempt. Its earlier jobs do not keep running: the rebuild removed them with the
+  schedule group, and `DeployDataFlow` cancels them for every pipeline of the trigger before the trigger reads `Error`. When every trigger that tried to schedule fails, it counts as
   a failed rebuild and is retried. The tenant events written around the rebuild (the refresh's information event, the schedule's success and
   summary events) are best effort: when the event store refuses one, it is logged and neither skips the reschedule
   nor counts as a failed rebuild.

@@ -280,6 +280,58 @@ internal class PipelineScheduleTests : TriggerManagementServiceTestsBase
             _otherFlowTrigger.RtId, RtDeploymentStateEnum.Deployed);
     }
 
+    [Test]
+    public async Task SchedulePipelinesAsync_ScheduledTriggerEditedToAnInvalidCron_HasNoRecurringJobLeft()
+    {
+        var editedTrigger = RtEntityCreator.CreatePipelineTrigger("not a cron");
+        var pipelineOutsideTheDeployedFlow = RtEntityCreator.CreatePipeline();
+        ArrangeTriggers((editedTrigger, [_deployedFlowPipeline, pipelineOutsideTheDeployedFlow]),
+            (_otherFlowTrigger, [_otherFlowPipeline]));
+
+        await Assert.That(async () => await TriggerManagementService.SchedulePipelinesAsync(TenantId,
+                [_deployedFlowPipeline.RtId, _otherFlowPipeline.RtId]))
+            .Throws<TriggerManagementServiceException>();
+
+        using var _ = Assert.Multiple();
+        await AssertTheInvalidCronTriggerIsInErrorAndUnscheduledAsync(editedTrigger);
+        foreach (var triggeredPipeline in new[] { _deployedFlowPipeline, pipelineOutsideTheDeployedFlow })
+        {
+            foreach (var route in new[] { "pipeline", "lease", "wake" })
+            {
+                await DistributionEventHubService.Received(1).CancelScheduledRecurringSendAsync(
+                    $"{editedTrigger.RtId}-{route}-{triggeredPipeline.RtId}", ScheduleGroup);
+            }
+        }
+
+        await DistributionEventHubService.DidNotReceive().CancelScheduledRecurringSendAsync(
+            PipelineJobId(_otherFlowTrigger, _otherFlowPipeline), Arg.Any<string>());
+        await DistributionEventHubService.Received(1).ScheduleRecurringSendAsync(
+            Arg.Any<PipelineTriggerSchedule>(), Arg.Any<string>(),
+            Arg.Is<RecurringSchedulingOptions>(options =>
+                options.ScheduleId == PipelineJobId(_otherFlowTrigger, _otherFlowPipeline)));
+        await CommunicationRepository.Received(1).SetPipelineTriggerDeploymentStateAsync(TenantId,
+            _otherFlowTrigger.RtId, RtDeploymentStateEnum.Deployed);
+    }
+
+    [Test]
+    public async Task UpdateScheduleAsync_BlueprintRefreshOfATriggerEditedToAnInvalidCron_RemovesItsJobsWithTheGroup()
+    {
+        var editedTrigger = RtEntityCreator.CreatePipelineTrigger("not a cron");
+        ArrangeTriggers((editedTrigger, [_deployedFlowPipeline]), (_otherFlowTrigger, [_otherFlowPipeline]));
+
+        await Assert.That(async () =>
+                await TriggerManagementService.UpdateScheduleAsync(TenantId, new HashSet<OctoObjectId>()))
+            .Throws<TriggerManagementServiceException>();
+
+        using var _ = Assert.Multiple();
+        await RemoveRecurringJobsCommandClient.Received(1).GetResponseWithRetry<GenericCommandResponse>(
+            Arg.Is<RemoveRecurringJobsByScheduleGroupRequest>(request => request.ScheduleGroup == ScheduleGroup),
+            Arg.Any<int>(), Arg.Any<TimeSpan?>(), Arg.Any<CancellationToken>(), Arg.Any<TimeSpan?>());
+        await AssertTheInvalidCronTriggerIsInErrorAndUnscheduledAsync(editedTrigger);
+        await CommunicationRepository.Received(1).SetPipelineTriggerDeploymentStateAsync(TenantId,
+            _otherFlowTrigger.RtId, RtDeploymentStateEnum.Deployed);
+    }
+
     private async Task AssertTheInvalidCronTriggerIsInErrorAndUnscheduledAsync(RtPipelineTrigger invalidCronTrigger)
     {
         await DistributionEventHubService.DidNotReceive().ScheduleRecurringSendAsync(
