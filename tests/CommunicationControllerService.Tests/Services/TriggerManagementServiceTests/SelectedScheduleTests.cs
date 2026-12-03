@@ -92,7 +92,7 @@ internal class SelectedScheduleTests : TriggerManagementServiceTestsBase
             new PipelineTriggerSelection(PipelineRtId: _pA.RtId.ToString()));
 
         await AssertScheduledOnly(_tA1, _pA);
-        // as the tenant-wide deploy (AB#10359): a disabled trigger is Undeployed, never Pending (= paused)
+        // as the tenant-wide deploy (AB#10359): a disabled trigger is Undeployed, never Paused
         await AssertStateWrites(deployed: [_tA1], pending: [_tA1], undeployed: [_tA2]);
         await AssertTenantGroupNeverRemoved();
         await DistributionEventHubService.DidNotReceive().CancelScheduledRecurringSendAsync(
@@ -155,7 +155,7 @@ internal class SelectedScheduleTests : TriggerManagementServiceTestsBase
                 new PipelineTriggerSelection(TriggerRtIds: [_tB.RtId.ToString()])))
             .Throws<TriggerManagementServiceException>();
 
-        // Paused would read as paused (AB#10359) while the job still runs: the state before the call comes back
+        // Paused would claim a pause (AB#10359) while the job still runs: the state before the call comes back
         Received.InOrder(() =>
         {
             CommunicationRepository.SetPipelineTriggerDeploymentStateAsync(TenantId, _tB.RtId,

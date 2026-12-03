@@ -970,7 +970,7 @@ internal class TriggerManagementService(
                     }
                 }
 
-                // every send of the trigger is cancelled: Pending (or the disabled state) is true
+                // every send of the trigger is cancelled: the state set above (Paused, Pending or Undeployed) is true
                 partlyCancelledTrigger = null;
             }
 
@@ -979,12 +979,12 @@ internal class TriggerManagementService(
         }
         catch (Exception e)
         {
-            // as the tenant-wide removal: a trigger left Pending would read as paused (AB#10359) while its job still runs,
+            // as the tenant-wide removal: a trigger left Paused would read as paused (AB#10359) while its job still runs,
             // so the triggers no cancel of which returned yet get their state back
             await RestoreTriggerStatesAsync(tenantId, statesBeforeRemoval);
             if (partlyCancelledTrigger is { } partlyCancelled)
             {
-                // some of its sends may still fire, others are gone: neither Deployed nor Pending is true (as AB#10167)
+                // some of its sends may still fire, others are gone: neither Deployed nor Paused is true (as AB#10167)
                 await SetTriggerStateBestEffortAsync(tenantId, partlyCancelled, RtDeploymentStateEnum.Error);
                 await StoreScheduleEventBestEffortAsync(tenantId, () => eventService.StoreErrorEventAsync(tenantId,
                     $"Trigger '{partlyCancelled}' was only partly removed from the schedule: {e.Message}"));
