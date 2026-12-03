@@ -27,6 +27,9 @@ internal class PipelineTriggerCronTests
     [Arguments("0 30 2 * * *")]
     [Arguments("0 15 2 * * *")]
     [Arguments("30 0 8 ? * MON-FRI")]
+    [Arguments("@daily")]
+    [Arguments("@hourly")]
+    [Arguments("@weekly")]
     public async Task ShippedOrStandardExpression_IsValid(string cronExpression)
     {
         await Assert.That(PipelineTriggerCron.IsValid(cronExpression, out _)).IsTrue();
@@ -38,7 +41,7 @@ internal class PipelineTriggerCronTests
     [Arguments("   ")]
     [Arguments("* * * *")]
     [Arguments("0 0 12 * * ? 2026")]
-    [Arguments("@daily")]
+    [Arguments("@foo")]
     [Arguments("61 * * * *")]
     [Arguments("0 0 25 * * *")]
     [Arguments("* * 32 * *")]

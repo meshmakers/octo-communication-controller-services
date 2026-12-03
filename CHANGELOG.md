@@ -6,13 +6,15 @@
   expression with a year) reads `Error` with an error event naming the trigger and its cron, instead of `Deployed`.
   The schedule is sent asynchronously and bot-services refused it without the controller seeing it. The controller
   now checks the cron before scheduling with the rules of the scheduler (Hangfire 1.8.25 parses with Cronos 0.11.1,
-  now a direct reference: five fields, or six with seconds first), on every scheduling path (`DeployTriggers`,
-  selected deploy, tenant start, `DeployDataFlow`, blueprint refresh). The tenant's other triggers are still
-  scheduled, and an invalid cron does not count as a scheduling attempt, so it never makes a blueprint rebuild count
-  as failed and retried (`docs/blueprint-update-and-seeded-pipelines.md`). A trigger that already ran with a valid
-  cron and is edited to an invalid one has no recurring job left once it reads `Error`: `DeployDataFlow` cancels its
-  pipeline, lease-queue and co-wake jobs for every pipeline of the trigger (the other paths remove its jobs before
-  they schedule).
+  now a direct reference: five fields, or six with seconds first, or a macro such as `@daily`, which Hangfire passes
+  to Cronos without counting fields), on every scheduling path (`DeployTriggers`, selected deploy, tenant start,
+  `DeployDataFlow`, blueprint refresh). The tenant's other triggers are still scheduled, and an invalid cron does not
+  count as a scheduling attempt, so it never makes a blueprint rebuild count as failed and retried
+  (`docs/blueprint-update-and-seeded-pipelines.md`). A trigger that already ran with a valid cron and is edited to an
+  invalid one reads `Error`, and its recurring jobs are removed first: `DeployDataFlow` cancels its pipeline,
+  lease-queue and co-wake jobs for every pipeline it triggers and every pipeline of its data flow, so also one
+  detached from it since its last deploy (the other paths remove its jobs before they schedule). No job is left only
+  when every cancel succeeds; a failed cancel leaves the trigger `Error` with that failure in its error event.
 - AB#10400 Fix (hostname guard): the per-adapter-type hosts `adapter-<type>.<platform domain>` (`adapter-finapi`,
   `adapter-eda`; one `/<tenantId>` ingress path per tenant, AB#5300 layout) are shared adapter hosts again, with the
   rules of `adapter.<platform domain>`: reserved for Adapters, a non-adapter (application, pool) is refused there at

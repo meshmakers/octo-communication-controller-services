@@ -593,10 +593,12 @@ internal class TriggerManagementService(
 
     /// <summary>
     ///     Unlike the tenant-wide and the selected deploy, a deploy of pipelines removes no schedule first, so a trigger that
-    ///     ran with a valid cron would keep its recurring sends. With an invalid cron they are cancelled for every pipeline of
-    ///     the trigger before it reads Error, so Error means that nothing of it runs.
+    ///     ran with a valid cron would keep its recurring sends. With an invalid cron they are cancelled before it reads Error,
+    ///     for the pipelines it triggers now and every pipeline of its data flow (as <see cref="RemoveSelectedSchedulesAsync" />),
+    ///     so a job of a pipeline detached from it since its last deploy is cancelled too. Only when every cancel succeeds does
+    ///     nothing of it run; a failed cancel leaves it Error with that failure in its event.
     /// </summary>
-    private async Task UnscheduleAndThrowIfCronExpressionIsInvalidAsync(string scheduleGroup,
+    private async Task UnscheduleAndThrowIfCronExpressionIsInvalidAsync(string tenantId, string scheduleGroup,
         RtPipelineTrigger pipelineTrigger, IEnumerable<RtPipeline> triggeredPipelines)
     {
         if (PipelineTriggerCron.IsValid(pipelineTrigger.CronExpression, out _))
@@ -604,13 +606,25 @@ internal class TriggerManagementService(
             return;
         }
 
-        foreach (var triggeredPipeline in triggeredPipelines)
+        var candidatePipelineRtIds = triggeredPipelines.Select(pipeline => pipeline.RtId).ToHashSet();
+        candidatePipelineRtIds.UnionWith(await PipelinesOfTriggerDataFlowAsync(tenantId, pipelineTrigger.RtId));
+        foreach (var pipelineRtId in candidatePipelineRtIds)
         {
-            await CancelUnusedRoutesAsync(scheduleGroup, pipelineTrigger, triggeredPipeline,
-                PipelineRoute, LeaseRoute, WakeRoute);
+            foreach (var scheduleId in ScheduleIds(pipelineTrigger.RtId, pipelineRtId))
+            {
+                await distributionEventHubService.CancelScheduledRecurringSendAsync(scheduleId, scheduleGroup);
+            }
         }
 
         ThrowIfCronExpressionIsInvalid(pipelineTrigger);
+    }
+
+    private async Task<IReadOnlyCollection<OctoObjectId>> PipelinesOfTriggerDataFlowAsync(string tenantId,
+        OctoObjectId triggerRtId)
+    {
+        var topology = await communicationRepository.GetTriggerTopologyAsync(tenantId);
+        var triggerDataFlowRtId = topology.FirstOrDefault(entry => entry.Trigger.RtId == triggerRtId)?.DataFlowRtId;
+        return triggerDataFlowRtId is { } dataFlowRtId ? await PipelinesOfDataFlowAsync(tenantId, dataFlowRtId) : [];
     }
 
     private async Task ScheduleTriggerAsync(string tenantId, string scheduleGroup, RtPipelineTrigger pipelineTrigger,
@@ -727,7 +741,7 @@ internal class TriggerManagementService(
             {
                 try
                 {
-                    await UnscheduleAndThrowIfCronExpressionIsInvalidAsync(scheduleGroup, pipelineTrigger,
+                    await UnscheduleAndThrowIfCronExpressionIsInvalidAsync(tenantId, scheduleGroup, pipelineTrigger,
                         triggeredPipelines);
                     await ScheduleTriggerAsync(tenantId, scheduleGroup, pipelineTrigger,
                         triggeredPipelines.Where(pipeline => pipelineRtIds.Contains(pipeline.RtId)));

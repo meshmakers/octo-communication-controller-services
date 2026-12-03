@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Helper;
+using Meshmakers.Octo.Backend.CommunicationControllerServices.Repository;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
 using Meshmakers.Octo.Common.DistributionEventHub;
 using Meshmakers.Octo.Communication.Contracts.MessageObjects;
@@ -311,6 +312,33 @@ internal class PipelineScheduleTests : TriggerManagementServiceTestsBase
                 options.ScheduleId == PipelineJobId(_otherFlowTrigger, _otherFlowPipeline)));
         await CommunicationRepository.Received(1).SetPipelineTriggerDeploymentStateAsync(TenantId,
             _otherFlowTrigger.RtId, RtDeploymentStateEnum.Deployed);
+    }
+
+    [Test]
+    public async Task SchedulePipelinesAsync_TriggerEditedToAnInvalidCron_LeavesNoJobOfAPipelineUnlinkedBeforeTheEdit()
+    {
+        var editedTrigger = RtEntityCreator.CreatePipelineTrigger("not a cron");
+        var triggerDataFlow = RtEntityCreator.CreateDataFlow();
+        var pipelineUnlinkedBeforeTheEdit = RtEntityCreator.CreatePipeline();
+        ArrangeTriggers((editedTrigger, [_deployedFlowPipeline]));
+        CommunicationRepository.GetTriggerTopologyAsync(TenantId).Returns(new List<PipelineTriggerTopology>
+        {
+            new(editedTrigger, triggerDataFlow.RtId, [_deployedFlowPipeline.RtId])
+        });
+        CommunicationRepository.GetPipelinesAsync(TenantId, triggerDataFlow.RtId)
+            .Returns(new[] { _deployedFlowPipeline, pipelineUnlinkedBeforeTheEdit });
+
+        await Assert.That(async () => await TriggerManagementService.SchedulePipelinesAsync(TenantId,
+                [_deployedFlowPipeline.RtId]))
+            .Throws<TriggerManagementServiceException>();
+
+        using var _ = Assert.Multiple();
+        await AssertTheInvalidCronTriggerIsInErrorAndUnscheduledAsync(editedTrigger);
+        foreach (var scheduleId in TriggerManagementService.ScheduleIds(editedTrigger.RtId,
+                     pipelineUnlinkedBeforeTheEdit.RtId))
+        {
+            await DistributionEventHubService.Received(1).CancelScheduledRecurringSendAsync(scheduleId, ScheduleGroup);
+        }
     }
 
     [Test]
