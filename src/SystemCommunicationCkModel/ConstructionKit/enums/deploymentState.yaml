@@ -1,7 +1,7 @@
 $schema: https://schemas.meshmakers.cloud/construction-kit-elements.schema.json
 enums:
 - enumId: DeploymentState
-  description: 'Tracks whether a deployable entity (adapter, application, pipeline, pool, or trigger) is currently deployed and active. Disabled means the entity cannot be deployed at all: Edge pools (no central operator CR), workloads missing Helm chart/version/repository, or pipelines/triggers whose adapter is Disabled. Deploy/Undeploy actions are rejected on Disabled entities.'
+  description: 'Tracks whether a deployable entity (adapter, application, pipeline, pool, or trigger) is currently deployed and active. Disabled means the entity cannot be deployed at all: Edge pools (no central operator CR), workloads missing Helm chart/version/repository, or pipelines/triggers whose adapter is Disabled. Deploy/Undeploy actions are rejected on Disabled entities. Paused is used by pipeline triggers only: their cron jobs were removed by PipelineTrigger.UndeployAll and stay removed through blueprint installs and updates, tenant stops and starts until DeployAll or the deploy of their data flow schedules them again; Pending on a trigger means its schedule is being rebuilt or its tenant is stopped, never a pause.'
   useFlags: false
   values:
   - key: 0
@@ -14,4 +14,6 @@ enums:
     name: Error
   - key: 4
     name: Disabled
+  - key: 5
+    name: Paused
    
