@@ -52,6 +52,7 @@ mirror provisioning).
 | Workload rollout Phase 1 deployed on a test environment | Identity service version ≥ `0.1.<this-release>`; `RtClient.AutoProvisionInChildTenants` schema present (schema version 16) |
 | Workload rollout Phase 2 deployed | Communication Controller version with `WorkloadController` (`GET /workload?chartName=…` returns 200 / empty array, not 404) |
 | CI deploy client mirrored in every test-environment sub-tenant | `octo-cli -c GetClientMirrors -id ci-deploy-<env>` lists all expected sub-tenants |
+| CI deploy client holds the narrow role `WorkloadDeployment` in every rolled tenant | the mirror list of `ci-deploy-<env>` (`Client.SetMirrorRoles-1`, octo-identity-services `docs/client-mirroring.md`) names `WorkloadDeployment`; every rolled tenant runs System.Communication 4.26.0 or newer (an older tenant refuses the role with `METHOD_FORBIDDEN` on the method path). The role admits only `DeployableWorkload.SetChartVersion-1` / `Deploy-1` (and their two REST endpoints); the reads of the CD (`GetTenants`, `GetWorkloadsByChart`, `ListBlueprintInstallations`) need no role |
 | Vault entries | `secret/<org>/<env>/octomesh` has `ci_deploy_client_id` + `ci_deploy_client_secret` |
 | ADO variable group `OctoWorkloadRollout` | Has `IDENTITY_URL_<env>` / `ASSET_URL_<env>` / `COMM_URL_<env>` |
 | `octo-cli-CI` pipeline artifact `octo-cli-linux-x64` | Latest run on `main` published the zip (the deploy-workload template downloads from there) |

@@ -111,8 +111,9 @@ types:
         - { name: chartVersion, valueType: String, isOptional: true, description: "A SemVer (1.2.3, 1.2.3-beta.1); empty or absent = the newest chart in the configured repository." }
       errors:
         - { code: WORKLOAD_CHART_VERSION_UPDATE_FAILED, description: "The workload exists but the new chart version could not be stored." }
+      # 4.26.0: WorkloadDeployment is the narrow role of the CD clients; it admits only this method and Deploy-1.
       authorization:
-        roles: [ CommunicationManagement ]
+        roles: [ CommunicationManagement, WorkloadDeployment ]
       execution:
         timeoutSeconds: 15
         idempotent: true
@@ -129,8 +130,9 @@ types:
       errors:
         - { code: COMMUNICATION_DISABLED, description: "Communication is disabled for the tenant; enable it first (REST 409). Nothing was changed." }
         - { code: WORKLOAD_DEPLOY_FAILED, description: "The workload could not be deployed, e.g. it is hosted by no deployment site or a Helm field is missing. Parameter message names the cause." }
+      # 4.26.0: also the narrow CD role WorkloadDeployment (see SetChartVersion-1).
       authorization:
-        roles: [ CommunicationManagement ]
+        roles: [ CommunicationManagement, WorkloadDeployment ]
       execution:
         timeoutSeconds: 90
         idempotent: true
