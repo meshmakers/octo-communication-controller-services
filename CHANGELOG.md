@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- AB#10478 Fix: `PipelineMethodHeartbeatService.StopAsync` no longer throws `ObjectDisposedException` when the host
+  disposed the service first (a test host torn down from two sides, which failed full test runs now and then in host
+  teardown, e.g. `CommunicationRestDeprecationTests`): `DisposeAsync` only cancels the heartbeat's token source instead
+  of disposing it, so a later `StopAsync` still stops the loop and withdraws. The same fix for
+  `CkMethodHandlerHeartbeatService` comes with the Meshmakers.Octo.Services.Methods package of octo-common-services.
+
 - AB#9894 New (security, Feature F5.3): the narrow CD role `WorkloadDeployment`. System.Communication 4.26.0 adds it to
   `DeployableWorkload.SetChartVersion-1` and `Deploy-1` (inherited by Adapter, Application, AdapterPool) in addition to
   `CommunicationManagement` (row M12 looser: Minor with two acknowledgements, "security: method access widened";
