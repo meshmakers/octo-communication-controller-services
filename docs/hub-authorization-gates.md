@@ -46,11 +46,14 @@ case), `CommunicationWriteRoleHubTests`.
 
 #### The CD role on the two deploy endpoints
 
-Invariant: a token whose only role is `WorkloadDeployment` passes exactly two REST actions,
+Invariant: a token whose only role is `WorkloadDeployment` passes exactly two REST **write** actions,
 `WorkloadController.UpdateChartVersion` (`PATCH Workload/{id}/chart-version`) and
 `DeploymentSiteController.DeployWorkloadAsync` (`POST DeploymentSite/workloads/deploy`), the facades of
 `DeployableWorkload.SetChartVersion-1` / `Deploy-1`, which accept the role since System.Communication 4.25.0. Every other
-write action and both hubs keep the write policy and refuse it under `Enforce`. The two actions carry
+write action and both hubs keep the write policy and refuse it under `Enforce`. **Not covered:** the actions behind
+`TenantCommunicationApiReadOnlyPolicy` check only the scope, so such a token still reaches every read and
+`POST Pipeline/execute` (`PipelineController.ExecutePipeline`, real writes on the guarded direct path), also under
+`Enforce`; this predates the role and is a follow-up of the REST-closing work. The two actions carry
 `TenantCommunicationWorkloadDeployPolicy`: the same `CommunicationWriteRoleHandler`, the same `Mode`, the role set
 `CommunicationManagement`, `TenantManagement` or `WorkloadDeployment`; the `403` keeps the code
 `CommunicationManagementRequired` and names the three roles. Why REST and not only the methods: the CD clients of the

@@ -15,9 +15,11 @@ _Required bump level: minor (acknowledged)._
   Application and AdapterPool) accept the new built-in role `WorkloadDeployment` in addition to `CommunicationManagement`.
 
 AB#9894 (Feature AB#5701 F5.3): the CD clients (`ci-deploy-<cluster>`) hold only `WorkloadDeployment`, so on the method path a leaked CD
-secret can set a workload's chart version and deploy it, and nothing else (on REST only once
+secret can set a workload's chart version and deploy it (a deploy also reconciles the adapter's service accounts
+from the tenant's declarations, as every deploy does), and no other method (on REST the same only once
 `CommunicationWriteAuthorization:Mode` is `Enforce`; in `LogOnly`, the default, the role-less fallback serves every REST
-write until AB#9354, see `docs/hub-authorization-gates.md`): rotating or reconciling service accounts, executing or moving
+write until AB#9354; the read actions, including `POST Pipeline/execute`, check only the scope, see
+`docs/hub-authorization-gates.md`): rotating or reconciling service accounts, executing or moving
 pipelines, pool leases, undeploy, wake and the deployment-site, data-flow and trigger methods keep `[ CommunicationManagement ]`.
 Roles are any-of, so `CommunicationManagement` holders (Studio users, pipeline service accounts) are unchanged. The role may set any
 version of the configured repository, a lower one included, as `CommunicationManagement` can (decision of 2026-11-28). The role is
