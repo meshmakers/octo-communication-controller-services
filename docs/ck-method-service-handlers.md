@@ -112,7 +112,8 @@ Code: `src/CommunicationControllerServices/Methods/Service/`. User guide: `octo-
   Tests: `Services/AdapterServiceTests/DeployPipelineDefinitionLimitsTests` (flag off, flag on without schema, stored
   definition, data-flow deploy, too many nodes) and `Services/PipelineDefinitionServiceLimitsTests`.
   🔴 **The schema evaluation is the MCP's, ported** (JsonSchema.Net, draft 2020-12; `validate_pipeline_definition` of
-  octo-mcp-service gives the same verdict). `PipelineSchemaCompiler` builds the schema into a registry of its own per
+  octo-mcp-service gives the same verdict, except against a schema with a self-referencing union, below).
+  `PipelineSchemaCompiler` builds the schema into a registry of its own per
   call (no process-wide retention) and rewrites the generator's node `oneOf` (`$defs/TransformationNode`,
   `TriggerNode`) into a dispatch on the node's `type` (`Discriminate`), so only the schema of the node's own type is
   evaluated and the cost stays linear in the nesting of control nodes. Against a schema that still holds a
