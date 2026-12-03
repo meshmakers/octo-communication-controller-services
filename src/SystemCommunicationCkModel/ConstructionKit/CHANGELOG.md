@@ -1,5 +1,26 @@
 # Changelog
 
+## 4.25.0 - 2026-12-03
+
+_Required bump level: minor._
+
+### Added
+
+- Enum 'DeploymentState-1': value 'Paused' (key 5) added _(minor — enum value added, row E1)_
+
+### Changed
+
+- Enum 'DeploymentState-1': description changed (Paused and Pending of a trigger explained) _(patch — purely documentational change)_
+- Method 'PipelineTrigger-1/UndeployAll-1': description changed (sets the triggers Paused instead of Pending) _(patch — purely documentational change)_
+
+A pipeline trigger has a state of its own for a pause (AB#10362): `PipelineTrigger.UndeployAll` sets the triggers
+`Paused`; blueprint installs and updates, tenant stops and starts (controller restarts) leave `Paused` triggers
+unscheduled, and only `DeployAll` and a data-flow deploy end the pause. A tenant stop no longer pauses. `Pending` on a trigger now means only that its schedule is being
+rebuilt, so a rebuild that died midway leaves `Pending` triggers that the next blueprint update schedules. Other
+entities never take the value. No stored value changes and no migration: a trigger stored `Pending` before the upgrade
+reads as not paused and is scheduled by the controller restart of the release (a tenant start) or the next blueprint
+update; pause such a tenant again with `UndeployAll` after the rollout. No access changes, no acknowledgement.
+
 ## 4.24.0 - 2026-12-02
 
 _Required bump level: minor._

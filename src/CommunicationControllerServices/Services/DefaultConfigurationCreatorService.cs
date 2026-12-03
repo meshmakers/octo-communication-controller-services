@@ -142,7 +142,7 @@ internal class DefaultConfigurationCreatorService(
         await adapterService.PosUpdateTenantAsync(tenantId);
         await poolService.PosUpdateTenantAsync(tenantId);
 
-        await triggerManagementService.UpdateScheduleAsync(tenantId);
+        await triggerManagementService.StartScheduleAsync(tenantId);
         await RunNotificationScheduleStepAsync(tenantId, "rebuilt",
             () => notificationScheduleService.UpdateScheduleAsync(tenantId));
     }
@@ -378,7 +378,7 @@ internal class DefaultConfigurationCreatorService(
     {
         logger.LogInformation("Unloading tenant '{TenantId}'", tenantId);
 
-        await triggerManagementService.RemoveScheduleAsync(tenantId);
+        await triggerManagementService.StopScheduleAsync(tenantId);
         await RunNotificationScheduleStepAsync(tenantId, "removed",
             () => notificationScheduleService.RemoveScheduleAsync(tenantId));
 
