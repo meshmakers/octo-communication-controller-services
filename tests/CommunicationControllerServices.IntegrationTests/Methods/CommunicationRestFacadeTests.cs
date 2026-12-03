@@ -198,6 +198,47 @@ public sealed class CommunicationRestFacadeTests(CommunicationControllerFixture 
         _logs.All.Should().NotContain("ran on the fallback");
     }
 
+    // A CD client holding only WorkloadDeployment reaches the two CD endpoints on the method path (the method
+    // declares the role since System.Communication 4.26.0), with exactly one Method audit event and no token in any log line.
+    [Theory]
+    [InlineData(nameof(WorkloadController.UpdateChartVersion), SystemCommunicationCkIds.DeployableWorkloadSetChartVersionMethodId)]
+    [InlineData(nameof(DeploymentSiteController.DeployWorkloadAsync), SystemCommunicationCkIds.DeployableWorkloadDeployMethodId)]
+    public async Task ACdClientWithOnlyWorkloadDeployment_GoesThroughTheMethod_WithExactlyOneAuditEvent(string endpoint,
+        string methodId)
+    {
+        var result = await CallAsync(endpoint, Caller(["WorkloadDeployment"], service: true));
+
+        StatusOf(result).Should().BeLessThan(300, endpoint);
+        ServiceCalls(endpoint).Should().Be(1);
+        var record = _audit.Records.Should().ContainSingle("one Method audit event per REST call").Subject;
+        record.MethodId.Should().Be(methodId);
+        record.Transport.Should().Be("in-process");
+        record.Outcome.Should().Be(CkMethodAuditOutcomes.Success);
+        _logs.All.Should().NotContain("ran on the fallback");
+        // No parameter value (the chart version of CallAsync) and no target id in any log line.
+        _logs.All.Should().NotContain("1.2.3");
+        _logs.All.Should().NotContain(ServiceClientId, "the in-process path logs no caller");
+    }
+
+    // On every other endpoint the CD role is no method role; REST keeps its fallback until the REST-closing
+    // story, and the write policy refuses the role under Enforce (CommunicationWriteAuthorizationHttpTests).
+    [Theory]
+    [MemberData(nameof(Endpoints))]
+    public async Task ACdClientWithOnlyWorkloadDeployment_IsNoMethodCaller_OfAnyOtherEndpoint(string endpoint, string methodId)
+    {
+        if (methodId is SystemCommunicationCkIds.DeployableWorkloadSetChartVersionMethodId
+            or SystemCommunicationCkIds.DeployableWorkloadDeployMethodId)
+        {
+            return;
+        }
+
+        await CallAsync(endpoint, Caller(["WorkloadDeployment"], service: true));
+
+        var record = _audit.Records.Should().ContainSingle().Subject;
+        record.Transport.Should().Be(CommunicationMethodFacade.FallbackTransport, endpoint);
+        _logs.All.Should().Contain("Reason=role-missing, TokenKind=service");
+    }
+
     [Theory]
     [MemberData(nameof(Endpoints))]
     public async Task ACallerWithTheScopeButWithoutTheRole_KeepsTheRestBehaviour_OnTheGuardedDirectPath(string endpoint,
@@ -301,15 +342,21 @@ public sealed class CommunicationRestFacadeTests(CommunicationControllerFixture 
     public void TheRestPolicyOfEveryFacadeEndpoint_IsUnchanged_TheScopeOfTheApi(string endpoint, string methodId)
     {
         // A caller without the octo_api scope is refused by the REST policy before the action runs: the facade changes no
-        // policy (the endpoints keep TenantCommunicationApiReadWritePolicy, execute keeps the read-only one).
+        // policy (the endpoints keep TenantCommunicationApiReadWritePolicy, execute keeps the read-only one). The
+        // two CD endpoints carry TenantCommunicationWorkloadDeployPolicy (same scope, plus the role WorkloadDeployment).
         var action = new[] { typeof(AdapterController), typeof(AdapterPoolController), typeof(PipelineController),
                 typeof(DataFlowController), typeof(WorkloadController), typeof(DeploymentSiteController),
                 typeof(PipelineTriggerController) }
             .Select(t => t.GetMethod(endpoint)).Single(m => m != null)!;
         var policy = action.GetCustomAttributes<AuthorizeAttribute>().Select(a => a.Policy).Single(p => p != null);
-        policy.Should().Be(endpoint == nameof(PipelineController.ExecutePipeline)
-            ? Constants.TenantCommunicationApiReadOnlyPolicy
-            : Constants.TenantCommunicationApiReadWritePolicy, methodId);
+        var expected = endpoint switch
+        {
+            nameof(PipelineController.ExecutePipeline) => Constants.TenantCommunicationApiReadOnlyPolicy,
+            nameof(WorkloadController.UpdateChartVersion) or nameof(DeploymentSiteController.DeployWorkloadAsync) =>
+                Constants.TenantCommunicationWorkloadDeployPolicy,
+            _ => Constants.TenantCommunicationApiReadWritePolicy
+        };
+        policy.Should().Be(expected, methodId);
     }
 
     [Fact]

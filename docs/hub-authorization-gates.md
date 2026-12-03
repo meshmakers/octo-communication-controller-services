@@ -13,6 +13,9 @@ applies_to: "**/Hubs/**, **/Options/*HubAuthorizationOptions.cs, **/Options/Oper
     `TenantManagement` (staged by `OperatorHubIdentity:Mode`, AB#10133)
   - `TenantCommunicationApiReadWritePolicy` - tenant writes: scope `octo_api` **and** the tenant role
     `CommunicationManagement` or `TenantManagement` (staged, see below)
+  - `TenantCommunicationWorkloadDeployPolicy` - the two CD endpoints `PATCH Workload/{id}/chart-version` and
+    `POST DeploymentSite/workloads/deploy` only: like the write policy, and the narrow CD role `WorkloadDeployment` passes
+    too (same staging, below)
   - `TenantCommunicationApiReadOnlyPolicy` - tenant reads (scope `octo_api` or `octo_api_read`)
   - `TenantCommunicationCapabilityTogglePolicy` - enable/disable: scope plus `TenantManagement`
 - Scopes and role names defined in `CommonConstants` from the Contracts library
@@ -40,6 +43,24 @@ refusal reuses its `403` body by attributing the reason to a `TenantRoleAuthoriz
 read-only policy (`GET pipeline/status` included); `CommunicationWriteEndpointInventoryTests` fails when a write action
 leaves the write policy or a read action joins it. Tests: `CommunicationWriteAuthorizationHttpTests` (one per abuse
 case), `CommunicationWriteRoleHubTests`.
+
+#### The CD role on the two deploy endpoints
+
+Invariant: a token whose only role is `WorkloadDeployment` passes exactly two REST **write** actions,
+`WorkloadController.UpdateChartVersion` (`PATCH Workload/{id}/chart-version`) and
+`DeploymentSiteController.DeployWorkloadAsync` (`POST DeploymentSite/workloads/deploy`), the facades of
+`DeployableWorkload.SetChartVersion-1` / `Deploy-1`, which accept the role since System.Communication 4.26.0. Every other
+write action and both hubs keep the write policy and refuse it under `Enforce`. **Not covered:** the actions behind
+`TenantCommunicationApiReadOnlyPolicy` check only the scope, so such a token still reaches every read and
+`POST Pipeline/execute` (`PipelineController.ExecutePipeline`, real writes on the guarded direct path), also under
+`Enforce`; this predates the role and is a follow-up of the REST-closing work. The two actions carry
+`TenantCommunicationWorkloadDeployPolicy`: the same `CommunicationWriteRoleHandler`, the same `Mode`, the role set
+`CommunicationManagement`, `TenantManagement` or `WorkloadDeployment`; the `403` keeps the code
+`CommunicationManagementRequired` and names the three roles. Why REST and not only the methods: the CD clients of the
+clusters may still run the pinned REST CLI until the REST-closing story; the current CLI uses the methods.
+`CommunicationWriteEndpointInventoryTests.OnlyTheTwoCdActions_AreBehindTheWorkloadDeployPolicy` fails when a third action
+picks the policy. Under `LogOnly` the role-less fallback of the facades still serves any write (`Reason=role-missing`),
+so the narrow role protects the REST surface only once `Enforce` is armed.
 
 #### The SignalR hubs are not covered by any of that
 
