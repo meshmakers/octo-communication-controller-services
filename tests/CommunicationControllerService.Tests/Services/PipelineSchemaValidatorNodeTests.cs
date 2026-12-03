@@ -386,7 +386,7 @@ internal class PipelineSchemaValidatorNodeTests
     }
 
     [Test]
-    public async Task ValidNodesWithAUnion_NextToAnInvalidNode_GiveNoFindings()
+    public async Task InvalidNode_NextToValidNodesWithAUnion_IsTheOnlyOneReported()
     {
         var errors = _validator.Validate("""
             { "transformations": [
@@ -438,7 +438,41 @@ internal class PipelineSchemaValidatorNodeTests
     public async Task Location_HidesTheNameAPropertyNamesSchemaEvaluated(string instance, string evaluationPath,
         string expected)
     {
-        await Assert.That(PipelineSchemaValidator.Location(instance, evaluationPath)).IsEqualTo(expected);
+        await Assert.That(PipelineSchemaValidator.Location(instance, evaluationPath, "type")).IsEqualTo(expected);
+    }
+
+    [Test]
+    public async Task KeysOfAFreeFormMap_AreHiddenInTheLocation_DeclaredNamesAreShown()
+    {
+        var errors = _validator.Validate("""
+            { "transformations": [ { "headers": { "s3nt1nel-credential": "x", "98765432101": "x" },
+              "tags": { "t-s3nt1nel": "y" } } ] }
+            """, """
+            { "properties": { "transformations": { "items": { "properties": {
+                "headers": { "type": "object", "additionalProperties": { "type": "integer" } },
+                "tags": { "type": "object", "patternProperties": { "^t": { "type": "integer" } } } } } } } }
+            """);
+
+        await Assert.That(errors.Count(e => e.StartsWith("/transformations/0/headers/<property>:"))).IsEqualTo(2);
+        await Assert.That(errors.Any(e => e.StartsWith("/transformations/0/tags/<property>:"))).IsTrue();
+        await Assert.That(errors.Any(e => e.Contains("s3nt1nel") || e.Contains("98765432101"))).IsFalse();
+    }
+
+    [Test]
+    [Arguments("/transformations/1/limit", "/properties/transformations/items/$ref/allOf/2/then/additionalProperties",
+        "", "/transformations/1/limit")]
+    [Arguments("/transformations/1/limit", "/properties/transformations/items/unevaluatedProperties", "",
+        "/transformations/1/limit")]
+    [Arguments("/transformations/0/headers/s3nt1nel", "/properties/transformations/items/properties/headers/additionalProperties",
+        "type", "/transformations/0/headers/<property>")]
+    [Arguments("/transformations/0/headers/s3nt1nel/n", "/properties/transformations/items/properties/headers/additionalProperties/properties/m",
+        "type", "/transformations/0/headers/<property>/<property>")]
+    [Arguments("/transformations/1234567/keys/0", "/properties/transformations/items/properties/keys", "minItems",
+        "/transformations/<property>/keys/0")]
+    public async Task Location_ShowsDeclaredNamesIndexesAndTheUnknownPropertyOfAStrictNode_HidesOtherKeys(
+        string instance, string evaluationPath, string keyword, string expected)
+    {
+        await Assert.That(PipelineSchemaValidator.Location(instance, evaluationPath, keyword)).IsEqualTo(expected);
     }
 
     [Test]
@@ -446,6 +480,14 @@ internal class PipelineSchemaValidatorNodeTests
     [Arguments("""{ "type": "object", "properties": { "transformations": { "$ref": "https://schemas.invalid/none.json" } } }""",
         "InvalidOperationException")]
     [Arguments("""{ "type": "object", "properties": { "transformations": { "$ref": "#/$defs/Missing" } } }""", null)]
+    [Arguments("""{ "type": "object", "$defs": { "Missing": { "type": "object" }, "Missing": { "type": "string" } } }""",
+        "JsonException")]
+    [Arguments("""{ "type": "object", "properties": { "transformations": { "items": { "properties": { "v": { "pattern": "^(a)\\1$" } } } } } }""",
+        "NotSupportedException")]
+    [Arguments("""{ "type": "object", "properties": { "transformations": { "items": { "properties": { "v": { "pattern": "^(?=a)a$" } } } } } }""",
+        "NotSupportedException")]
+    [Arguments("""{ "type": "object", "properties": { "transformations": { "items": { "patternProperties": { "^(?>a+)b$": { "type": "integer" } } } } } }""",
+        "NotSupportedException")]
     public async Task BrokenAdapterSchema_GivesOneFixedFindingNamingTheCauseType_NotAnException(string schema,
         string? causeType)
     {

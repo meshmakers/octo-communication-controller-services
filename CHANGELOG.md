@@ -18,7 +18,12 @@
   resource or anchor below the root, or refers to anything but a definition of the root (no SDK-generated schema does;
   the MCP's `validate_pipeline_definition` still evaluates such a schema up to two levels of node lists). The failed
   branch of a union another branch satisfied is no finding next to an invalid node. JsonSchema.Net is referenced
-  directly (9.6.0).
+  directly (9.6.0). AB#10483: the adapter's schema is bounded before any analysis (4,000,000 characters, 2,000
+  definitions, 4,000 references, a chain of 16 definitions applied to the same instance, 10,000 definition applications
+  when every reference is followed, so a definition applied twice per level over 40 levels is refused); `pattern` and
+  `patternProperties` match with the non-backtracking engine in linear time; duplicate keys refuse the schema; `$schema`
+  must name a shipped meta-schema; a finding's location shows only declared property names, array indexes and the
+  unknown property of a strict node, every other key as `<property>`.
 - AB#9894 New (security, Feature F5.3): the narrow CD role `WorkloadDeployment`. System.Communication 4.26.0 adds it to
   `DeployableWorkload.SetChartVersion-1` and `Deploy-1` (inherited by Adapter, Application, AdapterPool) in addition to
   `CommunicationManagement` (row M12 looser: Minor with two acknowledgements, "security: method access widened";

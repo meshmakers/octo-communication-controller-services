@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Json.Schema;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
 
@@ -45,7 +46,7 @@ internal class PipelineSchemaCompilerTests
         for (var call = 0; call < 3; call++)
         {
             var compiled = PipelineSchemaCompiler.Compile(GeneratorShapedPipelineSchema.Build());
-            compiled.Schema.Evaluate(definition.RootElement);
+            compiled.Schema!.Evaluate(definition.RootElement);
 
             await Assert.That(SchemaRegistry.Global.Get(compiled.Schema.BaseUri)).IsNull();
         }
@@ -222,6 +223,9 @@ internal class PipelineSchemaCompilerTests
     [Arguments("""{ "properties": { "transformations": { "$ref": "node.json#/$defs/Node" } } }""")]
     [Arguments("""{ "properties": { "transformations": { "$dynamicRef": "https://remote.example/node.json" } } }""")]
     [Arguments("""{ "$schema": "https://remote.example/meta.json", "type": "object" }""")]
+    [Arguments("""{ "$schema": "https://json-schema.org/draft/2020-12/meta/core", "type": "object" }""")]
+    [Arguments("""{ "$schema": "http://json-schema.org/draft/2020-12/schema", "type": "object" }""")]
+    [Arguments("""{ "$schema": "https://json-schema.org/unknown-draft/schema", "type": "object" }""")]
     [NotInParallel(nameof(SchemaRegistry))]
     public async Task Compile_AReferenceOutsideTheSchema_IsRefusedBeforeAnythingIsFetched(string schema)
     {
@@ -245,6 +249,153 @@ internal class PipelineSchemaCompilerTests
         {
             SchemaRegistry.Global.Fetch = previous;
         }
+    }
+
+    [Test]
+    public async Task Compile_ASchemaWithARecursiveUnion_IsNotBuilt()
+    {
+        var compiled = PipelineSchemaCompiler.Compile(Root(UnionWithoutDiscriminator).ToJsonString());
+
+        await Assert.That(compiled.RecursiveUnions).IsTrue();
+        await Assert.That(compiled.Schema).IsNull();
+    }
+
+    [Test]
+    [Arguments("""
+        { "properties": { "root": { "$ref": "#/$defs/N" } },
+          "$defs": { "N": { "type": "object" }, "N": { "allOf": [ { "$ref": "#/$defs/N" } ] } } }
+        """)]
+    [Arguments("""
+        { "properties": { "root": { "$ref": "#/$defs/N" } },
+          "$defs": { "N": { "allOf": [ { "$ref": "#/$defs/N" } ], "allOf": [ { "type": "object" } ] } } }
+        """)]
+    public async Task Compile_ASchemaWithADuplicateKey_IsRefused(string schema)
+    {
+        await Assert.That(() => PipelineSchemaCompiler.Compile(schema)).Throws<JsonException>();
+    }
+
+    [Test]
+    public async Task Compile_EveryRegexTheBuiltSchemaHolds_UsesTheNonBacktrackingEngine()
+    {
+        var compiled = PipelineSchemaCompiler.Compile("""
+            { "properties": { "transformations": { "items": { "$ref": "#/$defs/N" } } },
+              "$defs": { "N": { "properties": { "v": { "pattern": "^a+$" } },
+                "patternProperties": { "^x": { "type": "integer" } }, "additionalProperties": false } } }
+            """);
+
+        var regexesByKeyword = new Dictionary<string, List<Regex>>();
+        var seen = new HashSet<JsonSchemaNode>(ReferenceEqualityComparer.Instance);
+        var pending = new Stack<JsonSchemaNode>([compiled.Schema!.Root]);
+        while (pending.TryPop(out var node))
+        {
+            if (!seen.Add(node))
+            {
+                continue;
+            }
+
+            foreach (var keyword in node.Keywords)
+            {
+                List<Regex> regexes = keyword.Value switch
+                {
+                    Regex regex => [regex],
+                    Dictionary<string, Regex> map => [.. map.Values],
+                    null => [],
+                    var other => [.. other.GetType().GetProperty("PatternProperties")?.GetValue(other) as Regex[] ?? []]
+                };
+                if (regexes.Count > 0 && !regexesByKeyword.TryAdd(keyword.Handler.Name, regexes))
+                {
+                    regexesByKeyword[keyword.Handler.Name].AddRange(regexes);
+                }
+
+                foreach (var subschema in keyword.Subschemas)
+                {
+                    pending.Push(subschema);
+                }
+            }
+        }
+
+        await Assert.That(regexesByKeyword.Keys.Order())
+            .IsEquivalentTo(new[] { "additionalProperties", "pattern", "patternProperties" });
+        await Assert.That(regexesByKeyword.Values.SelectMany(r => r)
+            .All(r => r.Options.HasFlag(RegexOptions.NonBacktracking))).IsTrue();
+    }
+
+    private static string ChainedDefinitions(int count, Func<int, string> definition)
+    {
+        var defs = string.Join(", ", Enumerable.Range(0, count).Select(k => $"\"D{k}\": {definition(k)}"));
+        return $$"""
+            { "properties": { "transformations": { "type": "array", "items": { "$ref": "#/$defs/D0" } } },
+              "$defs": { {{defs}}, "D{{count}}": { "type": "object" } } }
+            """;
+    }
+
+    private static string InPlaceLink(int k) => $$"""{ "allOf": [ { "$ref": "#/$defs/D{{k + 1}}" } ] }""";
+
+    private static async Task AssertLimitRefusal(string schema, string limitText)
+    {
+        var refusal = await Assert.That(() => PipelineSchemaCompiler.Compile(schema))
+            .Throws<PipelineDefinitionLimitExceededException>();
+        await Assert.That(refusal!.Message).StartsWith(PipelineDefinitionLimits.RefusedCode);
+        await Assert.That(refusal.Message).Contains(limitText);
+    }
+
+    [Test]
+    public async Task Compile_ASchemaLongerThanTheLimit_IsRefused()
+    {
+        var schema = $$"""{ "description": "{{new string('x', PipelineSchemaCompiler.MaxSchemaLength)}}" }""";
+
+        await AssertLimitRefusal(schema, $"the limit is {PipelineSchemaCompiler.MaxSchemaLength}");
+    }
+
+    [Test]
+    public async Task Compile_TenThousandDefinitionsChainedInPlace_AreRefused()
+    {
+        await AssertLimitRefusal(ChainedDefinitions(10_000, InPlaceLink),
+            $"definitions; the limit is {PipelineSchemaCompiler.MaxDefinitions}");
+    }
+
+    [Test]
+    public async Task Compile_MoreReferencesThanTheLimit_AreRefused()
+    {
+        var properties = string.Join(", ", Enumerable.Range(0, PipelineSchemaCompiler.MaxReferences + 1)
+            .Select(i => $"\"p{i}\": {{ \"$ref\": \"#/$defs/X\" }}"));
+        var schema = $$"""{ "properties": { {{properties}} }, "$defs": { "X": { "type": "object" } } }""";
+
+        await AssertLimitRefusal(schema, $"references; the limit is {PipelineSchemaCompiler.MaxReferences}");
+    }
+
+    [Test]
+    public async Task Compile_AnInPlaceChainLongerThanTheLimit_IsRefused()
+    {
+        await AssertLimitRefusal(ChainedDefinitions(PipelineSchemaCompiler.MaxInPlaceReferenceChain, InPlaceLink),
+            $"the limit is {PipelineSchemaCompiler.MaxInPlaceReferenceChain}");
+    }
+
+    [Test]
+    public async Task Compile_AnInPlaceChainAtTheLimit_IsBuilt()
+    {
+        var compiled = PipelineSchemaCompiler.Compile(
+            ChainedDefinitions(PipelineSchemaCompiler.MaxInPlaceReferenceChain - 1, InPlaceLink));
+
+        await Assert.That(compiled.Schema).IsNotNull();
+    }
+
+    [Test]
+    [Arguments("""{ "allOf": [ { "$ref": "#/$defs/D{0}" }, { "$ref": "#/$defs/D{0}" } ] }""")]
+    [Arguments("""{ "properties": { "x": { "allOf": [ { "$ref": "#/$defs/D{0}" }, { "$ref": "#/$defs/D{0}" } ] } } }""")]
+    public async Task Compile_ADefinitionAppliedTwicePerLevelOverFortyLevels_IsRefused(string link)
+    {
+        await AssertLimitRefusal(ChainedDefinitions(40, k => link.Replace("{0}", (k + 1).ToString())),
+            $"more than {PipelineSchemaCompiler.MaxExpandedReferences} times");
+    }
+
+    [Test]
+    public async Task Compile_ADefinitionReferredToTwiceOverFewLevels_IsBuilt()
+    {
+        var compiled = PipelineSchemaCompiler.Compile(ChainedDefinitions(8,
+            k => $$"""{ "properties": { "x": { "allOf": [ { "$ref": "#/$defs/D{{k + 1}}" }, { "$ref": "#/$defs/D{{k + 1}}" } ] } } }"""));
+
+        await Assert.That(compiled.Schema).IsNotNull();
     }
 
     [Test]

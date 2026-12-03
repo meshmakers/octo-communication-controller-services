@@ -65,10 +65,18 @@ internal class PipelineSchemaValidator : IPipelineSchemaValidator
         };
 
     /// <summary>
-    ///     The longest property name a finding's location shows; a longer one is replaced by its length. Property names
-    ///     are named in a location because a finding must say which property is unknown or wrong.
+    ///     The longest property name a finding's location shows; a longer one is replaced by its length. Declared property
+    ///     names and the unknown property of a strict node are named in a location because a finding must say which
+    ///     property is unknown or wrong (<see cref="Location" />).
     /// </summary>
     internal const int MaxLocationSegmentLength = 64;
+
+    /// <summary>
+    ///     The longest segment of digits a finding's location shows as an array index: a definition of at most
+    ///     <see cref="PipelineDefinitionLimits.MaxDefinitionLength" /> characters has no array with a longer index. A longer
+    ///     run of digits is a property name and shown as <c>&lt;property&gt;</c> unless the schema declares it.
+    /// </summary>
+    internal const int MaxArrayIndexLength = 6;
 
     /// <inheritdoc />
     public IReadOnlyList<string> Validate(string pipelineDefinition, string pipelineSchemaJson)
@@ -111,12 +119,16 @@ internal class PipelineSchemaValidator : IPipelineSchemaValidator
         {
             compiled = PipelineSchemaCompiler.Compile(pipelineSchemaJson);
         }
+        catch (PipelineDefinitionLimitExceededException limit)
+        {
+            return [limit.Message];
+        }
         catch (Exception e)
         {
             return [SchemaNotEvaluableFinding(e)];
         }
 
-        if (compiled.RecursiveUnions)
+        if (compiled.RecursiveUnions || compiled.Schema is null)
         {
             return [RecursiveUnionRefusal];
         }
@@ -194,9 +206,9 @@ internal class PipelineSchemaValidator : IPipelineSchemaValidator
                 continue;
             }
 
-            var instance = Location(detail.InstanceLocation.ToString(), detail.EvaluationPath.ToString());
             foreach (var (keyword, message) in detail.Errors)
             {
+                var instance = Location(detail.InstanceLocation.ToString(), detail.EvaluationPath.ToString(), keyword);
                 var text = KeywordsWithAValueFreeMessage.Contains(keyword)
                     ? message
                     : $"Value does not satisfy the schema keyword '{keyword}'";
@@ -246,26 +258,52 @@ internal class PipelineSchemaValidator : IPipelineSchemaValidator
     internal static bool IsInsideIf(string evaluationPath) => IsInsideKeyword(evaluationPath, "if");
 
     /// <summary>
-    ///     The instance location of a finding as shown: <c>/</c> for the root, every property name longer than
-    ///     <see cref="MaxLocationSegmentLength" /> replaced by <c>&lt;N characters&gt;</c>, control characters escaped,
-    ///     and the property name a <c>propertyNames</c> subschema evaluated (the last segment, a value of the
-    ///     definition in that keyword) replaced by <c>&lt;property name&gt;</c>.
+    ///     The instance location of a finding as shown: <c>/</c> for the root; an array index; a property name the schema
+    ///     declares (it follows <c>properties</c> in the evaluation path); and the unknown property a strict node refused
+    ///     (the last segment when the evaluation path ends in <c>additionalProperties</c> or
+    ///     <c>unevaluatedProperties</c> and the error is the false schema's, whose <paramref name="keyword" /> is empty;
+    ///     a keyword of an <c>additionalProperties</c> schema evaluated a map's value). Every other property name is a key the definition's author chose, such as a key
+    ///     of a free-form map, and is shown as <c>&lt;property&gt;</c>; the property name a <c>propertyNames</c>
+    ///     subschema evaluated is shown as <c>&lt;property name&gt;</c>. A shown name longer than
+    ///     <see cref="MaxLocationSegmentLength" /> is replaced by <c>&lt;N characters&gt;</c>, control characters are
+    ///     escaped.
     /// </summary>
-    internal static string Location(string instanceLocation, string evaluationPath)
+    internal static string Location(string instanceLocation, string evaluationPath, string keyword)
     {
         if (instanceLocation.Length == 0)
         {
             return "/";
         }
 
+        var evaluationSegments = evaluationPath.Split('/');
+        var declared = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 1; i < evaluationSegments.Length; i++)
+        {
+            if (evaluationSegments[i - 1] == "properties")
+            {
+                declared.Add(evaluationSegments[i]);
+            }
+        }
+
+        var refusedAsUnknown = keyword.Length == 0 &&
+                               evaluationSegments[^1] is "additionalProperties" or "unevaluatedProperties";
         var segments = instanceLocation.Split('/');
         var shown = new List<string>(segments.Length);
         for (var i = 1; i < segments.Length; i++)
         {
             var segment = segments[i];
-            if (i == segments.Length - 1 && IsInsideKeyword(evaluationPath, "propertyNames"))
+            var last = i == segments.Length - 1;
+            if (last && IsInsideKeyword(evaluationPath, "propertyNames"))
             {
                 shown.Add("<property name>");
+            }
+            else if (segment.Length <= MaxArrayIndexLength && segment.All(char.IsAsciiDigit))
+            {
+                shown.Add(segment);
+            }
+            else if (!declared.Contains(segment) && !(last && refusedAsUnknown))
+            {
+                shown.Add("<property>");
             }
             else if (segment.Length > MaxLocationSegmentLength)
             {

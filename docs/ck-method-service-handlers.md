@@ -149,16 +149,42 @@ Code: `src/CommunicationControllerServices/Methods/Service/`. User guide: `octo-
   `KeywordsWithAValueFreeMessage` (`type`, `enum`, `const`, `required`, `dependentRequired`, the length, item and
   property counts, `pattern`, `uniqueItems`, `contains`, a `false` schema) show JsonSchema.Net's message; every other
   keyword (`minimum`, `multipleOf`, `format`, `propertyNames`, which quotes property names, and any keyword a library
-  update adds) gets a text that names the keyword only. The location names the property keys, so an unknown property of
-  a strict node is named; a key longer than 64 characters is shown as its length, control characters are escaped, and
-  the key a `propertyNames` subschema evaluated is shown as `<property name>`. An adapter schema that cannot be built or
-  evaluated (malformed JSON, a `$ref` that does not resolve) gives one fixed finding that names the exception type
-  (never its message), never an exception or the library's text; so does a schema that refers to a document outside
-  itself (a `$ref`, `$dynamicRef` or `$recursiveRef` that is not a fragment, a `$schema` outside json-schema.org),
-  refused before the build because the per-call registry still falls back to `SchemaRegistry.Global`, which downloads a
-  missing schema when anything in the process set its `Fetch`. Not bounded, as on main before (a follow-up): a schema
-  that applies an acyclic chain of definitions twice per level (`D0: allOf: [$ref D1, $ref D1]` ... `D40`) without
-  referring back, and a `pattern` regex without a match timeout. Strict node configurations (`additionalProperties:
+  update adds) gets a text that names the keyword only. The location names array indexes, the property names the schema
+  declares (they follow `properties` in the evaluation path) and the unknown property a strict node refused (the last
+  segment when the evaluation path ends in `additionalProperties` or `unevaluatedProperties`), so an unknown property of
+  a strict node is named with its path; every other key (a key of a free-form map, matched by `patternProperties` or an
+  `additionalProperties` schema, which the author chose and which may be a credential) is shown as `<property>`, as is a
+  run of digits longer than six characters. A shown key longer than 64 characters is shown as its length, control
+  characters are escaped, and the key a `propertyNames` subschema evaluated is shown as `<property name>`. An adapter
+  schema that cannot be built or evaluated (malformed JSON, a duplicate key, a `$ref` that does not resolve, a `pattern`
+  the non-backtracking engine cannot run) gives one fixed finding that names the exception type (never its message),
+  never an exception or the library's text; so does a schema that refers to a document outside itself (a `$ref`,
+  `$dynamicRef` or `$recursiveRef` that is not a fragment, a `$schema` other than the meta-schema of a dialect the
+  library ships: draft-06, draft-07, 2019-09, 2020-12, v1/2026), refused before the build because the per-call registry
+  still falls back to `SchemaRegistry.Global`, which downloads a missing schema when anything in the process set its
+  `Fetch`. The schema is parsed once with duplicate keys refused and the analysed node is what is built, so the checks
+  and the evaluation read the same document. 🔴 **The adapter's schema is bounded before any analysis**
+  (`PipelineSchemaCompiler`, refusal `PIPELINE_DEFINITION_LIMIT_EXCEEDED`): at most 4,000,000 characters, 2,000
+  definitions and 4,000 references (the largest generated schema, the mesh adapter's, has about 544,000 characters, 490
+  definitions and 480 references; `SdkGeneratedPipelineSchemaTests` keeps a margin of four); a chain of at most 16
+  definitions that refer to each other for the same instance (each link is one recursion of the evaluation on every
+  instance level; the generated schemas have chains of one); and at most 10,000 definition applications when every
+  reference is followed once, a definition referred to twice counting twice, definitions that refer to each other
+  counting as one group (generated schemas: at most about 460), so `D0: allOf: [$ref D1, $ref D1]` ... `D40`, which
+  evaluates 2^40 times, is refused. It overcounts references that apply to different children, which is safe. The
+  recursion check reads whether a definition leads back to its owner from one set per owner, so it stays linear per
+  owner. After the build every regex the schema holds (`pattern`, `patternProperties` and the copy of the
+  `patternProperties` regexes `additionalProperties` keeps) is replaced by the same pattern for .NET's non-backtracking
+  engine (`RegexOptions.NonBacktracking`, a 1 s timeout per match as a second guard), whose match time is linear in the
+  length of the string, in every dialect: the library's own regexes use the backtracking engine with a 5 s timeout per
+  match (the `additionalProperties` copy with none), so a pattern such as `^(([a-z])+.)+[A-Z]([a-z])+$` cost 5 s for
+  every string it met. Replacing the keyword handlers instead breaks the library's dialect, which looks the handlers
+  other keywords depend on up by type; the `additionalProperties` copy sits in a private class of JsonSchema.Net 9.6.0
+  and is reached by reflection, and `Compile_EveryRegexTheBuiltSchemaHolds_UsesTheNonBacktrackingEngine` fails when an
+  update of the library changes that shape. The worst case of a deploy is linear: the strings of a definition total at
+  most 1,000,000 characters and each is matched against the patterns that apply to it. The engine has no backreferences,
+  lookarounds or atomic groups, so such a pattern refuses the schema (`NotSupportedException`); no generated schema has
+  a `pattern` keyword, and `\d`, `\w` follow Unicode instead of ECMAScript. Strict node configurations (`additionalProperties:
   false`, the SDK's `[NodeSchemaStrict]`, e.g. Sort@1 and Take@1) are rejected here for an unknown property; every other
   node stays lenient. Keep `PipelineSchemaValidatorBoundsTests` (4 and 8 nested If@1, time and allocation budget) green.
   Tests: `Services/PipelineSchemaValidatorBoundsTests` (generator-shaped schema in `GeneratorShapedPipelineSchema`,

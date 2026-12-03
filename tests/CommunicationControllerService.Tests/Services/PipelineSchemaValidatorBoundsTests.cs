@@ -257,6 +257,97 @@ internal class PipelineSchemaValidatorBoundsTests
         await AssertBounded(allocated);
     }
 
+    // ===== an adapter schema that applies a definition twice per level =========
+
+    private static async Task<(IReadOnlyList<string> Findings, long Allocated, TimeSpan Elapsed)> MeasureAsync(
+        string definition, string schema)
+    {
+        var validator = new PipelineSchemaValidator();
+        return await Task.Run(() =>
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+            var result = validator.Validate(definition, schema);
+            return (result, GC.GetAllocatedBytesForCurrentThread() - allocatedBefore, watch.Elapsed);
+        }).WaitAsync(RunawayGuard);
+    }
+
+    [Test]
+    [Arguments("""{ "allOf": [ { "$ref": "#/$defs/D{0}" }, { "$ref": "#/$defs/D{0}" } ] }""")]
+    [Arguments("""{ "properties": { "x": { "allOf": [ { "$ref": "#/$defs/D{0}" }, { "$ref": "#/$defs/D{0}" } ] } } }""")]
+    public async Task DefinitionAppliedTwicePerLevel_FortyLevelAcyclicChain_IsRefusedWithinBounds(string link)
+    {
+        const int levels = 40;
+        var defs = string.Join(", ", Enumerable.Range(0, levels)
+            .Select(k => $"\"D{k}\": {link.Replace("{0}", (k + 1).ToString())}"));
+        var schema = $$"""
+            { "properties": { "transformations": { "type": "array", "items": { "$ref": "#/$defs/D0" } } },
+              "$defs": { {{defs}}, "D{{levels}}": { "type": "object" } } }
+            """;
+        var definition = "{ \"transformations\": [ " + string.Concat(Enumerable.Repeat("{ \"x\": ", levels)) + "{}" +
+                         new string('}', levels) + " ] }";
+
+        var (findings, allocated, _) = await MeasureAsync(definition, schema);
+
+        await AssertRefusedWith(findings, $"more than {PipelineSchemaCompiler.MaxExpandedReferences} times");
+        await AssertBounded(allocated);
+    }
+
+    // ===== backtracking-prone regular expressions of the adapter schema =========
+
+    private const string CatastrophicPattern = "^(([a-z])+.)+[A-Z]([a-z])+$";
+
+    /// <summary>
+    ///     Far below the library's own match timeout (5 s per match), which a backtracking evaluation of these strings
+    ///     reaches on the first one.
+    /// </summary>
+    private static readonly TimeSpan LinearTimeBudget = TimeSpan.FromSeconds(4);
+
+    private static string ManyLongStrings(Func<string, string> node) =>
+        "{ \"transformations\": [ " +
+        string.Join(", ", Enumerable.Range(0, 20).Select(_ => node(new string('a', 20_000) + "!"))) + " ] }";
+
+    [Test]
+    [Arguments(null)]
+    [Arguments("https://json-schema.org/draft/2020-12/schema")]
+    [Arguments("https://json-schema.org/draft/2019-09/schema")]
+    [Arguments("http://json-schema.org/draft-07/schema#")]
+    [Arguments("http://json-schema.org/draft-06/schema#")]
+    [Arguments("https://json-schema.org/v1/2026")]
+    public async Task CatastrophicPattern_AgainstLongStrings_IsMatchedInLinearTime(string? metaSchema)
+    {
+        var schema = $$"""
+            { {{(metaSchema is null ? "" : $"\"$schema\": \"{metaSchema}\",")}}
+              "type": "object", "properties": { "transformations": { "type": "array", "items": {
+                "type": "object", "properties": { "v": { "type": "string", "pattern": "{{CatastrophicPattern}}" } } } } } }
+            """;
+
+        var (findings, _, elapsed) = await MeasureAsync(ManyLongStrings(s => $$"""{ "v": "{{s}}" }"""), schema);
+
+        await Assert.That(findings).Count().IsEqualTo(20);
+        await Assert.That(findings.All(f => f.StartsWith("/transformations/") && f.Contains("/v: "))).IsTrue();
+        await Assert.That(elapsed).IsLessThan(LinearTimeBudget);
+    }
+
+    [Test]
+    [Arguments("", 0)]
+    [Arguments(", \"additionalProperties\": false", 20)]
+    [Arguments(", \"unevaluatedProperties\": false", 20)]
+    public async Task CatastrophicPatternProperty_AgainstLongPropertyNames_IsMatchedInLinearTime(string sibling,
+        int expectedFindings)
+    {
+        var schema = $$"""
+            { "type": "object", "properties": { "transformations": { "type": "array", "items": {
+                "type": "object", "patternProperties": { "{{CatastrophicPattern}}": { "type": "integer" } }{{sibling}}
+            } } } }
+            """;
+
+        var (findings, _, elapsed) = await MeasureAsync(ManyLongStrings(s => $$"""{ "{{s}}": "x" }"""), schema);
+
+        await Assert.That(findings).Count().IsEqualTo(expectedFindings);
+        await Assert.That(elapsed).IsLessThan(LinearTimeBudget);
+    }
+
     // ===== bounded output =======================================================
 
     [Test]
