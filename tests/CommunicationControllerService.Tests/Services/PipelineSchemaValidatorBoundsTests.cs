@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
 
@@ -13,24 +12,31 @@ namespace Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Services;
 /// </summary>
 internal class PipelineSchemaValidatorBoundsTests
 {
-    private static readonly TimeSpan Generous = TimeSpan.FromSeconds(10);
+    /// <summary>
+    ///     A runaway guard, not a speed measurement: the allocation budget bounds the work, and a loaded machine
+    ///     stretched a bounded validation of a few seconds to 18 s. The validation runs beside the test, so a
+    ///     validation that never ends fails the test after this time instead of hanging it.
+    /// </summary>
+    private static readonly TimeSpan RunawayGuard = TimeSpan.FromSeconds(60);
     private const long AllocationBudget = 256L * 1024 * 1024;
 
     private readonly PipelineSchemaValidator _validator = new();
     private readonly string _schema = GeneratorShapedPipelineSchema.Build();
 
-    private (IReadOnlyList<string> Findings, TimeSpan Elapsed, long Allocated) Measure(string definition)
+    private Task<(IReadOnlyList<string> Findings, long Allocated)> MeasureAsync(string definition)
     {
-        var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
-        var stopwatch = Stopwatch.StartNew();
-        var findings = _validator.Validate(definition, _schema);
-        stopwatch.Stop();
-        return (findings, stopwatch.Elapsed, GC.GetAllocatedBytesForCurrentThread() - allocatedBefore);
+        return Task.Run(() => MeasureOnThisThread(definition)).WaitAsync(RunawayGuard);
     }
 
-    private static async Task AssertBounded(TimeSpan elapsed, long allocated)
+    private (IReadOnlyList<string> Findings, long Allocated) MeasureOnThisThread(string definition)
     {
-        await Assert.That(elapsed).IsLessThan(Generous);
+        var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+        var findings = _validator.Validate(definition, _schema);
+        return (findings, GC.GetAllocatedBytesForCurrentThread() - allocatedBefore);
+    }
+
+    private static async Task AssertBounded(long allocated)
+    {
         await Assert.That(allocated).IsLessThan(AllocationBudget);
     }
 
@@ -48,10 +54,10 @@ internal class PipelineSchemaValidatorBoundsTests
     [Arguments(8)]
     public async Task NestedIf_ValidDraft_IsValidatedWithinBounds(int depth)
     {
-        var (findings, elapsed, allocated) = Measure(GeneratorShapedPipelineSchema.NestedIfDraft(depth));
+        var (findings, allocated) = await MeasureAsync(GeneratorShapedPipelineSchema.NestedIfDraft(depth));
 
         await Assert.That(findings).IsEmpty();
-        await AssertBounded(elapsed, allocated);
+        await AssertBounded(allocated);
     }
 
     [Test]
@@ -59,18 +65,18 @@ internal class PipelineSchemaValidatorBoundsTests
     [Arguments(8)]
     public async Task NestedIf_DraftInvalidAtTheDeepestLevel_IsValidatedWithinBounds(int depth)
     {
-        var (findings, elapsed, allocated) =
-            Measure(GeneratorShapedPipelineSchema.NestedIfDraft(depth, breakInnermost: true));
+        var (findings, allocated) =
+            await MeasureAsync(GeneratorShapedPipelineSchema.NestedIfDraft(depth, breakInnermost: true));
 
         await Assert.That(findings.Any(f => f.StartsWith(PipelineDefinitionLimits.RefusedCode))).IsFalse();
         await Assert.That(findings.Any(f => f.Contains("valueText"))).IsTrue();
-        await AssertBounded(elapsed, allocated);
+        await AssertBounded(allocated);
     }
 
     [Test]
     public async Task InvalidRootNode_IsStillReported()
     {
-        var (findings, _, _) = Measure(GeneratorShapedPipelineSchema.NestedIfDraft(1, breakInnermost: true));
+        var (findings, _) = await MeasureAsync(GeneratorShapedPipelineSchema.NestedIfDraft(1, breakInnermost: true));
 
         await Assert.That(findings.Any(f => f.Contains("valueText"))).IsTrue();
         await Assert.That(findings.All(f => f.StartsWith("/transformations/"))).IsTrue();
@@ -84,10 +90,10 @@ internal class PipelineSchemaValidatorBoundsTests
         var draft = GeneratorShapedPipelineSchema.NestedIfDraft(PipelineDefinitionLimits.MaxNestingDepth + 1,
             siblings: 0);
 
-        var (findings, elapsed, allocated) = Measure(draft);
+        var (findings, allocated) = await MeasureAsync(draft);
 
         await AssertRefusedWith(findings, $"node lists more than {PipelineDefinitionLimits.MaxNestingDepth} levels");
-        await AssertBounded(elapsed, allocated);
+        await AssertBounded(allocated);
     }
 
     [Test]
@@ -97,7 +103,7 @@ internal class PipelineSchemaValidatorBoundsTests
         var draft = GeneratorShapedPipelineSchema.NestedIfDraft(PipelineDefinitionLimits.MaxNestingDepth - 1,
             siblings: 0);
 
-        var (findings, _, _) = Measure(draft);
+        var (findings, _) = await MeasureAsync(draft);
 
         await Assert.That(findings).IsEmpty();
     }
@@ -126,10 +132,10 @@ internal class PipelineSchemaValidatorBoundsTests
             yaml.Append("  - type: SetPrimitiveValue@1\n    valueText: v\n");
         }
 
-        var (findings, elapsed, allocated) = Measure(yaml.ToString());
+        var (findings, allocated) = await MeasureAsync(yaml.ToString());
 
         await AssertRefusedWith(findings, $"more than {PipelineDefinitionLimits.MaxPipelineNodes} nodes");
-        await AssertBounded(elapsed, allocated);
+        await AssertBounded(allocated);
     }
 
     [Test]
@@ -139,7 +145,7 @@ internal class PipelineSchemaValidatorBoundsTests
         var yaml = "transformations:\n  - type: SetPrimitiveValue@1\n    valueText: v\n    extra: " +
                    new string('[', 70) + new string(']', 70) + "\n";
 
-        var (findings, _, _) = Measure(yaml);
+        var (findings, _) = await MeasureAsync(yaml);
 
         await AssertRefusedWith(findings, $"more than {PipelineDefinitionLimits.MaxJsonDepth} levels deep");
     }
@@ -149,7 +155,7 @@ internal class PipelineSchemaValidatorBoundsTests
     {
         var definition = "description: " + new string('x', PipelineDefinitionLimits.MaxDefinitionLength) + "\n";
 
-        var (findings, _, _) = Measure(definition);
+        var (findings, _) = await MeasureAsync(definition);
 
         await AssertRefusedWith(findings, $"the limit is {PipelineDefinitionLimits.MaxDefinitionLength}");
     }
@@ -169,20 +175,20 @@ internal class PipelineSchemaValidatorBoundsTests
 
         yaml.Append("password: do-not-echo\n");
 
-        var (findings, elapsed, allocated) = Measure(yaml.ToString());
+        var (findings, allocated) = await MeasureAsync(yaml.ToString());
 
         await AssertRefusedWith(findings, "aliases are resolved");
         await Assert.That(findings[0]).DoesNotContain("do-not-echo");
-        await AssertBounded(elapsed, allocated);
+        await AssertBounded(allocated);
     }
 
     [Test]
     public async Task DeepYaml_IsRefusedWithoutOverflowingTheStack()
     {
-        var (findings, elapsed, allocated) = Measure(new string('[', 200_000) + new string(']', 200_000));
+        var (findings, allocated) = await MeasureAsync(new string('[', 200_000) + new string(']', 200_000));
 
         await AssertRefusedWith(findings, "levels deep");
-        await AssertBounded(elapsed, allocated);
+        await AssertBounded(allocated);
     }
 
     // ===== bounded output =======================================================
@@ -196,10 +202,10 @@ internal class PipelineSchemaValidatorBoundsTests
             yaml.Append("  - type: SetPrimitiveValue@1\n    targetPath: $.x\n");
         }
 
-        var (findings, elapsed, allocated) = Measure(yaml.ToString());
+        var (findings, allocated) = await MeasureAsync(yaml.ToString());
 
         await Assert.That(findings).Count().IsEqualTo(PipelineDefinitionLimits.MaxFindings + 1);
         await Assert.That(findings[^1]).Contains("more findings (only the first");
-        await AssertBounded(elapsed, allocated);
+        await AssertBounded(allocated);
     }
 }

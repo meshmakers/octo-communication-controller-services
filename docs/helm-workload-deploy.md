@@ -151,9 +151,12 @@ Hostnames are compared normalised (trimmed, no trailing dot, IDN as punycode, lo
   customer's own) are not reserved, and another tenant's claim on a host reserved for the deploying tenant counts for
   nothing;
 - a workload of another tenant that is not Undeployed or Disabled (`ActiveDeployment.IsActive`: Deployed, Pending, Error
-  - a failed upgrade may still serve its release) serves the host. The only exemption is the platform adapter host
-  `adapter.<platform domain>`, which Adapters (not pools, not applications) of several tenants share, one
-  `/<tenantId>` path each (AB#5300). No creation time decides (a tenant can write it): an Undeployed claim holds
+  - a failed upgrade may still serve its release) serves the host. The only exemptions are the shared adapter
+  hosts, reserved for Adapters (not pools, not applications) that several tenants share, one `/<tenantId>` path
+  each: the platform adapter host `adapter.<platform domain>` and the per-adapter-type hosts
+  `adapter-<type>.<platform domain>` (`adapter-finapi`, `adapter-eda`; exactly one label after `adapter-`, directly
+  under a configured domain - not a customer's domain, not a sub-domain). Another tenant's non-adapter claim there
+  counts for nothing, so a written state cannot take such a host from the adapters of every tenant. No creation time decides (a tenant can write it): an Undeployed claim holds
   nothing, and the first tenant to deploy a free host keeps it;
 - a host does not normalise, `publicUri` is neither `https://<host>` nor a bare host, a host-bearing override is secret, or the
   `ValuesYaml` cannot be read or uses anchors, aliases or merge keys (Helm resolves them, this reader would not), or
@@ -161,8 +164,9 @@ Hostnames are compared normalised (trimmed, no trailing dot, IDN as punycode, lo
 - an ingress annotation would add hosts or server configuration (`server-alias`, any `*-snippet`), in `Values` or
   `ValuesYaml`;
 - another tenant's workloads cannot be read right now;
-- the host is `adapter.<platform domain>` and the workload is no Adapter (also while no adapter serves it yet), or an
-  Adapter there sets its own ingress path or `tenantId` in its values (the `/<tenantId>` path is what tells the
+- the host is a shared adapter host (`adapter.<platform domain>` or `adapter-<type>.<platform domain>`) and the
+  workload is no Adapter (also while no adapter serves it yet), or an Adapter there sets its own ingress path or
+  `tenantId` in its values (the `/<tenantId>` path is what tells the
   tenants on that host apart);
 - a host value has a placeholder that does not resolve, a host override holds a value that is not text, or the
   `ValuesYaml` is longer than 64 KiB or nested deeper than 32 levels (the guard reads every tenant's stored values at
@@ -170,14 +174,14 @@ Hostnames are compared normalised (trimmed, no trailing dot, IDN as punycode, lo
 A `Values` override counts as a host when the last segment of its path, split on every `.` as the operator does,
 contains "host" (`ingress.hostname`, `ingress.hosts[0]`), not a path or pathType below it. An unreadable `ValuesYaml`
 of another tenant's workload keeps that workload's `Hostname` and `Values` claims. **Not enforced:** which chart an
-Adapter on the shared host uses. A platform chart that renders `path: /` (e.g. `octo-mesh-demo-app`,
-`octo-mesh-schema-provider`) on an `RtAdapter` would answer for the whole host; the chart choice belongs to the open
-chart and repository allow list (AB#10274 criterion 1).
+Adapter on a shared adapter host (`adapter.<platform domain>` or `adapter-<type>.<platform domain>`) uses. A platform chart that renders `path: /` (e.g. `octo-mesh-demo-app`,
+`octo-mesh-schema-provider`) on an `RtAdapter` would answer for the whole host; the chart choice belongs to the
+workload allow-list below.
 A refusal never changes the workload's state: an Error written there would make the refused claim active and let a
 refused squatter block the real owner. Messages never name the other tenant. The activator's `WorkloadHostnameIndex`
 applies the same rules to routing (`Hostname` only): normalised keys, no route for a reserved host of another tenant,
-and on a host several tenants claim only active claims count: on the adapter host only active adapters count (another
-tenant's application there cannot stop them), otherwise
+and on a host several tenants claim only active claims count: on a shared adapter host only active adapters count
+(another tenant's application there cannot stop them, and a non-adapter is not routed there), otherwise
 the one tenant with an active workload is routed, nobody while several are.
 
 Limits: entity writes (create and update of `Hostname` and values) go through the asset repository, which the
@@ -185,14 +189,78 @@ controller does not see; deploy, reconcile and routing are where a host takes ef
 deployed before this check existed keeps its Ingress until it is undeployed (reconcile re-dispatches only Pending
 workloads); AB#10305 lists such hosts on every cluster. `DeploymentState` is a tenant-writable attribute: a tenant that
 marks its own entity active on another tenant's host can block that tenant's next deploy and its activator route
-(denial of service, not a takeover; reserved data hosts are not affected). **Not covered at all:** a chart that renders
+(denial of service, not a takeover; reserved data hosts and shared adapter hosts are not affected). An application or
+pool deployed on an `adapter-<type>.<platform domain>` host before these hosts were reserved keeps its Ingress, but
+it is no longer routed by the activator and its next deploy is refused; move it to another host. **Not covered at all:** a chart that renders
 Ingress hosts from keys other than `publicUri` and `ingress.*host*`, in particular a chart from a Helm repository the
 tenant registered itself (`RepositoryUrl` comes from the tenant's own entity, no allow list). Such a chart can serve
-any host; this guard does not see it, and no control covers it today. The read-only list of shared hosts (AB#10305
-condition 4) only finds such conflicts afterwards; an allow list of Helm repositories is the open control (AB#10274).
+any host; this guard does not see it. The workload allow-list below keeps such a repository out once it runs
+in `Enforce`; the read-only list of shared hosts only finds such conflicts afterwards.
 The reservation of `data-<t>` covers only the domains configured under `Domains`; a cluster without them reserves
 nothing. The guard reads the tenants the adapter cache has loaded, and the check and the Pending write are not atomic:
 two tenants racing for one free, non-reserved host can both pass.
+
+**Workload allow-list.** A tenant that may write a workload chooses its chart repository
+(its own `HelmRepositoryConfiguration`), its values and `ReceivesClusterSecrets`. Without a server-side limit it could
+make the shared operator deploy any image or chart and hand it the broker password and, with the flag, the cluster's
+shared data-store credentials. So `DeployWorkloadAsync` checks the final deploy event, exactly as the operator would
+receive it, right before `NotifyWorkloadDeployedAsync` - on every dispatch: Deploy-1, the REST deploy, the starter and
+the pending re-dispatch on site registration. The lists are controller configuration (section `WorkloadAllowList`,
+helm values `services.communication.workloadAllowList` of the `octo-mesh` chart), never tenant data, so a tenant's own
+repository entity cannot widen them:
+
+- `HelmRepositories`: the resolved repository URL (explicit `HelmRepository` association or purpose fallback) must be
+  listed. Compared normalised: scheme and host lower case, default port and trailing slashes dropped, dot segments
+  resolved. A URL with user info, a query or a fragment never matches; messages never echo user info.
+- `ImageRegistries`: every image identity in the tenant layers (`ValuesYaml`, then `Values[]` set at their dotted paths
+  the way the operator sets them) must lie under an entry (a registry, or a registry/namespace prefix, on segment
+  boundaries; `docker.io/meshmakers` admits `docker.io/meshmakers/x`, not `docker.io/meshmakers-evil/x`). Read as an
+  image: a text under a key `image`, `images` or ending in `Image` (a full reference); a mapping under such a key, whose
+  `repository` / `repo` is judged alone and composed with every `*registry` key (the chart decides which key it
+  reads, so a registry key can be a decoy); a map or list of such mappings, or a map of image texts under `images`;
+  a text under `registry`, `privateRegistry` or `*imageRegistry` anywhere else (it must be a whole allowed
+  registry). A reference without a registry counts as Docker Hub (`docker.io/...`), whatever registry the operator
+  projects. A YAML null (`~`, `null`) counts as `""`, as Helm deletes such a key. A tag or digest alone changes no
+  identity; only `pullSecrets`, `imagePullSecrets`, `pullPolicy` and `imagePullPolicy` keys are skipped. Refused as
+  unreadable (fail closed): a secret override on an image path, an empty registry key without a repository (it clears
+  the cluster's registry), a registry value that is no registry host or a boolean or number for Helm (`false`, `0e0`; a chart would skip it), a `ValuesYaml` above 64 KiB, deeper than 32 levels, with more than one document, duplicate
+  keys, anchors, aliases, merge keys or explicit tags other than a string tag (Helm decodes `!!binary` keys), or one
+  that cannot be parsed.
+- `ClusterSecretCharts`: `ReceivesClusterSecrets = true` only for a listed (repository URL, chart name) pair; adapter
+  pools stay forced to `false`.
+
+`Mode` is `Audit` only while it is unset; any other value than `Audit` or `Enforce` (a typo, `""`, `0`, `false`)
+stops the controller at start with a configuration error, and the guard enforces any mode other than `Audit`. In
+`Audit` nothing changes, every deploy an enforcing controller would refuse is logged as a warning
+`Workload allow-list (Audit): workload '<name>' (<rtId>) would be refused in Enforce - <rule>: <detail>`. That log is
+the inventory a cluster's lists are built from. `Enforce` refuses with an error naming the rule
+(`WorkloadAllowList:HelmRepositories`, `:ImageRegistries`, `:ClusterSecretCharts`); nothing reaches the operator and,
+as with the hostname guard, the workload's state is not changed (the release that runs keeps running). An empty list
+in `Enforce` refuses everything of its kind; the chart refuses `Enforce` without a Helm repository. Environment
+variables: `OCTO_WORKLOADALLOWLIST__MODE`, `__HELMREPOSITORIES__<i>`, `__IMAGEREGISTRIES__<i>`,
+`__CLUSTERSECRETCHARTS__<i>__REPOSITORYURL` / `__CHARTNAME`.
+
+Switch per cluster, in `octo-mesh-deployment/clusters/<cluster>/values-octo-mesh.yaml`, then the cluster's CD run:
+
+```yaml
+services:
+  communication:
+    workloadAllowList:
+      mode: Audit            # Enforce once a week of audit logs is clean; roll back = Audit + CD run
+      helmRepositories:
+        - https://meshmakers.github.io/charts
+        - https://meshmakers.github.io/apps
+      imageRegistries:
+        - docker.io/meshmakers
+      clusterSecretCharts:
+        - repositoryUrl: https://meshmakers.github.io/apps
+          chartName: some-app
+```
+
+**Not covered:** images a chart renders from its own defaults or templates, image keys under other names, and objects a
+chart renders into another namespace or at cluster scope. Those need the operator's second gate (`helm template` before
+`helm upgrade`). Applying the list also to edge deployment sites is deliberate (one rule set per
+controller); an edge cluster's repositories go on the list of the controller that serves it.
 
 **Workload event routing.** `NotifyWorkloadDeployedAsync` and
 `NotifyWorkloadUndeployedAsync` route only to the SignalR connection(s)

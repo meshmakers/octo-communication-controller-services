@@ -232,7 +232,7 @@ internal class SchedulerMetricsTests : LeaseSchedulerServiceTestsBase
     {
         // Arrange
         var borrower = $"t-{Guid.NewGuid():N}";
-        ArrangeBusyMember(borrower, expiresAtUtc: DateTime.UtcNow.AddSeconds(-1));
+        ArrangeBusyMember(borrower, expiresAtUtc: Clock.UtcNow.AddSeconds(-1));
         LeaseService.InterruptAndRequeueAsync(Arg.Any<Communication.Contracts.DataTransferObjects.LeaseDto>(),
             Arg.Any<LeaseInterruptReason>(), Arg.Any<string>()).Returns("retry-execution-id");
 
@@ -270,7 +270,7 @@ internal class SchedulerMetricsTests : LeaseSchedulerServiceTestsBase
         var recorded = Collect(async () =>
         {
             await Scheduler.RunSchedulingRoundAsync();
-            await Task.Delay(TimeSpan.FromSeconds(1.3));
+            AdvanceClock(TimeSpan.FromSeconds(1.3));
             await Scheduler.RunSchedulingRoundAsync();
         });
 

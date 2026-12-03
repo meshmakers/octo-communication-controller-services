@@ -3,7 +3,6 @@ using System.Text.Encodings.Web;
 using Meshmakers.Octo.Backend.CommunicationControllerServices;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Hubs;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Options;
-using Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Services.DeploymentSiteServiceTests;
 using Meshmakers.Octo.Communication.Contracts;
 using Meshmakers.Octo.Services.Infrastructure;
 using Microsoft.AspNetCore.Authentication;
@@ -33,8 +32,7 @@ namespace Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Hubs;
 ///     provider and the filter <c>Program.cs</c> installs, because the Error line is written by SignalR, not by the
 ///     gate. The control cases pin that every other exception out of <c>OnConnectedAsync</c> still logs Error.
 /// </remarks>
-// Both keys the suite uses for tests that swap NLog.LogManager.Configuration (some older ones use the second).
-[NotInParallel(new[] { nameof(NLog.LogManager), nameof(DeployWorkloadServiceAccountCredentialsTests) })]
+[NotInParallel(nameof(NLog.LogManager))]
 internal class HubConnectionRefusalLogTests
 {
     private const string TestScheme = "Test";

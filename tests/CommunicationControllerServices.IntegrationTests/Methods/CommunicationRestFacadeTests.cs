@@ -54,6 +54,7 @@ public sealed class CommunicationRestFacadeTests(CommunicationControllerFixture 
 {
     private const string CommunicationManagement = "CommunicationManagement";
     private const string Subject = "facade-user";
+    private const string ServiceClientId = "facade-service-client";
 
     private readonly CapturingAudit _audit = new();
     private readonly CapturingLogs _logs = new();
@@ -193,6 +194,7 @@ public sealed class CommunicationRestFacadeTests(CommunicationControllerFixture 
         record.Transport.Should().Be("in-process");
         record.Outcome.Should().Be(CkMethodAuditOutcomes.Success);
         record.CallerSubject.Should().Be(Subject);
+        record.TokenKind.Should().BeNull("the method path's audit filter sets no token kind (AB#10054: fallback only)");
         _logs.All.Should().NotContain("ran on the fallback");
     }
 
@@ -209,7 +211,45 @@ public sealed class CommunicationRestFacadeTests(CommunicationControllerFixture 
         record.MethodId.Should().Be(methodId);
         record.Transport.Should().Be(CommunicationMethodFacade.FallbackTransport);
         record.Outcome.Should().Be(CkMethodAuditOutcomes.Success);
-        _logs.All.Should().Contain("Reason=role-missing");
+        record.TokenKind.Should().Be(CkMethodAuditTokenKinds.User, "the fallback's audit event names the token kind");
+        _logs.All.Should().Contain("Reason=role-missing, TokenKind=user");
+    }
+
+    [Theory]
+    [MemberData(nameof(Endpoints))]
+    public async Task AUserTokenWithTheMappedSubjectClaim_NamesTheTokenKindUser_NotService(string endpoint, string methodId)
+    {
+        // AB#10054 abuse case: inbound claim mapping renames sub to NameIdentifier; such a user must not count as a service
+        var result = await CallAsync(endpoint, Caller(["Development"], mappedSubject: true));
+
+        StatusOf(result).Should().BeLessThan(300);
+        var record = _audit.Records.Should().ContainSingle().Subject;
+        record.MethodId.Should().Be(methodId);
+        record.Transport.Should().Be(CommunicationMethodFacade.FallbackTransport);
+        record.TokenKind.Should().Be(CkMethodAuditTokenKinds.User, "a mapped sub is still a user token");
+        _logs.All.Should().Contain("Reason=role-missing, TokenKind=user");
+        _logs.All.Should().NotContain("TokenKind=service");
+    }
+
+    [Theory]
+    [MemberData(nameof(Endpoints))]
+    public async Task AServiceTokenWithTheScopeButWithoutTheRole_NamesTheTokenKindService_InTheFallbackWarnLine(
+        string endpoint, string methodId)
+    {
+        // AB#10054: a client-credentials token has no sub claim; the WARN line names its kind (never the client id)
+        var result = await CallAsync(endpoint, Caller(["Development"], service: true));
+
+        StatusOf(result).Should().BeLessThan(300, "the service-client fallback still serves until AB#10054 closes it");
+        ServiceCalls(endpoint).Should().Be(1);
+        var record = _audit.Records.Should().ContainSingle().Subject;
+        record.MethodId.Should().Be(methodId);
+        record.Transport.Should().Be(CommunicationMethodFacade.FallbackTransport);
+        record.TokenKind.Should().Be(CkMethodAuditTokenKinds.Service, "the fallback's audit event names the token kind");
+        record.CallerSubject.Should().Be(ServiceClientId, "the audit keeps the client id as caller, the WARN line does not");
+        var warn = _logs.All.Split('\n').Should().ContainSingle(l => l.Contains("ran on the fallback")).Subject;
+        warn.Should().StartWith("[Warning]");
+        warn.Should().Contain("Reason=role-missing, TokenKind=service");
+        warn.Should().NotContain(ServiceClientId, "the WARN line names the token kind, never the client id");
     }
 
     [Theory]
@@ -239,6 +279,7 @@ public sealed class CommunicationRestFacadeTests(CommunicationControllerFixture 
         record.Transport.Should().Be(CommunicationMethodFacade.FallbackTransport);
         record.Outcome.Should().Be(CkMethodErrorCodes.MethodForbidden);
         record.MethodId.Should().Be(methodId);
+        record.TokenKind.Should().Be(CkMethodAuditTokenKinds.User, "a refusal on the fallback names the token kind too");
     }
 
     [Theory]
@@ -590,6 +631,29 @@ public sealed class CommunicationRestFacadeTests(CommunicationControllerFixture 
     }
 
     /// <summary>
+    ///     AB#5701: the REST contract "no body = every trigger" holds end to end after the method path refuses an all-null
+    ///     parameter record: the facade sends <c>{}</c> for a request without a body, and the handler reads it as the
+    ///     tenant-wide call (method path with the role, direct path without it).
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARestCallWithoutABody_IsTheTenantWideCall_OnBothPaths(bool withRole)
+    {
+        var user = Caller(withRole ? [CommunicationManagement] : ["Development"]);
+
+        var deploy = await Trigger(user).DeployTrigger();
+        var undeploy = await Trigger(user).UndeployTrigger();
+
+        StatusOf(deploy).Should().Be(StatusCodes.Status204NoContent);
+        StatusOf(undeploy).Should().Be(StatusCodes.Status204NoContent);
+        await _trigger.Received(1).UpdateScheduleAsync(TenantId);
+        await _trigger.Received(1).RemoveScheduleAsync(TenantId);
+        await _trigger.DidNotReceive().UpdateScheduleAsync(Arg.Any<string>(), Arg.Any<PipelineTriggerSelection>());
+        await _trigger.DidNotReceive().RemoveScheduleAsync(Arg.Any<string>(), Arg.Any<PipelineTriggerSelection>());
+    }
+
+    /// <summary>
     ///     Abuse case of AB#9050: a caller with the declared role but a token of another tenant deploys nothing - not in the
     ///     route tenant, not in the token's tenant (every service call names a tenant; none happened).
     /// </summary>
@@ -764,9 +828,16 @@ public sealed class CommunicationRestFacadeTests(CommunicationControllerFixture 
         return pipeline.RtId;
     }
 
-    private ClaimsPrincipal Caller(string[] roles, string? tenant = "")
+    private ClaimsPrincipal Caller(string[] roles, string? tenant = "", bool service = false, bool mappedSubject = false)
     {
-        var claims = new List<Claim> { new("sub", Subject), new("scope", "octo_api"), new("name", "Facade User") };
+        // a service (client-credentials) token carries client_id and no sub claim; a user token whose sub the JWT bearer
+        // handler's inbound claim mapping renamed carries ClaimTypes.NameIdentifier instead of sub
+        var claims = service
+            ? new List<Claim> { new("client_id", ServiceClientId), new("scope", "octo_api") }
+            : new List<Claim>
+            {
+                new(mappedSubject ? ClaimTypes.NameIdentifier : "sub", Subject), new("scope", "octo_api"), new("name", "Facade User")
+            };
         claims.AddRange(roles.Select(r => new Claim("role", r)));
         if (tenant != null)
         {

@@ -23,7 +23,7 @@ internal class ReapAndScaleUpTests : LeaseSchedulerServiceTestsBase
     [Test]
     public async Task AnExpiredLease_IsInterruptedRequeuedAndTheMemberIsDrained()
     {
-        var connectionId = ArrangeBusyMember(TenantA, expiresAtUtc: DateTime.UtcNow.AddSeconds(-1));
+        var connectionId = ArrangeBusyMember(TenantA, expiresAtUtc: Clock.UtcNow.AddSeconds(-1));
         LeaseService.InterruptAndRequeueAsync(Arg.Any<LeaseDto>(), Arg.Any<LeaseInterruptReason>(), Arg.Any<string>())
             .Returns("retry-execution-id");
 
@@ -48,7 +48,7 @@ internal class ReapAndScaleUpTests : LeaseSchedulerServiceTestsBase
     [Test]
     public async Task ALeaseInsideItsTtl_IsNotReaped()
     {
-        var connectionId = ArrangeBusyMember(TenantA, expiresAtUtc: DateTime.UtcNow.AddMinutes(5));
+        var connectionId = ArrangeBusyMember(TenantA, expiresAtUtc: Clock.UtcNow.AddMinutes(5));
 
         var reaped = await Scheduler.ReapExpiredLeasesAsync();
 
@@ -113,7 +113,7 @@ internal class ReapAndScaleUpTests : LeaseSchedulerServiceTestsBase
         ArrangeBusyMember(TenantB);
 
         await Scheduler.RunSchedulingRoundAsync();
-        await Task.Delay(TimeSpan.FromSeconds(1.2));
+        AdvanceClock(TimeSpan.FromSeconds(1.2));
         await Scheduler.RunSchedulingRoundAsync();
 
         await DeploymentSiteService.Received(1).ScaleAdapterPoolAsync(LenderTenantId, pool.RtId, 2);

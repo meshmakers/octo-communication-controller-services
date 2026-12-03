@@ -1,5 +1,21 @@
 # Changelog
 
+## 4.24.0 - 2026-12-02
+
+_Required bump level: minor._
+
+### Added
+
+- Methods 'PipelineTrigger.DeployAll-1' and 'PipelineTrigger.UndeployAll-1': optional parameters 'triggerRtIds'
+  (StringArray), 'pipelineRtId' (String) and 'dataFlowRtId' (String) _(minor — optional method parameters)_
+
+AB#9387: deploy and undeploy only the named triggers, or those of one pipeline or one data flow (at most one selection kind
+per call). The other triggers of the tenant keep their schedule, deployment state and rtVersion. A refused selection, or a
+pipeline or data flow without triggers, answers the declared `PIPELINE_TRIGGERS_DEPLOY_FAILED` /
+`PIPELINE_TRIGGERS_UNDEPLOY_FAILED` with parameter `reason` = `selection-invalid` / `selection-empty` before anything
+changes (no new error code: that would be a Major, row M8). Without a selection both
+methods act on every trigger of the tenant exactly as in 4.23.0. No access changes, no acknowledgement, no migration.
+
 ## 4.23.0 - 2026-12-01
 
 _Required bump level: minor._

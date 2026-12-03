@@ -2322,6 +2322,65 @@ internal class CommunicationRepository : ICommunicationRepository
         }
     }
 
+    public async Task<IReadOnlyList<PipelineTriggerTopology>> GetTriggerTopologyAsync(string tenantId)
+    {
+        var tenantRepository = await _systemContext.FindTenantRepositoryAsync(tenantId);
+
+        using var session = await tenantRepository.GetSessionAsync();
+        try
+        {
+            var triggers = await tenantRepository.GetRtEntitiesByTypeAsync<RtPipelineTrigger>(session,
+                RtEntityQueryOptions.Create());
+            var triggerRtIds = triggers.Items.Select(x => x.RtId).ToList();
+            if (triggerRtIds.Count == 0)
+            {
+                return [];
+            }
+
+            // PipelineTrigger -> Pipeline (Triggers) and PipelineTrigger -> DataFlow (ParentChild), both outbound
+            var pipelines = await tenantRepository.GetRtAssociationTargetsAsync<RtPipelineTrigger, RtPipeline>(session,
+                triggerRtIds, SystemCommunicationCkIds.RtCkTriggersRoleId, GraphDirections.Outbound, null,
+                RtEntityQueryOptions.Create());
+            var dataFlows = await tenantRepository.GetRtAssociationTargetsAsync<RtPipelineTrigger, RtDataFlow>(session,
+                triggerRtIds, SystemCkIds.RtCkParentChildRoleId, GraphDirections.Outbound, null,
+                RtEntityQueryOptions.Create());
+
+            var result = new List<PipelineTriggerTopology>(triggers.Items.Count());
+            foreach (var trigger in triggers.Items)
+            {
+                var key = trigger.ToRtEntityId();
+                IReadOnlyList<OctoObjectId> pipelineRtIds = pipelines.TryGetValue(key, out var p)
+                    ? p.Items.Select(x => x.RtId).ToList()
+                    : [];
+                OctoObjectId? dataFlowRtId = dataFlows.TryGetValue(key, out var d) && d.Items.Any()
+                    ? d.Items.First().RtId
+                    : null;
+                result.Add(new PipelineTriggerTopology(trigger, dataFlowRtId, pipelineRtIds));
+            }
+
+            return result;
+        }
+        catch (Exception e)
+        {
+            throw CommunicationRepositoryException.CommonFailedGettingTriggers(tenantId, e);
+        }
+    }
+
+    public async Task<RtDataFlow?> GetDataFlowAsync(string tenantId, OctoObjectId dataFlowRtId)
+    {
+        var tenantRepository = await _systemContext.FindTenantRepositoryAsync(tenantId);
+
+        using var session = await tenantRepository.GetSessionAsync();
+        try
+        {
+            return await tenantRepository.GetRtEntityByRtIdAsync<RtDataFlow>(session, dataFlowRtId);
+        }
+        catch (Exception e)
+        {
+            throw CommunicationRepositoryException.CommonFailedGettingByDataFlow(tenantId, dataFlowRtId, e);
+        }
+    }
+
     public async Task<IDictionary<RtPipelineTrigger, IList<RtPipeline>>> GetTriggersAndPipelinesAsync(
         string tenantId)
     {

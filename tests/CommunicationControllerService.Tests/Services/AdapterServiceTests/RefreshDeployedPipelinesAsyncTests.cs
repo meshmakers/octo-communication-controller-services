@@ -305,7 +305,7 @@ internal class RefreshDeployedPipelinesAsyncTests : AdapterServiceTestsBase
         var refreshed = await AdapterService.RefreshDeployedPipelinesAsync("unknownTenant");
 
         await Assert.That(refreshed).IsEqualTo(0);
-        await TriggerManagementService.DidNotReceiveWithAnyArgs().UpdateScheduleAsync(default!, default!);
+        await TriggerManagementService.DidNotReceiveWithAnyArgs().UpdateScheduleAsync(default!, default(IReadOnlySet<OctoObjectId>)!);
     }
 
     [Test]
@@ -543,7 +543,7 @@ internal class RefreshDeployedPipelinesAsyncTests : AdapterServiceTestsBase
         await AdapterService.RefreshDeployedPipelinesAsync(TenantId);
 
         using var _ = Assert.Multiple();
-        await TriggerManagementService.DidNotReceiveWithAnyArgs().UpdateScheduleAsync(default!, default!);
+        await TriggerManagementService.DidNotReceiveWithAnyArgs().UpdateScheduleAsync(default!, default(IReadOnlySet<OctoObjectId>)!);
         await CommunicationEventService.Received(1).StoreErrorEventAsync(TenantId,
             Arg.Is<string>(message => message.Contains("DeployTriggers")));
     }

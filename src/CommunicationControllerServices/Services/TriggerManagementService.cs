@@ -486,49 +486,8 @@ internal class TriggerManagementService(
             var schedulingAttemptCount = 0;
             var failedSchedulingAttemptCount = 0;
 
-            foreach (var pipelineTriggerKeyValue in triggersToSchedule)
-            {
-                var pipelineTrigger = pipelineTriggerKeyValue.Key;
-                var schedulingAttempted = false;
-                try
-                {
-                    if (pipelineTriggerKeyValue.Value.Count == 0)
-                    {
-                        logger.LogError(
-                            "[{TenantId}] Trigger '{TriggerRtId}' has no associated pipelines and cannot be deployed",
-                            tenantId, pipelineTrigger.RtId);
-                        await eventService.StoreErrorEventAsync(tenantId,
-                            $"Trigger '{pipelineTrigger.RtId}' has no associated pipelines and cannot be deployed.");
-                        await communicationRepository.SetPipelineTriggerDeploymentStateAsync(tenantId,
-                            pipelineTrigger.RtId, RtDeploymentStateEnum.Error);
-                        continue;
-                    }
-
-                    var deployedPipelines = pipelineTriggerKeyValue.Value.Where(IsNotUndeployed).ToList();
-                    if (deployedPipelines.Count == 0)
-                    {
-                        logger.LogInformation(
-                            "[{TenantId}] Trigger '{TriggerRtId}' is not scheduled: all of its pipelines are undeployed",
-                            tenantId, pipelineTrigger.RtId);
-                        await communicationRepository.SetPipelineTriggerDeploymentStateAsync(tenantId,
-                            pipelineTrigger.RtId, RtDeploymentStateEnum.Undeployed);
-                        continue;
-                    }
-
-                    schedulingAttempted = true;
-                    schedulingAttemptCount++;
-                    await ScheduleTriggerAsync(tenantId, scheduleGroup, pipelineTrigger, deployedPipelines);
-                }
-                catch (Exception e)
-                {
-                    if (schedulingAttempted)
-                    {
-                        failedSchedulingAttemptCount++;
-                    }
-
-                    await RecordTriggerFailureAsync(tenantId, pipelineTrigger, e, triggerFailures);
-                }
-            }
+            (schedulingAttemptCount, failedSchedulingAttemptCount) =
+                await ScheduleTriggersAsync(tenantId, scheduleGroup, triggersToSchedule, triggerFailures);
 
             if (triggerFailures.Count > 0)
             {
@@ -561,6 +520,65 @@ internal class TriggerManagementService(
             $"Trigger schedule updated with {scheduledTriggerCount} trigger(s)."));
 
         logger.LogInformation("[{TenantId}] Startup completed", tenantId);
+    }
+
+    /// <summary>
+    ///     Schedules each trigger of <paramref name="pipelineTriggerKeyValues" /> with its deployed pipelines and sets it
+    ///     Deployed (a trigger without pipelines Error, one whose pipelines are all undeployed Undeployed). Shared by the
+    ///     tenant-wide and the selected deploy (AB#9387), so both register exactly the same recurring sends with the same
+    ///     schedule ids.
+    /// </summary>
+    private async Task<(int SchedulingAttempts, int FailedSchedulingAttempts)> ScheduleTriggersAsync(string tenantId,
+        string scheduleGroup, IEnumerable<KeyValuePair<RtPipelineTrigger, IList<RtPipeline>>> pipelineTriggerKeyValues,
+        List<Exception> triggerFailures)
+    {
+        var schedulingAttemptCount = 0;
+        var failedSchedulingAttemptCount = 0;
+        foreach (var pipelineTriggerKeyValue in pipelineTriggerKeyValues)
+        {
+            var pipelineTrigger = pipelineTriggerKeyValue.Key;
+            var schedulingAttempted = false;
+            try
+            {
+                if (pipelineTriggerKeyValue.Value.Count == 0)
+                {
+                    logger.LogError(
+                        "[{TenantId}] Trigger '{TriggerRtId}' has no associated pipelines and cannot be deployed",
+                        tenantId, pipelineTrigger.RtId);
+                    await eventService.StoreErrorEventAsync(tenantId,
+                        $"Trigger '{pipelineTrigger.RtId}' has no associated pipelines and cannot be deployed.");
+                    await communicationRepository.SetPipelineTriggerDeploymentStateAsync(tenantId,
+                        pipelineTrigger.RtId, RtDeploymentStateEnum.Error);
+                    continue;
+                }
+
+                var deployedPipelines = pipelineTriggerKeyValue.Value.Where(IsNotUndeployed).ToList();
+                if (deployedPipelines.Count == 0)
+                {
+                    logger.LogInformation(
+                        "[{TenantId}] Trigger '{TriggerRtId}' is not scheduled: all of its pipelines are undeployed",
+                        tenantId, pipelineTrigger.RtId);
+                    await communicationRepository.SetPipelineTriggerDeploymentStateAsync(tenantId,
+                        pipelineTrigger.RtId, RtDeploymentStateEnum.Undeployed);
+                    continue;
+                }
+
+                schedulingAttempted = true;
+                schedulingAttemptCount++;
+                await ScheduleTriggerAsync(tenantId, scheduleGroup, pipelineTrigger, deployedPipelines);
+            }
+            catch (Exception e)
+            {
+                if (schedulingAttempted)
+                {
+                    failedSchedulingAttemptCount++;
+                }
+
+                await RecordTriggerFailureAsync(tenantId, pipelineTrigger, e, triggerFailures);
+            }
+        }
+
+        return (schedulingAttemptCount, failedSchedulingAttemptCount);
     }
 
     private async Task ScheduleTriggerAsync(string tenantId, string scheduleGroup, RtPipelineTrigger pipelineTrigger,
@@ -732,6 +750,245 @@ internal class TriggerManagementService(
                 $"Trigger schedule removal failed: {e.Message}");
             throw TriggerManagementServiceException.RemoveScheduleFailed(tenantId, e);
         }
+    }
+
+    public async Task RemoveScheduleAsync(string tenantId, PipelineTriggerSelection selection)
+    {
+        if (selection.IsAll)
+        {
+            await RemoveScheduleAsync(tenantId);
+            return;
+        }
+
+        var selected = await ResolveSelectionAsync(tenantId, selection);
+        await RemoveSelectedSchedulesAsync(tenantId, selected, disabledTriggerState: RtDeploymentStateEnum.Pending);
+    }
+
+    public async Task UpdateScheduleAsync(string tenantId, PipelineTriggerSelection selection)
+    {
+        if (selection.IsAll)
+        {
+            await UpdateScheduleAsync(tenantId);
+            return;
+        }
+
+        var selected = await ResolveSelectionAsync(tenantId, selection);
+        logger.LogInformation("[{TenantId}] Deploying {Count} selected trigger(s)", tenantId, selected.Count);
+
+        var scheduleGroup = CreateScheduleGroup(tenantId);
+        await RemoveSelectedSchedulesAsync(tenantId, selected, disabledTriggerState: RtDeploymentStateEnum.Undeployed);
+
+        var scheduledCount = 0;
+        try
+        {
+            var selectedRtIds = selected.Select(x => x.Trigger.RtId).ToHashSet();
+            // Enabled triggers only, as the tenant-wide deploy: a disabled selected trigger stays Undeployed (AB#10359).
+            var pipelineTriggerKeyValues = (await communicationRepository.GetTriggersAndPipelinesAsync(tenantId))
+                .Where(x => selectedRtIds.Contains(x.Key.RtId))
+                .ToList();
+
+            var triggerFailures = new List<Exception>();
+            await ScheduleTriggersAsync(tenantId, scheduleGroup, pipelineTriggerKeyValues, triggerFailures);
+            ThrowIfAnyTriggerFailed(pipelineTriggerKeyValues.Count, triggerFailures);
+            scheduledCount = pipelineTriggerKeyValues.Count;
+        }
+        catch (Exception e)
+        {
+            await eventService.StoreErrorEventAsync(tenantId,
+                $"Trigger schedule update of the selected triggers failed: {e.Message}");
+            throw TriggerManagementServiceException.UpdateScheduleFailed(tenantId, e);
+        }
+
+        await StoreScheduleEventBestEffortAsync(tenantId, () => eventService.StoreInformationEventAsync(tenantId,
+            $"Trigger schedule updated for {scheduledCount} of {selected.Count} selected trigger(s); " +
+            "the other triggers of the tenant were not changed."));
+    }
+
+    /// <summary>
+    ///     AB#9387: the triggers a selection names, validated before anything changes. Refused (invalid): more than one kind,
+    ///     an empty trigger list, a malformed id, an id that is no trigger / pipeline / data flow of the tenant (an id of
+    ///     another tenant is unknown here). Reported (empty): a pipeline or data flow without triggers.
+    /// </summary>
+    internal async Task<IReadOnlyList<PipelineTriggerTopology>> ResolveSelectionAsync(string tenantId,
+        PipelineTriggerSelection selection)
+    {
+        if (selection.KindCount != 1)
+        {
+            throw PipelineTriggerSelectionException.Invalid(
+                "Give at most one of triggerRtIds, pipelineRtId and dataFlowRtId.");
+        }
+
+        if (selection.TriggerRtIds is { } triggerRtIdTexts)
+        {
+            if (triggerRtIdTexts.Count == 0)
+            {
+                throw PipelineTriggerSelectionException.Invalid(
+                    "triggerRtIds is empty; leave it out to act on every trigger of the tenant.");
+            }
+
+            var triggerRtIds = triggerRtIdTexts.Select(x => ParseRtId(x, "trigger")).Distinct().ToList();
+            var topology = await communicationRepository.GetTriggerTopologyAsync(tenantId);
+            var byId = topology.ToDictionary(x => x.Trigger.RtId);
+            var unknown = triggerRtIds.Where(x => !byId.ContainsKey(x)).ToList();
+            if (unknown.Count > 0)
+            {
+                throw PipelineTriggerSelectionException.Invalid(
+                    $"Not a pipeline trigger of this tenant: {string.Join(", ", unknown)}. Nothing was changed.");
+            }
+
+            return triggerRtIds.Select(x => byId[x]).ToList();
+        }
+
+        if (selection.PipelineRtId is { } pipelineRtIdText)
+        {
+            var pipelineRtId = ParseRtId(pipelineRtIdText, "pipeline");
+            var pipeline = await communicationRepository.GetPipelineAsync(tenantId,
+                new RtEntityId(SystemCommunicationCkIds.RtCkPipelineTypeId, pipelineRtId));
+            if (pipeline == null)
+            {
+                throw PipelineTriggerSelectionException.Invalid(
+                    $"Not a pipeline of this tenant: {pipelineRtId}. Nothing was changed.");
+            }
+
+            var topology = await communicationRepository.GetTriggerTopologyAsync(tenantId);
+            var selected = topology.Where(x => x.PipelineRtIds.Contains(pipelineRtId)).ToList();
+            if (selected.Count == 0)
+            {
+                throw PipelineTriggerSelectionException.Empty(
+                    $"Pipeline {pipelineRtId} has no triggers. Nothing was changed.");
+            }
+
+            return selected;
+        }
+
+        var dataFlowRtId = ParseRtId(selection.DataFlowRtId!, "data flow");
+        var dataFlow = await communicationRepository.GetDataFlowAsync(tenantId, dataFlowRtId);
+        if (dataFlow == null)
+        {
+            throw PipelineTriggerSelectionException.Invalid(
+                $"Not a data flow of this tenant: {dataFlowRtId}. Nothing was changed.");
+        }
+
+        var flowTopology = await communicationRepository.GetTriggerTopologyAsync(tenantId);
+        var ofFlow = flowTopology.Where(x => x.DataFlowRtId == dataFlowRtId).ToList();
+        if (ofFlow.Count == 0)
+        {
+            throw PipelineTriggerSelectionException.Empty(
+                $"Data flow {dataFlowRtId} has no triggers. Nothing was changed.");
+        }
+
+        return ofFlow;
+    }
+
+    private static OctoObjectId ParseRtId(string? text, string kind)
+    {
+        if (text is null || !OctoObjectId.TryParse(text, out var rtId))
+        {
+            throw PipelineTriggerSelectionException.Invalid(
+                $"Not a valid {kind} RtId (24 hexadecimal characters): '{Shorten(text)}'. Nothing was changed.");
+        }
+
+        return rtId;
+    }
+
+    private static string Shorten(string? text) => text is null ? "(null)" : text.Length <= 40 ? text : text[..40] + "...";
+
+    /// <summary>
+    ///     AB#9387: removes the recurring sends of the selected triggers by schedule id instead of the tenant's whole schedule
+    ///     group, so the jobs of every other trigger stay registered with their next run. A trigger's schedule ids are
+    ///     <c>{trigger}-pipeline|lease|wake-{pipeline}</c> (see <see cref="ScheduleTriggersAsync" />). The candidates are the
+    ///     pipelines the trigger triggers now plus every pipeline of its data flow, so a schedule of a pipeline that was
+    ///     detached from the trigger since its last deploy is removed too. Cancelling an id that has no job is a no-op.
+    /// </summary>
+    private async Task RemoveSelectedSchedulesAsync(string tenantId, IReadOnlyList<PipelineTriggerTopology> selected,
+        RtDeploymentStateEnum disabledTriggerState)
+    {
+        logger.LogInformation("[{TenantId}] Removing {Count} selected trigger(s)", tenantId, selected.Count);
+        var scheduleGroup = CreateScheduleGroup(tenantId);
+
+        var statesBeforeRemoval = new Dictionary<OctoObjectId, RtDeploymentStateEnum>();
+        OctoObjectId? partlyCancelledTrigger = null;
+        try
+        {
+            var pipelinesOfFlow = new Dictionary<OctoObjectId, IReadOnlyCollection<OctoObjectId>>();
+            foreach (var entry in selected)
+            {
+                var isTriggerDisabled = entry.Trigger.Enabled != true;
+                await communicationRepository.SetPipelineTriggerDeploymentStateAsync(tenantId,
+                    entry.Trigger.RtId, isTriggerDisabled ? disabledTriggerState : RtDeploymentStateEnum.Pending);
+                statesBeforeRemoval[entry.Trigger.RtId] = entry.Trigger.DeploymentState;
+
+                var candidates = new HashSet<OctoObjectId>(entry.PipelineRtIds);
+                if (entry.DataFlowRtId is { } dataFlowRtId)
+                {
+                    if (!pipelinesOfFlow.TryGetValue(dataFlowRtId, out var ofFlow))
+                    {
+                        ofFlow = await PipelinesOfDataFlowAsync(tenantId, dataFlowRtId);
+                        pipelinesOfFlow[dataFlowRtId] = ofFlow;
+                    }
+
+                    candidates.UnionWith(ofFlow);
+                }
+
+                foreach (var pipelineRtId in candidates)
+                {
+                    foreach (var scheduleId in ScheduleIds(entry.Trigger.RtId, pipelineRtId))
+                    {
+                        await distributionEventHubService.CancelScheduledRecurringSendAsync(scheduleId, scheduleGroup);
+                        // a cancel that returned may have removed a job (or hit an id without one): the trigger's
+                        // schedule is unknown until all its cancels returned, so it is no longer restored
+                        if (statesBeforeRemoval.Remove(entry.Trigger.RtId))
+                        {
+                            partlyCancelledTrigger = entry.Trigger.RtId;
+                        }
+                    }
+                }
+
+                // every send of the trigger is cancelled: Pending (or the disabled state) is true
+                partlyCancelledTrigger = null;
+            }
+
+            logger.LogInformation("[{TenantId}] Removal of {Count} selected trigger(s) completed", tenantId,
+                selected.Count);
+        }
+        catch (Exception e)
+        {
+            // as the tenant-wide removal: a trigger left Pending would read as paused (AB#10359) while its job still runs,
+            // so the triggers no cancel of which returned yet get their state back
+            await RestoreTriggerStatesAsync(tenantId, statesBeforeRemoval);
+            if (partlyCancelledTrigger is { } partlyCancelled)
+            {
+                // some of its sends may still fire, others are gone: neither Deployed nor Pending is true (as AB#10167)
+                await SetTriggerStateBestEffortAsync(tenantId, partlyCancelled, RtDeploymentStateEnum.Error);
+                await StoreScheduleEventBestEffortAsync(tenantId, () => eventService.StoreErrorEventAsync(tenantId,
+                    $"Trigger '{partlyCancelled}' was only partly removed from the schedule: {e.Message}"));
+            }
+
+            throw TriggerManagementServiceException.RemoveScheduleFailed(tenantId, e);
+        }
+    }
+
+    private async Task<IReadOnlyCollection<OctoObjectId>> PipelinesOfDataFlowAsync(string tenantId,
+        OctoObjectId dataFlowRtId)
+    {
+        try
+        {
+            return (await communicationRepository.GetPipelinesAsync(tenantId, dataFlowRtId)).Select(x => x.RtId)
+                .ToList();
+        }
+        catch (CommunicationRepositoryException)
+        {
+            // a data flow without pipelines answers "not found" here: no candidates from it
+            return [];
+        }
+    }
+
+    /// <summary>The schedule ids <see cref="ScheduleTriggersAsync" /> registers for one trigger and pipeline.</summary>
+    internal static IEnumerable<string> ScheduleIds(OctoObjectId triggerRtId, OctoObjectId pipelineRtId)
+    {
+        yield return $"{triggerRtId}-pipeline-{pipelineRtId}";
+        yield return $"{triggerRtId}-lease-{pipelineRtId}";
+        yield return $"{triggerRtId}-wake-{pipelineRtId}";
     }
 
     private void LogPausedTriggersKept(string tenantId, int pausedTriggerCount)

@@ -651,6 +651,20 @@ public interface ICommunicationRepository
     Task<IReadOnlyCollection<RtPipelineTrigger>> GetTriggersAsync(string tenantId);
 
     /// <summary>
+    /// AB#9387: every pipeline trigger of the tenant (enabled or not) with the data flow it belongs to and the pipelines
+    /// it triggers. The selection of a limited DeployTriggers / UndeployTriggers is resolved against it. Read-only.
+    /// </summary>
+    /// <param name="tenantId">Tenant identifier</param>
+    Task<IReadOnlyList<PipelineTriggerTopology>> GetTriggerTopologyAsync(string tenantId);
+
+    /// <summary>
+    /// AB#9387: the data flow with this id, or <c>null</c> when the tenant has none.
+    /// </summary>
+    /// <param name="tenantId">Tenant identifier</param>
+    /// <param name="dataFlowRtId">Object identifier of the data flow</param>
+    Task<RtDataFlow?> GetDataFlowAsync(string tenantId, OctoObjectId dataFlowRtId);
+
+    /// <summary>
     /// Gets a list of triggers and their pipelines of the given tenant
     /// </summary>
     /// <param name="tenantId">Tenant identifier</param>

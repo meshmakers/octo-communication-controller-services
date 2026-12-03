@@ -174,8 +174,8 @@ internal sealed class WorkloadHostnameIndex(
             }
         }
 
-        // AB#10305: a host claimed by several tenants is shared only on the platform adapter host
-        // (adapter.<platform domain>) and only by Adapters, one /<tenantId> path each. Otherwise it is routed to the
+        // A host claimed by several tenants is shared only on a shared adapter host (adapter.<platform domain> or
+        // adapter-<type>.<platform domain>) and only by Adapters, one /<tenantId> path each. Otherwise it is routed to the
         // one tenant whose workload is Deployed or Pending there, and to nobody while several are (fails closed; the
         // deploy guard refuses such a claim, and condition 4 of AB#10305 lists the ones that predate it).
         foreach (var (host, claims) in claimsByHost)
