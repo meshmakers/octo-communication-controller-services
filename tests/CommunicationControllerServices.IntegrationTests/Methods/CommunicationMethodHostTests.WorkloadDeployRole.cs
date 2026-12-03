@@ -114,7 +114,7 @@ public sealed partial class CommunicationMethodHostTests
     // Regression: CommunicationManagement keeps both CD methods (any-of), with a client-credentials token too.
     [Theory]
     [MemberData(nameof(WorkloadTypes))]
-    public async Task ACommunicationManagementClient_KeepsTheCdMethods(string workloadType)
+    public async Task ACommunicationManagementClient_KeepsDeploy(string workloadType)
     {
         var workload = OctoObjectId.GenerateNewId();
         _deploymentSites.DeployWorkloadAsync(TenantId, workload).Returns((string?)null);
@@ -123,6 +123,22 @@ public sealed partial class CommunicationMethodHostTests
             token: ServiceToken([CommunicationManagement]), ckTypeId: workloadType);
 
         response.Success.Should().BeTrue(response.Error?.Code);
+        await _deploymentSites.Received(1).DeployWorkloadAsync(TenantId, workload);
+    }
+
+    [Theory]
+    [MemberData(nameof(WorkloadTypes))]
+    public async Task ACommunicationManagementClient_KeepsSetChartVersion(string workloadType)
+    {
+        var workloadRtId = ArrangeWorkload();
+        _repository.UpdateWorkloadChartVersionAsync(TenantId, workloadRtId, "2.1.0").Returns("2.0.0");
+
+        var response = await InvokeAsync(SystemCommunicationCkIds.DeployableWorkloadSetChartVersionMethodId,
+            workloadRtId.ToString(), new { chartVersion = "2.1.0" }, ServiceToken([CommunicationManagement]),
+            ckTypeId: workloadType);
+
+        response.Success.Should().BeTrue(response.Error?.Code);
+        await _repository.Received(1).UpdateWorkloadChartVersionAsync(TenantId, workloadRtId, "2.1.0");
     }
 
     // Abuse case: the role granted in tenant A is used against tenant B (the CD client of one tenant rolls another).
