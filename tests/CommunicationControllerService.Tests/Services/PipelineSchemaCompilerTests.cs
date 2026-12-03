@@ -138,6 +138,8 @@ internal class PipelineSchemaCompilerTests
     [Test]
     [Arguments("""{ "allOf": [ { "$ref": "#/$defs/X" } ] }""")]
     [Arguments("""{ "$ref": "#/$defs/Y" }""")]
+    [Arguments("""{ "allOf": [ { "$ref": "#/$defs/X/allOf/0" } ] }""")]
+    [Arguments("""{ "anyOf": [ { "$dynamicRef": "#node" }, { "type": "null" } ] }""")]
     public async Task HasRecursiveUnions_ASelfReferenceThatNeverDescends_IsTrue(string definition)
     {
         var root = JsonNode.Parse($$"""
@@ -157,6 +159,34 @@ internal class PipelineSchemaCompilerTests
     {
         var root = JsonNode.Parse($$"""
             { "properties": { "root": { "$ref": "#/$defs/X" } }, "$defs": { "X": {{definition}} } }
+            """)!.AsObject();
+
+        await Assert.That(PipelineSchemaCompiler.HasRecursiveUnions(root)).IsFalse();
+    }
+
+    [Test]
+    [Arguments("""{ "$id": "urn:r", "$ref": "#/$defs/N", "$defs": { "N": { "properties": { "c": { "allOf": [ { "$ref": "#/$defs/N" }, { "$ref": "#/$defs/N" } ] } } } } }""")]
+    [Arguments("""{ "$id": "urn:r", "$ref": "#/$defs/N", "$defs": { "N": { "allOf": [ { "$ref": "#/$defs/N" } ] } } }""")]
+    [Arguments("""{ "properties": { "c": { "$anchor": "node", "type": "object" } } }""")]
+    [Arguments("""{ "allOf": [ { "$dynamicAnchor": "node" } ] }""")]
+    [Arguments("""{ "items": { "$recursiveAnchor": true } }""")]
+    public async Task HasRecursiveUnions_AResourceOrAnchorBelowTheRoot_IsTrue(string resource)
+    {
+        var root = JsonNode.Parse($$"""
+            { "properties": { "root": { "$ref": "#/$defs/R" } },
+              "$defs": { "N": { "type": "object" }, "R": {{resource}} } }
+            """)!.AsObject();
+
+        await Assert.That(PipelineSchemaCompiler.HasRecursiveUnions(root)).IsTrue();
+    }
+
+    [Test]
+    public async Task HasRecursiveUnions_AnIdAtTheRootOrAsData_IsFalse()
+    {
+        var root = JsonNode.Parse("""
+            { "$id": "urn:pipeline", "properties": {
+                "$id": { "type": "string", "default": { "$id": "x" } },
+                "c": { "const": { "$anchor": "data" } } } }
             """)!.AsObject();
 
         await Assert.That(PipelineSchemaCompiler.HasRecursiveUnions(root)).IsFalse();

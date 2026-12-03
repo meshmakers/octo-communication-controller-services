@@ -121,13 +121,15 @@ Code: `src/CommunicationControllerServices/Methods/Service/`. User guide: `octo-
   of the definition through any other keyword (`allOf`, `if`/`then`/`else`, `not`, `dependentSchemas`, a property next
   to a `patternProperties` or `additionalProperties` entry, `items` next to `contains`; the branches of the type
   dispatch and `then` against `else` exclude each other), or that refers to itself without descending (`allOf: [$ref
-  self]`, a cycle of plain `$ref`s, which would recurse until the stack overflows) (`HasRecursiveUnions`; no
-  SDK-generated schema does, pinned by `Services/SdkGeneratedPipelineSchemaTests` on the simulation plug's generated
-  schema) every definition is refused with `PIPELINE_DEFINITION_LIMIT_EXCEEDED`: its cost grows exponentially with the
-  nesting (of node lists or of a node configuration type) and with the number of nodes, so no depth limit bounds it
-  (2,000 nodes with an 8-level configuration union allocated 7.8 GB). This differs from the MCP's
-  `validate_pipeline_definition`, which evaluates such a schema up to two levels of node lists. Every node list the
-  schema refers to `$defs/TransformationNode` is followed (`transformations` of a control node; Switch@1
+  self]`, a cycle of plain `$ref`s, or a reference the check cannot resolve on its own instance, which would recurse
+  until the stack overflows), or that embeds a resource or anchor below the root (`$id`, `$anchor`, `$dynamicAnchor`,
+  `$recursiveAnchor`: its references resolve against that resource, not the root definitions the check follows)
+  (`HasRecursiveUnions`; no SDK-generated schema does, pinned by `Services/SdkGeneratedPipelineSchemaTests` on the
+  simulation plug's generated schema) every definition is refused with `PIPELINE_DEFINITION_LIMIT_EXCEEDED`: its cost
+  grows exponentially with the nesting (of node lists or of a node configuration type) and with the number of nodes, so
+  no depth limit bounds it (2,000 nodes with an 8-level configuration union allocated 7.8 GB). This differs from the
+  MCP's `validate_pipeline_definition`, which evaluates such a schema up to two levels of node lists. Every node list
+  the schema refers to `$defs/TransformationNode` is followed (`transformations` of a control node; Switch@1
   `cases[].transformations` and `default` from the SDK version that generates them that way), and so are `$ref`s between
   `$defs` entries (an enum or a record of a node configuration): NJsonSchema, used before, threw on such a reference, so
   every definition with such a node failed once `EnablePipelineSchemaValidation` was on, and nested nodes were never
@@ -148,7 +150,9 @@ Code: `src/CommunicationControllerServices/Methods/Service/`. User guide: `octo-
   (never its message), never an exception or the library's text; so does a schema that refers to a document outside
   itself (a `$ref`, `$dynamicRef` or `$recursiveRef` that is not a fragment, a `$schema` outside json-schema.org),
   refused before the build because the per-call registry still falls back to `SchemaRegistry.Global`, which downloads a
-  missing schema when anything in the process set its `Fetch`. Strict node configurations (`additionalProperties:
+  missing schema when anything in the process set its `Fetch`. Not bounded, as on main before (a follow-up): a schema
+  that applies an acyclic chain of definitions twice per level (`D0: allOf: [$ref D1, $ref D1]` ... `D40`) without
+  referring back, and a `pattern` regex without a match timeout. Strict node configurations (`additionalProperties:
   false`, the SDK's `[NodeSchemaStrict]`, e.g. Sort@1 and Take@1) are rejected here for an unknown property; every other
   node stays lenient. Keep `PipelineSchemaValidatorBoundsTests` (4 and 8 nested If@1, time and allocation budget) green.
   Tests: `Services/PipelineSchemaValidatorBoundsTests` (generator-shaped schema in `GeneratorShapedPipelineSchema`,

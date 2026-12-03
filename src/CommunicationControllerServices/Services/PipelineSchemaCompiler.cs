@@ -176,10 +176,18 @@ internal static class PipelineSchemaCompiler
     ///     branches of the type dispatch (<see cref="Discriminate" />) and <c>then</c> against <c>else</c> exclude each
     ///     other and do not count together. Fails closed: a reference this check cannot resolve to a definition of the
     ///     document (an absolute URI, an <c>$anchor</c>, <c>$dynamicRef</c>, a pointer into the middle of a schema, the
-    ///     root <c>#</c>) counts as a way back.
+    ///     root <c>#</c>) counts as a way back, and is refused when it applies to the definition's own instance (it may
+    ///     never descend). A schema with an embedded resource (<c>$id</c>, <c>$anchor</c>, <c>$dynamicAnchor</c> or
+    ///     <c>$recursiveAnchor</c> below the root) is refused too: its references resolve against that resource, not the
+    ///     root's definitions this check follows.
     /// </summary>
     internal static bool HasRecursiveUnions(JsonObject root)
     {
+        if (HasEmbeddedResource(root))
+        {
+            return true;
+        }
+
         // Named schemas: every definition, plus the root (everything outside the definition containers).
         var definitions = new Dictionary<string, JsonNode?>(StringComparer.Ordinal);
         foreach (var containerName in DefinitionContainers)
@@ -266,7 +274,7 @@ internal static class PipelineSchemaCompiler
                 target => target == owner ||
                           Reaches(new HashSet<string>(StringComparer.Ordinal) { target }, false, owner), owner);
             collector.Walk(schema, [], []);
-            if (collector.HasOverlappingWaysBack())
+            if (collector.InPlaceUnresolved || collector.HasOverlappingWaysBack())
             {
                 return true;
             }
@@ -275,6 +283,76 @@ internal static class PipelineSchemaCompiler
         }
 
         return HasInPlaceCycle(inPlace);
+    }
+
+    private static readonly HashSet<string> ResourceKeywords =
+        new(StringComparer.Ordinal) { "$id", "$anchor", "$dynamicAnchor", "$recursiveAnchor" };
+
+    private static readonly HashSet<string> SchemaKeywords = new(StringComparer.Ordinal)
+    {
+        "not", "if", "then", "else", "items", "additionalProperties", "unevaluatedProperties", "additionalItems",
+        "unevaluatedItems", "contains", "propertyNames", "contentSchema", "allOf", "anyOf", "oneOf", "prefixItems"
+    };
+
+    private static readonly HashSet<string> SchemaMapKeywords = new(StringComparer.Ordinal)
+    {
+        "properties", "patternProperties", "$defs", "definitions", "dependentSchemas", "dependencies"
+    };
+
+    // True when a subschema below the root declares a resource or an anchor. Only schema positions are searched: a
+    // property named "$id" or an "$id" inside a const or default value is data.
+    private static bool HasEmbeddedResource(JsonObject root)
+    {
+        var pending = new Stack<JsonNode?>();
+        foreach (var (key, value) in root)
+        {
+            PushSubschemas(key, value, pending);
+        }
+
+        while (pending.Count > 0)
+        {
+            if (pending.Pop() is not JsonObject schema)
+            {
+                continue;
+            }
+
+            foreach (var (key, value) in schema)
+            {
+                if (ResourceKeywords.Contains(key))
+                {
+                    return true;
+                }
+
+                PushSubschemas(key, value, pending);
+            }
+        }
+
+        return false;
+    }
+
+    private static void PushSubschemas(string key, JsonNode? value, Stack<JsonNode?> pending)
+    {
+        if (SchemaKeywords.Contains(key))
+        {
+            if (value is JsonArray items)
+            {
+                foreach (var item in items)
+                {
+                    pending.Push(item);
+                }
+            }
+            else
+            {
+                pending.Push(value);
+            }
+        }
+        else if (SchemaMapKeywords.Contains(key) && value is JsonObject map)
+        {
+            foreach (var (_, schema) in map)
+            {
+                pending.Push(schema);
+            }
+        }
     }
 
     // A definition that reaches itself through references that all apply to the same instance (A: allOf: [$ref A], or
@@ -343,6 +421,9 @@ internal static class PipelineSchemaCompiler
         /// <summary>The definitions this owner refers to for its own instance (a reference reached by no child step).</summary>
         public HashSet<string> InPlaceTargets { get; } = new(StringComparer.Ordinal);
 
+        /// <summary>True when a reference the check cannot resolve applies to the owner's own instance.</summary>
+        public bool InPlaceUnresolved { get; private set; }
+
         public void Walk(JsonNode? node, IReadOnlyList<string> path, IReadOnlyList<(int, int)> choices)
         {
             if (node is not JsonObject schema)
@@ -362,6 +443,7 @@ internal static class PipelineSchemaCompiler
                         if (target is null || !definitions.ContainsKey(target))
                         {
                             _waysBack.Add(new WayBack(path, true, choices));
+                            InPlaceUnresolved |= path.Count == 0;
                             break;
                         }
 

@@ -376,10 +376,11 @@ internal class PipelineSchemaValidatorNodeTests
     }
 
     [Test]
-    public async Task SchemaWithASelfReferenceThatNeverDescends_IsRefused_NotEvaluated()
+    [Arguments("""{ "$ref": "#/$defs/A", "$defs": { "A": { "allOf": [ { "$ref": "#/$defs/B" } ] }, "B": { "$ref": "#/$defs/A" } } }""")]
+    [Arguments("""{ "$ref": "#/$defs/R", "$defs": { "N": { "type": "object" }, "R": { "$id": "urn:r", "$ref": "#/$defs/N", "$defs": { "N": { "allOf": [ { "$ref": "#/$defs/N" } ] } } } } }""")]
+    public async Task SchemaWithASelfReferenceThatNeverDescends_IsRefused_NotEvaluated(string schema)
     {
-        var errors = _validator.Validate("""{ "transformations": [ { "type": "Take@1", "count": 1 } ] }""",
-            """{ "$ref": "#/$defs/A", "$defs": { "A": { "allOf": [ { "$ref": "#/$defs/B" } ] }, "B": { "$ref": "#/$defs/A" } } }""");
+        var errors = _validator.Validate("""{ "transformations": [ { "type": "Take@1", "count": 1 } ] }""", schema);
 
         await Assert.That(errors).IsEquivalentTo([PipelineSchemaValidator.RecursiveUnionRefusal]);
     }
