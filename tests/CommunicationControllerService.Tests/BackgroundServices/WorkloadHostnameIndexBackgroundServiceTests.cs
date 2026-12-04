@@ -47,7 +47,7 @@ internal class WorkloadHostnameIndexBackgroundServiceTests
             TestTenantInitializationGate.Completed(), signal, _clock);
 
         await service.StartAsync(CancellationToken.None);
-        await WaitUntilAsync(() => RefreshCount >= 1);
+        await WaitUntilAsync(() => RefreshCount >= 1, "the initial refresh did not run after the service started");
         await AdvancePastTheWarmupWindowAsync();
 
         var refreshesAfterWarmup = RefreshCount;
@@ -56,7 +56,8 @@ internal class WorkloadHostnameIndexBackgroundServiceTests
         await Assert.That(RefreshCount).IsEqualTo(refreshesAfterWarmup);
 
         signal.RequestRefresh("tenant started by the setup retry loop");
-        await WaitUntilAsync(() => RefreshCount > refreshesAfterWarmup);
+        await WaitUntilAsync(() => RefreshCount > refreshesAfterWarmup,
+            "the requested refresh did not run without the clock advancing");
 
         await Assert.That(RefreshCount).IsEqualTo(refreshesAfterWarmup + 1);
         await service.StopAsync(CancellationToken.None).WaitAsync(Deadline);
@@ -70,13 +71,14 @@ internal class WorkloadHostnameIndexBackgroundServiceTests
             TestTenantInitializationGate.Completed(), signal, _clock);
 
         await service.StartAsync(CancellationToken.None);
-        await WaitUntilAsync(() => RefreshCount >= 1);
+        await WaitUntilAsync(() => RefreshCount >= 1, "the initial refresh did not run after the service started");
         await AdvancePastTheWarmupWindowAsync();
 
         var refreshesAfterWarmup = RefreshCount;
         await WaitUntilWaitIsRegisteredAsync();
         _clock.Advance(TimeSpan.FromMinutes(5));
-        await WaitUntilAsync(() => RefreshCount > refreshesAfterWarmup);
+        await WaitUntilAsync(() => RefreshCount > refreshesAfterWarmup,
+            "the interval refresh did not run after the clock advanced by 5 minutes");
 
         await Assert.That(RefreshCount).IsEqualTo(refreshesAfterWarmup + 1);
         await service.StopAsync(CancellationToken.None).WaitAsync(Deadline);
@@ -107,8 +109,9 @@ internal class WorkloadHostnameIndexBackgroundServiceTests
                 .IsEqualTo(WorkloadHostnameIndexBackgroundService.WarmupInterval);
 
             _clock.Advance(WorkloadHostnameIndexBackgroundService.WarmupInterval);
-            await WaitUntilAsync(() => RefreshCount == refreshesBeforeAdvance + 1,
+            await WaitUntilAsync(() => RefreshCount > refreshesBeforeAdvance,
                 $"the warmup refresh number {refreshesBeforeAdvance + 1} did not run after the clock advanced");
+            await Assert.That(RefreshCount).IsEqualTo(refreshesBeforeAdvance + 1);
         }
 
         await WaitUntilWaitIsRegisteredAsync();
@@ -122,7 +125,7 @@ internal class WorkloadHostnameIndexBackgroundServiceTests
             $"the service did not register its wait after refresh number {expectedTimers}");
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition, string failure = "the condition was not met")
+    private static async Task WaitUntilAsync(Func<bool> condition, string failure)
     {
         var until = DateTime.UtcNow + Deadline;
         while (!condition())
