@@ -1,3 +1,4 @@
+using Json.Pointer;
 using System.Text.RegularExpressions;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
 
@@ -511,8 +512,10 @@ internal class PipelineSchemaValidatorNodeTests
     [Arguments("/properties/transformations/items/$ref/allOf/3/if/required", true)]
     [Arguments("/allOf/0/then/properties/keys/minItems", false)]
     [Arguments("/properties/if/type", false)]
+    [Arguments("/if/required", true)]
+    [Arguments("/$defs/if/required", false)]
     public async Task IsInsideIf_SkipsOnlyTheIfKeyword(string evaluationPath, bool expected)
     {
-        await Assert.That(PipelineSchemaValidator.IsInsideIf(evaluationPath)).IsEqualTo(expected);
+        await Assert.That(PipelineSchemaValidator.IsInsideIf(JsonPointer.Parse(evaluationPath))).IsEqualTo(expected);
     }
 }

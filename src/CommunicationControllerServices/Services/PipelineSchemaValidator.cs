@@ -200,7 +200,7 @@ internal class PipelineSchemaValidator : IPipelineSchemaValidator
         var findings = new List<string>();
         foreach (var detail in details.Details ?? [])
         {
-            if (detail.Errors is null || IsInsideIf(detail.EvaluationPath.ToString()) ||
+            if (detail.Errors is null || IsInsideIf(detail.EvaluationPath) ||
                 IsInAPassedUnion(detail.EvaluationPath, detail.InstanceLocation, passedBranches))
             {
                 continue;
@@ -255,7 +255,22 @@ internal class PipelineSchemaValidator : IPipelineSchemaValidator
     ///     node union fails the <c>if</c> of every node type but the node's own). A property named <c>if</c>
     ///     (<c>/properties/if</c>) is not the keyword.
     /// </summary>
-    internal static bool IsInsideIf(string evaluationPath) => IsInsideKeyword(evaluationPath, "if");
+    internal static bool IsInsideIf(JsonPointer evaluationPath)
+    {
+        for (var i = 0; i < evaluationPath.SegmentCount; i++)
+        {
+            if (evaluationPath[i] == "if" && !(i > 0 && (evaluationPath[i - 1] == "properties" ||
+                                              evaluationPath[i - 1] == "patternProperties" ||
+                                              evaluationPath[i - 1] == "$defs" ||
+                                              evaluationPath[i - 1] == "definitions" ||
+                                              evaluationPath[i - 1] == "dependentSchemas")))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>
     ///     The instance location of a finding as shown: <c>/</c> for the root; an array index; a property name the schema
