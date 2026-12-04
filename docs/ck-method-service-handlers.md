@@ -173,8 +173,9 @@ Code: `src/CommunicationControllerServices/Methods/Service/`. User guide: `octo-
   reference is followed once, a definition referred to twice counting twice, definitions that refer to each other
   counting as one group (generated schemas: at most about 460), so `D0: allOf: [$ref D1, $ref D1]` ... `D40`, which
   evaluates 2^40 times, is refused. It overcounts references that apply to different children, which is safe. The
-  recursion check reads whether a definition leads back to its owner from one set per owner, so it stays linear per
-  owner. After the build every regex the schema holds (`pattern`, `patternProperties` and the copy of the
+  recursion check reads whether a definition leads back to its owner from one set per owner, then compares the ways
+  back of each owner pairwise (`HasOverlappingWaysBack`), so that step grows with the square of their number, bounded
+  only by the 4,000 references. After the build every regex the schema holds (`pattern`, `patternProperties` and the copy of the
   `patternProperties` regexes `additionalProperties` keeps) is replaced by the same pattern for .NET's non-backtracking
   engine (`RegexOptions.NonBacktracking`, a 1 s timeout per match as a second guard), whose match time is linear in the
   length of the string, in every dialect: the library's own regexes use the backtracking engine with a 5 s timeout per
@@ -182,8 +183,10 @@ Code: `src/CommunicationControllerServices/Methods/Service/`. User guide: `octo-
   every string it met. Replacing the keyword handlers instead breaks the library's dialect, which looks the handlers
   other keywords depend on up by type; the `additionalProperties` copy sits in a private class of JsonSchema.Net 9.6.0
   and is reached by reflection, and `Compile_EveryRegexTheBuiltSchemaHolds_UsesTheNonBacktrackingEngine` fails when an
-  update of the library changes that shape. The worst case of a deploy is linear: the strings of a definition total at
-  most 1,000,000 characters and each is matched against the patterns that apply to it. The engine has no backreferences,
+  update of the library changes that shape. The regex work of a deploy is not linear in the definition: the strings of
+  a definition total at most 1,000,000 characters and each is matched in time linear in its length, but against every
+  pattern that applies to it, and that number grows with the definition applications the schema allows, not with the
+  string. The engine has no backreferences,
   lookarounds or atomic groups, so such a pattern refuses the schema (`NotSupportedException`); no generated schema has
   a `pattern` keyword, and `\d`, `\w` follow Unicode instead of ECMAScript. Strict node configurations (`additionalProperties:
   false`, the SDK's `[NodeSchemaStrict]`, e.g. Sort@1 and Take@1) are rejected here for an unknown property; every other
