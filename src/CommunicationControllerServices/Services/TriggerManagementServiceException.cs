@@ -28,10 +28,7 @@ public class TriggerManagementServiceException : Exception
     /// <summary>True when the trigger was not scheduled because its cron expression is invalid.</summary>
     public bool IsInvalidCronExpression { get; private init; }
 
-    /// <summary>
-    ///     True when only some triggers could not be scheduled and every one of them has an invalid cron expression, so
-    ///     scheduling them again changes nothing until the cron is corrected.
-    /// </summary>
+    /// <summary>True when only some triggers were not scheduled, all for an invalid cron expression.</summary>
     public bool OnlyInvalidCronExpressionsNotScheduled =>
         SomeTriggersNotScheduled &&
         InnerException is AggregateException triggerFailures &&

@@ -2,11 +2,7 @@ using Cronos;
 
 namespace Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
 
-/// <summary>
-///     The cron rules of Hangfire in bot-services: Cronos, five fields or six with seconds first, or a macro such as
-///     <c>@daily</c>, which Hangfire passes to Cronos without counting fields. The schedule is sent asynchronously, so the
-///     scheduler's refusal never reaches the controller.
-/// </summary>
+/// <summary>Checks a cron expression the way Hangfire in bot-services parses it.</summary>
 internal static class PipelineTriggerCron
 {
     private const int FieldCountWithoutSeconds = 5;

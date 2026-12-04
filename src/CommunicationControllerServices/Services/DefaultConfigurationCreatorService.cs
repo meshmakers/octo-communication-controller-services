@@ -148,7 +148,7 @@ internal class DefaultConfigurationCreatorService(
         catch (TriggerManagementServiceException invalidCronTriggers)
             when (invalidCronTriggers.OnlyInvalidCronExpressionsNotScheduled)
         {
-            // those triggers read Error with their own events; retrying the tenant setup would not change them
+            // a retry cannot fix an invalid cron
             logger.LogWarning(invalidCronTriggers,
                 "[{TenantId}] Cron triggers with an invalid cron expression were not scheduled at tenant start; they read Error",
                 tenantId);
