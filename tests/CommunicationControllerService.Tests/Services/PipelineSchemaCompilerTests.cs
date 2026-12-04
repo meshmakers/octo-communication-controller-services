@@ -522,7 +522,10 @@ internal class PipelineSchemaCompilerTests
         [Dialect.Draft06, Dialect.Draft07, Dialect.Draft201909, Dialect.Draft202012, Dialect.V1_2026];
 
     private static readonly string[] SubschemaShapes =
-        ["""{ "type": "string" }""", """[ { "type": "string" } ]""", """{ "a": { "type": "string" } }"""];
+    [
+        """{ "type": "string" }""", """[ { "type": "string" } ]""", """{ "a": { "type": "string" } }""",
+        """{ "a": { "b": { "type": "string" } } }"""
+    ];
 
     private const string HiddenUnanalysedKeyword = """{ "propertyDependencies": { "a": { "b": { "type": "string" } } } }""";
 
@@ -538,11 +541,16 @@ internal class PipelineSchemaCompilerTests
         var applicators = new HashSet<string>(StringComparer.Ordinal);
         var notWalked = new List<string>();
 
-        foreach (var dialect in AdmittedDialects)
+        foreach (var dialect in AdmittedDialects.Cast<Dialect?>().Append(null))
         foreach (var name in names)
         foreach (var shape in SubschemaShapes)
         {
-            var schema = new JsonObject { ["$schema"] = dialect.Id!.OriginalString, [name] = JsonNode.Parse(shape) };
+            var schema = new JsonObject { [name] = JsonNode.Parse(shape) };
+            if (dialect is not null)
+            {
+                schema["$schema"] = dialect.Id!.OriginalString;
+            }
+
             JsonSchema built;
             try
             {
@@ -562,7 +570,7 @@ internal class PipelineSchemaCompilerTests
                     var probe = new JsonObject { [name] = WithHiddenKeywordAt(shape, name, subschema.RelativePath.ToString()) };
                     if (PipelineSchemaCompiler.UnanalysedKeyword(probe) is null)
                     {
-                        notWalked.Add($"{dialect.Id} {name} {subschema.RelativePath}");
+                        notWalked.Add($"{dialect?.Id?.ToString() ?? "default"} {name} {subschema.RelativePath}");
                     }
                 }
             }
@@ -572,6 +580,8 @@ internal class PipelineSchemaCompilerTests
         await Assert.That(applicators).Contains("properties");
         await Assert.That(applicators).Contains("contains");
         await Assert.That(applicators).Contains("additionalItems");
+        await Assert.That(applicators).Contains("dependencies");
+        await Assert.That(applicators).Contains("dependentSchemas");
         await Assert.That(notWalked).IsEmpty();
     }
 
