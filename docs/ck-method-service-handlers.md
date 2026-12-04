@@ -204,7 +204,8 @@ Code: `src/CommunicationControllerServices/Methods/Service/`. User guide: `octo-
   takes a secret, so it gets no new surface.
 - **Execute caller.** `Pipeline.Execute` passes the validated principal (`PipelineMethodInvoker.BuildCaller`, trust level 2)
   and the caller token for delegation like REST; it passes no method-invocation marker (that is for `handler: pipeline`).
-  REST accepts the read-only scope for execute; the method requires `octo_api` (the host's scope rule) and the role.
+  Both require `octo_api`: the method by the host's scope rule, REST by the write policy since AB#10479 (before, REST
+  accepted the read-only scope for execute). REST requires the role only under `CommunicationWriteAuthorization:Mode=Enforce`.
 - **Audit texts.** The REST controllers and the handlers share the audit text builders
   (`PipelineController.BuildMoveAuditMessage` / `BuildDebugAuditMessage`, `WorkloadController.BuildChartVersionAuditMessage`);
   the methods write `source: User via CK method` or `source: CI/CD via CK method` (chart version).
