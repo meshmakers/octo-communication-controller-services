@@ -104,6 +104,15 @@ internal sealed class TenantGateTestHost : IAsyncDisposable
         return Token(tenantId, subject, client);
     }
 
+    /// <summary>
+    ///     A client-credentials token (no <c>sub</c>) of <paramref name="tenantId" /> with one tenant role, encoded like
+    ///     <see cref="UserToken" />.
+    /// </summary>
+    public static string ServiceToken(string tenantId, string client, string role)
+    {
+        return Token(tenantId, null, client) + $";role={role}";
+    }
+
     private static string Token(string? tenantId, string? subject, string client)
     {
         var parts = new List<string> { $"client={client}" };
@@ -176,6 +185,7 @@ internal sealed class TenantGateTestHost : IAsyncDisposable
                     case "tenant": claims.Add(new Claim("tenant_id", kv[1])); break;
                     case "sub": claims.Add(new Claim("sub", kv[1])); break;
                     case "client": claims.Add(new Claim("client_id", kv[1])); break;
+                    case "role": claims.Add(new Claim("role", kv[1])); break;
                 }
             }
 
