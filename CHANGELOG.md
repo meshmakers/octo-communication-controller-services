@@ -7,6 +7,11 @@
   because the recursion and fan-out checks of `PipelineSchemaCompiler` do not follow these keywords; JsonSchema.Net
   9.6.0 evaluates neither in an admitted dialect, so the refusal keeps a library update from evaluating them unchecked.
   A property, definition or enum value of that name is still allowed.
+- AB#10478 Fix: `PipelineMethodHeartbeatService.StopAsync` no longer throws `ObjectDisposedException` when the host
+  disposed the service first (a test host torn down from two sides, which failed full test runs now and then in host
+  teardown, e.g. `CommunicationRestDeprecationTests`): `DisposeAsync` only cancels the heartbeat's token source instead
+  of disposing it, so a later `StopAsync` still stops the loop and withdraws. The same fix for
+  `CkMethodHandlerHeartbeatService` comes with the Meshmakers.Octo.Services.Methods package of octo-common-services.
 - AB#10167 Fix: a cron trigger with an invalid cron expression (for example `not a cron`, or a seven-field Quartz
   expression with a year) reads `Error` with an error event naming the trigger and its cron, instead of `Deployed`.
   The schedule is sent asynchronously and bot-services refused it without the controller seeing it. The controller
