@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -514,6 +516,102 @@ internal class PipelineSchemaCompilerTests
 
             await Assert.That(() => PipelineSchemaCompiler.Compile(schema)).Throws<NotSupportedException>();
         }
+    }
+
+    private static readonly Dialect[] AdmittedDialects =
+        [Dialect.Draft06, Dialect.Draft07, Dialect.Draft201909, Dialect.Draft202012, Dialect.V1_2026];
+
+    private static readonly string[] SubschemaShapes =
+        ["""{ "type": "string" }""", """[ { "type": "string" } ]""", """{ "a": { "type": "string" } }"""];
+
+    private const string HiddenUnanalysedKeyword = """{ "propertyDependencies": { "a": { "b": { "type": "string" } } } }""";
+
+    [Test]
+    public async Task EveryKeywordTheLibraryBuildsASubschemaFor_IsWalkedOrRefused()
+    {
+        var names = typeof(JsonSchema).Assembly.GetTypes()
+            .Where(t => t is { IsAbstract: false, IsInterface: false } && typeof(IKeywordHandler).IsAssignableFrom(t))
+            .Select(KeywordName)
+            .OfType<string>()
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        var applicators = new HashSet<string>(StringComparer.Ordinal);
+        var notWalked = new List<string>();
+
+        foreach (var dialect in AdmittedDialects)
+        foreach (var name in names)
+        foreach (var shape in SubschemaShapes)
+        {
+            var schema = new JsonObject { ["$schema"] = dialect.Id!.OriginalString, [name] = JsonNode.Parse(shape) };
+            JsonSchema built;
+            try
+            {
+                built = JsonSchema.FromText(schema.ToJsonString(),
+                    new BuildOptions { SchemaRegistry = new SchemaRegistry { Fetch = (_, _) => null } });
+            }
+            catch (Exception)
+            {
+                continue;
+            }
+
+            foreach (var keyword in built.Root.Keywords.Where(k => k.Handler.Name == name))
+            {
+                foreach (var subschema in keyword.Subschemas ?? [])
+                {
+                    applicators.Add(name);
+                    var probe = new JsonObject { [name] = WithHiddenKeywordAt(shape, name, subschema.RelativePath.ToString()) };
+                    if (PipelineSchemaCompiler.UnanalysedKeyword(probe) is null)
+                    {
+                        notWalked.Add($"{dialect.Id} {name} {subschema.RelativePath}");
+                    }
+                }
+            }
+        }
+
+        await Assert.That(applicators).Contains("allOf");
+        await Assert.That(applicators).Contains("properties");
+        await Assert.That(applicators).Contains("contains");
+        await Assert.That(applicators).Contains("additionalItems");
+        await Assert.That(notWalked).IsEmpty();
+    }
+
+    private static string? KeywordName(Type type)
+    {
+        try
+        {
+            var handler = type.GetProperty("Instance", BindingFlags.Public | BindingFlags.Static)?.GetValue(null)
+                ?? RuntimeHelpers.GetUninitializedObject(type);
+            return ((IKeywordHandler)handler).Name;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private static JsonNode WithHiddenKeywordAt(string shape, string keyword, string pointer)
+    {
+        var segments = pointer.Split('/', StringSplitOptions.RemoveEmptyEntries)
+            .Select(s => s.Replace("~1", "/").Replace("~0", "~"))
+            .SkipWhile((s, i) => i == 0 && s == keyword)
+            .ToArray();
+        if (segments.Length == 0)
+        {
+            return JsonNode.Parse(HiddenUnanalysedKeyword)!;
+        }
+
+        var copy = JsonNode.Parse(shape)!;
+        var parent = segments[..^1].Aggregate(copy, (node, s) => node is JsonArray a ? a[int.Parse(s)]! : node[s]!);
+        if (parent is JsonArray array)
+        {
+            array[int.Parse(segments[^1])] = JsonNode.Parse(HiddenUnanalysedKeyword);
+        }
+        else
+        {
+            parent[segments[^1]] = JsonNode.Parse(HiddenUnanalysedKeyword);
+        }
+
+        return copy;
     }
 
     [Test]

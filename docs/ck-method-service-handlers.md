@@ -171,8 +171,11 @@ Code: `src/CommunicationControllerServices/Methods/Service/`. User guide: `octo-
   keywords, and none of the admitted dialects of JsonSchema.Net 9.6.0 evaluates them (v1/2026 rejects
   `propertyDependencies` as unknown, `contentSchema` is only an annotation), so a library update cannot make these two
   keywords evaluated unchecked; other keywords the library does not know are still admitted as annotations in every
-  admitted dialect except v1/2026 and are not covered by this refusal. A property, definition or enum value of either name is data
-  and stays allowed.
+  admitted dialect except v1/2026 and are not covered by this refusal. A guard test
+  (`EveryKeywordTheLibraryBuildsASubschemaFor_IsWalkedOrRefused`) builds every keyword the library has a handler for in
+  every admitted dialect and fails when the library builds a subschema at a position the walk does not reach, so a
+  library update that turns such a keyword into an applicator fails the build until the walk or the refusal covers it.
+  A property, definition or enum value of either name is data and stays allowed.
   🔴 **The adapter's schema is bounded before any analysis**
   (`PipelineSchemaCompiler`, refusal `PIPELINE_DEFINITION_LIMIT_EXCEEDED`): at most 4,000,000 characters, 2,000
   definitions and 4,000 references (the largest generated schema, the mesh adapter's, has about 544,000 characters, 490
