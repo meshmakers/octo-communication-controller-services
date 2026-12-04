@@ -56,7 +56,16 @@ only the pipelines whose definition changed). Deliberate limits:
   `Error`. Until `DeployTriggers` runs (or the controller restarts), the tenant's crons may have no jobs. The refresh
   result (the push count) is not changed by it. When the rebuild ran and only some triggers could not be
   scheduled (an invalid cron, for example), there is no retry and no such event: those triggers read `Error` with
-  their own error events, the others have their jobs. When every trigger that tried to schedule fails, it counts as
+  their own error events, the others have their jobs. The controller checks a trigger's cron with the rules of the
+  scheduler in bot-services (Hangfire's parser Cronos: five fields, or six with seconds first, or a macro such as
+  `@daily`) before it schedules it, because the scheduler refuses an invalid cron only after the controller sent it;
+  such a trigger is not sent and does not count as a scheduling attempt. Its earlier jobs are removed: the rebuild
+  removes them with the schedule group, and `DeployDataFlow` cancels them for every pipeline the trigger triggers and
+  every pipeline of its data flow before the trigger reads `Error`. They stop only when that removal succeeds; when a
+  cancel fails, the trigger reads `Error` with that failure in its error event and a job may still run. A `Paused`
+  trigger with an invalid cron stays `Paused` through a blueprint update and a tenant start, because neither checks a
+  paused trigger; `DeployTriggers` or the deploy of its data flow ends the pause, and then it reads `Error`. When every
+  trigger that tried to schedule fails, it counts as
   a failed rebuild and is retried. The tenant events written around the rebuild (the refresh's information event, the schedule's success and
   summary events) are best effort: when the event store refuses one, it is logged and neither skips the reschedule
   nor counts as a failed rebuild.
