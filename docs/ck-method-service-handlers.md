@@ -305,7 +305,8 @@ the check covers the bus, in-process and pipeline transports.
   a disabled selected trigger is set `Undeployed` on a deploy (as the tenant-wide deploy does, AB#10359) and `Paused` on
   an undeploy. A trigger that fails to schedule is set `Error` with its error event, the others are still scheduled, and
   the call fails once at the end (AB#10167). Every other trigger keeps its deployment state, rtVersion and Hangfire job.
-- **A cancel that fails** fails the call (`RemoveScheduleFailed`). A selected trigger no cancel of which returned yet
+- **A cancel that fails** fails the call (`RemoveScheduleFailed`), and so does a failed read of a data flow's pipelines
+  (only "not found" counts as a data flow without pipelines). A selected trigger no cancel of which returned yet
   gets its state from before the call back (as the tenant-wide removal: `Paused` would read as paused while its job
   still runs, AB#10359). A trigger all of whose cancels returned stays `Paused` on an undeploy, `Pending` on a deploy
   (`Deployed` would claim a schedule that is gone). The trigger whose cancels were under way is set `Error` with an error event (as AB#10167): a cancel that

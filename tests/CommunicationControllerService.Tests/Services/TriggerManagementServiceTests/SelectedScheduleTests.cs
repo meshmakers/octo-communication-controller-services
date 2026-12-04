@@ -9,6 +9,7 @@ using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.Syst
 using Meshmakers.Octo.Services.Contracts.DistributionEventHub.Commands;
 using Meshmakers.Octo.Services.Contracts.DistributionEventHub.Messages;
 using NSubstitute;
+using NSubstitute.ExceptionExtensions;
 
 namespace Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Services.TriggerManagementServiceTests;
 
@@ -145,6 +146,30 @@ internal class SelectedScheduleTests : TriggerManagementServiceTestsBase
     }
 
     [Test]
+    public async Task Deploy_Limited_AnInvalidCronTriggerIsError_TheOtherSelectedOneIsStillScheduled()
+    {
+        _tA1.CronExpression = "not a cron";
+
+        await Assert.That(async () => await TriggerManagementService.UpdateScheduleAsync(TenantId,
+                new PipelineTriggerSelection(TriggerRtIds: [_tA1.RtId.ToString(), _tB.RtId.ToString()])))
+            .Throws<TriggerManagementServiceException>();
+
+        using var _ = Assert.Multiple();
+        await DistributionEventHubService.DidNotReceive().ScheduleRecurringSendAsync(
+            Arg.Any<PipelineTriggerSchedule>(), Arg.Any<string>(),
+            Arg.Is<RecurringSchedulingOptions>(options => options.ScheduleId!.StartsWith(_tA1.RtId.ToString())));
+        await CommunicationRepository.Received(1)
+            .SetPipelineTriggerDeploymentStateAsync(TenantId, _tA1.RtId, RtDeploymentStateEnum.Error);
+        await CommunicationEventService.Received(1).StoreErrorEventAsync(TenantId,
+            Arg.Is<string>(message => message.StartsWith($"Trigger '{_tA1.RtId}'") && message.Contains("not a cron")));
+        await DistributionEventHubService.Received(1).ScheduleRecurringSendAsync(Arg.Any<PipelineTriggerSchedule>(),
+            Arg.Any<string>(), Arg.Is<RecurringSchedulingOptions>(o => o.ScheduleId == $"{_tB.RtId}-pipeline-{_pB.RtId}"));
+        await CommunicationRepository.Received(1)
+            .SetPipelineTriggerDeploymentStateAsync(TenantId, _tB.RtId, RtDeploymentStateEnum.Deployed);
+        await AssertTenantGroupNeverRemoved();
+    }
+
+    [Test]
     public async Task Undeploy_Limited_ACancelThatFails_RestoresTheTriggerStates()
     {
         _tB.DeploymentState = RtDeploymentStateEnum.Deployed;
@@ -199,6 +224,44 @@ internal class SelectedScheduleTests : TriggerManagementServiceTestsBase
             .SetPipelineTriggerDeploymentStateAsync(TenantId, _tB.RtId, RtDeploymentStateEnum.Deployed);
         await CommunicationEventService.Received(1).StoreErrorEventAsync(TenantId,
             Arg.Is<string>(m => m.Contains(_tB.RtId.ToString()) && m.Contains("partly removed")));
+        await AssertTenantGroupNeverRemoved();
+    }
+
+    [Test]
+    public async Task Undeploy_Limited_TheDataFlowReadFails_RestoresTheTriggerState_AndCancelsNothing()
+    {
+        _tB.DeploymentState = RtDeploymentStateEnum.Deployed;
+        var dataFlowReadFailure = CommunicationRepositoryException.CommonFailedGettingByDataFlow(TenantId,
+            _dataFlowB, new TimeoutException("MongoDB election"));
+        CommunicationRepository.GetPipelinesAsync(TenantId, _dataFlowB).ThrowsAsync(dataFlowReadFailure);
+
+        await Assert.That(async () => await TriggerManagementService.RemoveScheduleAsync(TenantId,
+                new PipelineTriggerSelection(TriggerRtIds: [_tB.RtId.ToString()])))
+            .Throws<TriggerManagementServiceException>();
+
+        Received.InOrder(() =>
+        {
+            CommunicationRepository.SetPipelineTriggerDeploymentStateAsync(TenantId, _tB.RtId,
+                RtDeploymentStateEnum.Paused);
+            CommunicationRepository.SetPipelineTriggerDeploymentStateAsync(TenantId, _tB.RtId,
+                RtDeploymentStateEnum.Deployed);
+        });
+        await DistributionEventHubService.DidNotReceive()
+            .CancelScheduledRecurringSendAsync(Arg.Any<string>(), Arg.Any<string>());
+        await AssertTenantGroupNeverRemoved();
+    }
+
+    [Test]
+    public async Task Undeploy_Limited_TheDataFlowIsNotFound_CountsAsADataFlowWithoutPipelines()
+    {
+        var dataFlowNotFound = CommunicationRepositoryException.DataFlowNotFound(TenantId, _dataFlowB);
+        CommunicationRepository.GetPipelinesAsync(TenantId, _dataFlowB).ThrowsAsync(dataFlowNotFound);
+
+        await TriggerManagementService.RemoveScheduleAsync(TenantId,
+            new PipelineTriggerSelection(TriggerRtIds: [_tB.RtId.ToString()]));
+
+        await AssertStateWrites(deployed: [], pending: [], paused: [_tB]);
+        await AssertCancelledOnly(_tB, [_pB]);
         await AssertTenantGroupNeverRemoved();
     }
 

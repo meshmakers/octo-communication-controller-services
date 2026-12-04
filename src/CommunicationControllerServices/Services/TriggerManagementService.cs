@@ -586,6 +586,7 @@ internal class TriggerManagementService(
                     continue;
                 }
 
+                ThrowIfCronExpressionIsInvalid(pipelineTrigger);
                 schedulingAttempted = true;
                 schedulingAttemptCount++;
                 await ScheduleTriggerAsync(tenantId, scheduleGroup, pipelineTrigger, deployedPipelines);
@@ -602,6 +603,53 @@ internal class TriggerManagementService(
         }
 
         return (schedulingAttemptCount, failedSchedulingAttemptCount);
+    }
+
+    private static void ThrowIfCronExpressionIsInvalid(RtPipelineTrigger pipelineTrigger)
+    {
+        if (!PipelineTriggerCron.IsValid(pipelineTrigger.CronExpression, out var problem))
+        {
+            throw TriggerManagementServiceException.InvalidCronExpression(pipelineTrigger.RtId,
+                pipelineTrigger.CronExpression, problem);
+        }
+    }
+
+    private static bool HasInvalidCronExpression(RtPipelineTrigger pipelineTrigger)
+    {
+        return !PipelineTriggerCron.IsValid(pipelineTrigger.CronExpression, out _);
+    }
+
+    /// <summary>Cancels the trigger's jobs for the pipelines it triggers, then for the rest of its data flow.</summary>
+    private async Task CancelSchedulesOfTriggerAsync(string tenantId, string scheduleGroup,
+        RtPipelineTrigger pipelineTrigger, IEnumerable<RtPipeline> triggeredPipelines)
+    {
+        var triggeredPipelineRtIds = triggeredPipelines.Select(pipeline => pipeline.RtId).ToHashSet();
+        await CancelSchedulesAsync(scheduleGroup, pipelineTrigger, triggeredPipelineRtIds);
+
+        var pipelineRtIdsOfDataFlow = await PipelinesOfTriggerDataFlowAsync(tenantId, pipelineTrigger.RtId);
+        var detachedPipelineRtIds = pipelineRtIdsOfDataFlow
+            .Where(pipelineRtId => !triggeredPipelineRtIds.Contains(pipelineRtId));
+        await CancelSchedulesAsync(scheduleGroup, pipelineTrigger, detachedPipelineRtIds);
+    }
+
+    private async Task CancelSchedulesAsync(string scheduleGroup, RtPipelineTrigger pipelineTrigger,
+        IEnumerable<OctoObjectId> pipelineRtIds)
+    {
+        foreach (var pipelineRtId in pipelineRtIds)
+        {
+            foreach (var scheduleId in ScheduleIds(pipelineTrigger.RtId, pipelineRtId))
+            {
+                await distributionEventHubService.CancelScheduledRecurringSendAsync(scheduleId, scheduleGroup);
+            }
+        }
+    }
+
+    private async Task<IReadOnlyCollection<OctoObjectId>> PipelinesOfTriggerDataFlowAsync(string tenantId,
+        OctoObjectId triggerRtId)
+    {
+        var topology = await communicationRepository.GetTriggerTopologyAsync(tenantId);
+        var triggerDataFlowRtId = topology.FirstOrDefault(entry => entry.Trigger.RtId == triggerRtId)?.DataFlowRtId;
+        return triggerDataFlowRtId is { } dataFlowRtId ? await PipelinesOfDataFlowAsync(tenantId, dataFlowRtId) : [];
     }
 
     private async Task ScheduleTriggerAsync(string tenantId, string scheduleGroup, RtPipelineTrigger pipelineTrigger,
@@ -718,6 +766,13 @@ internal class TriggerManagementService(
             {
                 try
                 {
+                    if (HasInvalidCronExpression(pipelineTrigger))
+                    {
+                        await CancelSchedulesOfTriggerAsync(tenantId, scheduleGroup, pipelineTrigger,
+                            triggeredPipelines);
+                    }
+
+                    ThrowIfCronExpressionIsInvalid(pipelineTrigger);
                     await ScheduleTriggerAsync(tenantId, scheduleGroup, pipelineTrigger,
                         triggeredPipelines.Where(pipeline => pipelineRtIds.Contains(pipeline.RtId)));
                 }
@@ -1002,7 +1057,7 @@ internal class TriggerManagementService(
             return (await communicationRepository.GetPipelinesAsync(tenantId, dataFlowRtId)).Select(x => x.RtId)
                 .ToList();
         }
-        catch (CommunicationRepositoryException)
+        catch (CommunicationRepositoryException notFound) when (notFound.IsDataFlowNotFound)
         {
             // a data flow without pipelines answers "not found" here: no candidates from it
             return [];

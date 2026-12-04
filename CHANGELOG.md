@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- AB#10167 Fix: a cron trigger with an invalid cron expression (for example `not a cron`, or a seven-field Quartz
+  expression with a year) reads `Error` with an error event naming the trigger and its cron, instead of `Deployed`.
+  The schedule is sent asynchronously and bot-services refused it without the controller seeing it. The controller
+  now checks the cron before scheduling with the rules of the scheduler (Hangfire 1.8.25 parses with Cronos 0.11.1,
+  now a direct reference: five fields, or six with seconds first, or a macro such as `@daily`, which Hangfire passes
+  to Cronos without counting fields), on every scheduling path (`DeployTriggers`, selected deploy, tenant start,
+  `DeployDataFlow`, blueprint refresh). The tenant's other triggers are still scheduled, and an invalid cron does not
+  count as a scheduling attempt, so it never makes a blueprint rebuild count as failed and retried
+  (`docs/blueprint-update-and-seeded-pipelines.md`). A trigger that already ran with a valid cron and is edited to an
+  invalid one reads `Error`, and its recurring jobs are removed first: `DeployDataFlow` cancels its pipeline,
+  lease-queue and co-wake jobs for every pipeline it triggers and every pipeline of its data flow, so also one
+  detached from it since its last deploy (the other paths remove its jobs before they schedule). No job is left only
+  when every cancel succeeds; a failed cancel leaves the trigger `Error` with that failure in its error event. The
+  pipelines the trigger triggers are cancelled before its data flow is read; a failed read is recorded in the
+  trigger's error event and no longer counts as a data flow without pipelines (only "not found" does, also when the
+  selected triggers are removed). A tenant start where every trigger that could not be scheduled has an invalid cron
+  no longer fails the tenant setup: it is logged as a warning, the notification schedule is still rebuilt and the
+  setup is not retried. Any other trigger failure still fails the start, so the setup retry schedules it again
+  (`docs/tenant-enable-disable.md`). A `Paused` trigger with an invalid cron stays `Paused` through a tenant start and
+  a blueprint update; `DeployTriggers` or its data-flow deploy ends the pause in `Error`.
 - AB#9943 Fix: the deploy-time pipeline schema validation (`EnablePipelineSchemaValidation`) evaluates with
   JsonSchema.Net and the MCP server's type dispatch (`PipelineSchemaCompiler`, ported from octo-mcp-service) instead of
   NJsonSchema, which threw on a `$ref` between `$defs` entries, so every definition with a node that has an enum or a
