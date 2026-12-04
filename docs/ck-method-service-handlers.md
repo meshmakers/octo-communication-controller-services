@@ -166,9 +166,10 @@ Code: `src/CommunicationControllerServices/Methods/Service/`. User guide: `octo-
   `Fetch`. The schema is parsed once with duplicate keys refused and the analysed node is what is built, so the checks
   and the evaluation read the same document. A schema that uses `propertyDependencies` or `contentSchema` at any schema
   position is refused the same way (`NotSupportedException`): the recursion and fan-out checks below do not follow these
-  keywords, and none of the admitted dialects of JsonSchema.Net 9.6.0 evaluates them (v1/2026 rejects them as unknown),
-  so a library update cannot make them evaluated unchecked; a property, definition or enum value of that name is data
-  and stays allowed. 🔴 **The adapter's schema is bounded before any analysis**
+  keywords, and none of the admitted dialects of JsonSchema.Net 9.6.0 evaluates them (v1/2026 rejects
+  `propertyDependencies` as unknown, `contentSchema` is only an annotation), so a library update cannot make them
+  evaluated unchecked; a property, definition or enum value of that name is data and stays allowed.
+  🔴 **The adapter's schema is bounded before any analysis**
   (`PipelineSchemaCompiler`, refusal `PIPELINE_DEFINITION_LIMIT_EXCEEDED`): at most 4,000,000 characters, 2,000
   definitions and 4,000 references (the largest generated schema, the mesh adapter's, has about 544,000 characters, 490
   definitions and 480 references; `SdkGeneratedPipelineSchemaTests` keeps a margin of four); a chain of at most 16
