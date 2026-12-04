@@ -490,6 +490,22 @@ internal class PipelineSchemaCompilerTests
     }
 
     [Test]
+    [Arguments("https://json-schema.org/draft/2020-12/schema")]
+    [Arguments("https://json-schema.org/draft/2019-09/schema")]
+    [Arguments("http://json-schema.org/draft-07/schema#")]
+    public async Task Compile_AKeywordTheAnalysisDoesNotFollow_InADialectThatOnlyAnnotatesIt_IsRefused(string metaSchema)
+    {
+        foreach (var keyword in UnanalysedKeywords)
+        {
+            var schema = WithUnanalysedKeyword(
+                $$"""{ "$schema": "{{metaSchema}}", "type": "object", "properties": { "transformations": { "type": "array", "items": { @USE@ } } } }""",
+                keyword);
+
+            await Assert.That(() => PipelineSchemaCompiler.Compile(schema)).Throws<NotSupportedException>();
+        }
+    }
+
+    [Test]
     [Arguments("""{ "type": "object", "properties": { "@K@": { "type": "string" } } }""")]
     [Arguments("""{ "type": "object", "patternProperties": { "^@K@$": { "type": "string" } } }""")]
     [Arguments("""{ "type": "object", "$defs": { "@K@": { "type": "object" } }, "properties": { "x": { "$ref": "#/$defs/@K@" } } }""")]
