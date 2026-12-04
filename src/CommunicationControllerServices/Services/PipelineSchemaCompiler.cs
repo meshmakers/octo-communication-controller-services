@@ -102,7 +102,8 @@ internal static class PipelineSchemaCompiler
     ///     the checks and the evaluation read the same document. Before any analysis the size limits are checked; a
     ///     schema above one is refused with <see cref="PipelineDefinitionLimitExceededException" />, as is one whose
     ///     references expand beyond <see cref="MaxExpandedReferences" /> or chain beyond
-    ///     <see cref="MaxInPlaceReferenceChain" />. A schema with <see cref="CompiledPipelineSchema.RecursiveUnions" /> is not
+    ///     <see cref="MaxInPlaceReferenceChain" />. A schema that uses a keyword the analysis does not follow
+    ///     (<see cref="UnanalysedKeyword" />) is refused with <see cref="NotSupportedException" />. A schema with <see cref="CompiledPipelineSchema.RecursiveUnions" /> is not
     ///     built. Every <c>pattern</c> and <c>patternProperties</c> regex is built for the non-backtracking engine, whose
     ///     match time is linear in the length of the string; a regex that engine cannot run (a backreference, a
     ///     lookaround) refuses the schema with <see cref="NotSupportedException" />.
@@ -125,6 +126,11 @@ internal static class PipelineSchemaCompiler
         if (parsed is JsonObject root)
         {
             CheckSize(root);
+            if (UnanalysedKeyword(root) is { } keyword)
+            {
+                throw new NotSupportedException($"The schema uses the keyword {keyword}, which the analysis does not follow.");
+            }
+
             discriminated = Discriminate(root);
             if (HasRecursiveUnions(root, out var inPlace))
             {
@@ -611,14 +617,34 @@ internal static class PipelineSchemaCompiler
         "properties", "patternProperties", "$defs", "definitions", "dependentSchemas", "dependencies"
     };
 
+    private static readonly HashSet<string> UnanalysedKeywords =
+        new(StringComparer.Ordinal) { "propertyDependencies", "contentSchema" };
+
     // True when a subschema below the root declares a resource or an anchor. Only schema positions are searched: a
     // property named "$id" or an "$id" inside a const or default value is data.
-    private static bool HasEmbeddedResource(JsonObject root)
+    private static bool HasEmbeddedResource(JsonObject root) => FirstSchemaKeyword(root, ResourceKeywords, false) is not null;
+
+    /// <summary>
+    ///     The first keyword of <paramref name="root" />, at the root or in any subschema, that applies a subschema the
+    ///     recursion and fan-out checks (<see cref="HasRecursiveUnions(JsonObject)" />) do not follow:
+    ///     <c>propertyDependencies</c> and <c>contentSchema</c>. Only schema positions are searched, so a property, a
+    ///     definition or an enum value of that name is data.
+    /// </summary>
+    internal static string? UnanalysedKeyword(JsonObject root) => FirstSchemaKeyword(root, UnanalysedKeywords, true);
+
+    private static string? FirstSchemaKeyword(JsonObject root, IReadOnlySet<string> keywords, bool includeRoot)
     {
         var pending = new Stack<JsonNode?>();
-        foreach (var (key, value) in root)
+        if (includeRoot)
         {
-            PushSubschemas(key, value, pending);
+            pending.Push(root);
+        }
+        else
+        {
+            foreach (var (key, value) in root)
+            {
+                PushSubschemas(key, value, pending);
+            }
         }
 
         while (pending.Count > 0)
@@ -630,16 +656,16 @@ internal static class PipelineSchemaCompiler
 
             foreach (var (key, value) in schema)
             {
-                if (ResourceKeywords.Contains(key))
+                if (keywords.Contains(key))
                 {
-                    return true;
+                    return key;
                 }
 
                 PushSubschemas(key, value, pending);
             }
         }
 
-        return false;
+        return null;
     }
 
     private static void PushSubschemas(string key, JsonNode? value, Stack<JsonNode?> pending)

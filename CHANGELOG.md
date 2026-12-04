@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- AB#10483 Fix (security): the deploy-time pipeline schema validation refuses an adapter schema that uses
+  `propertyDependencies` or `contentSchema` at any schema position (one fixed finding naming `NotSupportedException`),
+  because the recursion and fan-out checks of `PipelineSchemaCompiler` do not follow these keywords; JsonSchema.Net
+  9.6.0 evaluates neither in an admitted dialect, so the refusal keeps a library update from evaluating them unchecked.
+  A property, definition or enum value of that name is still allowed.
 - AB#10364 Fix: a tenant that starts after the activator's 2 min warmup window (start retry, setup retry after a
   failed setup, Enable, attach) is in the hostname index within seconds instead of after the next regular refresh
   (`ActivatorHostnameRefreshIntervalMinutes`, default 5 min), so its hibernated OnDemand workloads can be woken. Every
@@ -13,7 +18,6 @@
   teardown, e.g. `CommunicationRestDeprecationTests`): `DisposeAsync` only cancels the heartbeat's token source instead
   of disposing it, so a later `StopAsync` still stops the loop and withdraws. The same fix for
   `CkMethodHandlerHeartbeatService` comes with the Meshmakers.Octo.Services.Methods package of octo-common-services.
-
 - AB#10167 Fix: a cron trigger with an invalid cron expression (for example `not a cron`, or a seven-field Quartz
   expression with a year) reads `Error` with an error event naming the trigger and its cron, instead of `Deployed`.
   The schedule is sent asynchronously and bot-services refused it without the controller seeing it. The controller
