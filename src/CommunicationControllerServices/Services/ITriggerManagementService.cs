@@ -115,7 +115,8 @@ public interface ITriggerManagementService
     Task SetUnpausedTriggersErrorAsync(string tenantId, IReadOnlySet<OctoObjectId> pausedTriggerRtIds);
 
     /// <summary>
-    /// Schedule the enabled cron triggers of the given pipelines, leaving the schedules of all other pipelines unchanged
+    /// Schedule the enabled cron triggers of the given pipelines, leaving the schedules of all other pipelines unchanged,
+    /// except that a trigger with an invalid cron has its jobs cancelled for all its pipelines and its data flow
     /// </summary>
     /// <param name="tenantId">The tenant id</param>
     /// <param name="pipelineRtIds">The runtime ids of the deployed pipelines</param>
