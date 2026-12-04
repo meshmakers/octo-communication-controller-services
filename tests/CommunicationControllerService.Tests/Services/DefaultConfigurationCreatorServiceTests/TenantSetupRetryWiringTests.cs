@@ -75,7 +75,7 @@ internal class TenantSetupRetryWiringTests
             });
         var refreshSignal = Substitute.For<IWorkloadHostnameIndexRefreshSignal>();
 
-        await Assert.ThrowsAsync<TimeoutException>(() => CreateSut().SetupAsync(SetupRetryTenantId));
+        await Assert.ThrowsAsync<TimeoutException>(() => CreateSut(refreshSignal).SetupAsync(SetupRetryTenantId));
         refreshSignal.DidNotReceiveWithAnyArgs().RequestRefresh(default!);
 
         await Task.Delay(20);
