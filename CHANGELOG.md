@@ -7,6 +7,28 @@
   default 5 min), so its hibernated OnDemand workloads can be woken. The retry success asks the index for a refresh
   through a coalescing signal; the refresh runs in the index's own loop, with the same timeout and never next to
   another one. With the activator disabled nothing is indexed, as before (`docs/startup-and-readiness.md`).
+- AB#9943 Fix: the deploy-time pipeline schema validation (`EnablePipelineSchemaValidation`) evaluates with
+  JsonSchema.Net and the MCP server's type dispatch (`PipelineSchemaCompiler`, ported from octo-mcp-service) instead of
+  NJsonSchema, which threw on a `$ref` between `$defs` entries, so every definition with a node that has an enum or a
+  nested record failed, and which never validated nodes inside control nodes. Every node list the schema refers to
+  `TransformationNode` is now followed, including Switch@1 cases and default with the SDK that generates them that way.
+  Findings name the node path (`/transformations/1/keys: ...`); strict node configurations such as Sort@1 and Take@1 are
+  rejected for a missing required setting or an unknown property (`docs/ck-method-service-handlers.md`). A finding never
+  quotes a value of the definition (only keywords on an allow-list show the library's message, every other keyword is
+  named only; a property key longer than 64 characters is shown as its length, the key a `propertyNames` schema checked
+  is hidden), an adapter schema that cannot be built or evaluated, or that refers to a document outside itself, gives
+  one fixed finding naming only the exception type instead of an exception or a download, and every definition is
+  refused against a schema that keeps a self-referencing union after the type dispatch, applies a definition to itself
+  twice on the same part of the definition through any other keyword, refers to itself without descending, embeds a
+  resource or anchor below the root, or refers to anything but a definition of the root (no SDK-generated schema does;
+  the MCP's `validate_pipeline_definition` still evaluates such a schema up to two levels of node lists). The failed
+  branch of a union another branch satisfied is no finding next to an invalid node. JsonSchema.Net is referenced
+  directly (9.6.0). AB#10483: the adapter's schema is bounded before any analysis (4,000,000 characters, 2,000
+  definitions, 4,000 references, a chain of 16 definitions applied to the same instance, 10,000 definition applications
+  when every reference is followed, so a definition applied twice per level over 40 levels is refused); `pattern` and
+  `patternProperties` match with the non-backtracking engine in linear time; duplicate keys refuse the schema; `$schema`
+  must name a shipped meta-schema; a finding's location shows only declared property names, array indexes and the
+  unknown property of a strict node, every other key as `<property>`.
 - AB#10479 Fix (security, Feature F5.3): `POST Pipeline/execute` (`PipelineController.ExecutePipeline`) moves from
   `TenantCommunicationApiReadOnlyPolicy` (scope only) to the write policy `TenantCommunicationApiReadWritePolicy`:
   scope `octo_api` and, staged by `CommunicationWriteAuthorization:Mode`, `CommunicationManagement` or
