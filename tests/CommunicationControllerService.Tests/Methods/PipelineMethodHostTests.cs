@@ -385,4 +385,22 @@ internal class PipelineMethodHostTests
         await Assert.That(_announced).IsEmpty();
         await Assert.That(_handles).IsEmpty();
     }
+
+    [Test]
+    public async Task TheHeartbeatStopsAndWithdrawsWhenTheHostDisposedItFirst()
+    {
+        // A test host torn down from two sides may dispose the heartbeat before its StopAsync runs.
+        ArrangeCatalog(Method());
+        ArrangePipeline(MethodId);
+        await _host.ReconcileAsync(true);
+        var heartbeat = new PipelineMethodHeartbeatService(_host, Options.Create(_options), TimeProvider.System,
+            TestTenantInitializationGate.Running(),
+            new CapturingLogger<PipelineMethodHeartbeatService>());
+        await heartbeat.StartAsync(CancellationToken.None);
+
+        await heartbeat.DisposeAsync();
+        await heartbeat.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+
+        await Assert.That(_withdrawn.Count).IsEqualTo(1);
+    }
 }
