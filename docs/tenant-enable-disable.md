@@ -1,6 +1,6 @@
 ---
 description: Disable refusal while pools or workloads are deployed, enable and disable authorization, retry of failed tenant setup
-applies_to: "**/Consumers/TenantManagementConsumer.cs, **/Consumers/BlueprintAppliedConsumer.cs, **/Services/StarterDeploymentService.cs, **/Services/AdapterService.cs, **/Methods/Service/DeploymentMethodHandlers.cs"
+applies_to: "**/Consumers/TenantManagementConsumer.cs, **/Consumers/BlueprintAppliedConsumer.cs, **/Services/StarterDeploymentService.cs, **/Services/AdapterService.cs, **/Methods/Service/DeploymentMethodHandlers.cs, **/Services/SerializedCommunicationConfigurationService.cs"
 ---
 
 ## Disable Refuses While Pools or Workloads Are Deployed — or AI Services Is Enabled
@@ -93,6 +93,30 @@ central `AddTenantRolePolicy` of octo-common-services (`AddOctoTenantRoleAuthori
 handler). A token without the role gets 403 with a `{"message"}` body naming the role. All other endpoints keep
 their scope-only policies. Callers that need the role: octo-cli `EnableCommunication` / `DisableCommunication`, the MCP tools,
 Studio's Tenant Features panel (tenant administrators). Test: `CommunicationControllerToggleAuthorizationTests`.
+
+## Enable and disable run one at a time per tenant; a duplicated flag does not break the disable
+
+`IConfigurationService` is `SerializedCommunicationConfigurationService` over the scoped `DefaultConfigurationCreatorService`
+(`AddCommunicationConfigurationService()` in `Program.cs`; the integration fixture uses the same registration). The base
+enable of octo-common-services reads the flag `CommunicationControllerServiceEnabled` and inserts it when it reads none;
+the configuration has no unique key. On a starter tenant two enables run at nearly the same moment: the blueprint
+capability reconciler (`BlueprintAppliedConsumer`, a broadcast consumer, so on every replica) and an explicit enable
+(REST, MCP). Both read "not enabled", both insert a flag, and the base disable's delete-one then fails with "Entity filter
+returns not exactly one entity" (HTTP 500), so the tenant cannot be deleted with its features disabled.
+
+- **Invariant:** at most one enable or disable of a tenant runs at a time in this process, and a disable succeeds on a
+  tenant whose flag is stored more than once.
+- An enable that waited for another enable or disable of the same tenant and then finds Communication enabled returns
+  without enabling again; an enable that did not wait keeps the base contract ("already enabled" is refused, 400).
+- A disable first keeps one flag document (the lowest RtId) and erases the others (logged as a warning), then runs the
+  base disable unchanged: the pre-disable blocker still answers 409 and "already disabled" still answers 400.
+- The gate is per process. With several replicas, concurrent enables on different replicas can still store the flag
+  twice; the disable tolerates it. The same pattern exists in the AI service (fixed there the same way) and in the
+  reporting service (open).
+
+Tests: `SerializedCommunicationConfigurationServiceTests` (integration, MongoDB: the race, the repair, the real disable on
+a duplicated flag, the 409 and 400 answers, two concurrent enables, the registration) and the unit tests of the same name
+(the gate).
 
 ## A starter tenant gets its default site and adapter deployed (AB#8452)
 
