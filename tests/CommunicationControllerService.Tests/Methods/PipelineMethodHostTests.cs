@@ -399,7 +399,7 @@ internal class PipelineMethodHostTests
         await heartbeat.StartAsync(CancellationToken.None);
 
         await heartbeat.DisposeAsync();
-        await heartbeat.StopAsync(CancellationToken.None);
+        await heartbeat.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
 
         await Assert.That(_withdrawn.Count).IsEqualTo(1);
     }
