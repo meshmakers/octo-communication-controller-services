@@ -477,6 +477,15 @@ internal class PipelineSchemaCompilerTests
     [Arguments("""{ "patternProperties": { "^x": { @USE@ } } }""")]
     [Arguments("""{ "dependentSchemas": { "a": { "not": { @USE@ } } } }""")]
     [Arguments("""{ "$defs": { "D": { "allOf": [ { "$ref": "#/$defs/E" } ] }, "E": { "additionalProperties": { @USE@ } } } }""")]
+    [Arguments("""{ "type": "array", "contains": { @USE@ } }""")]
+    [Arguments("""{ "type": "array", "prefixItems": [ { "type": "string" }, { @USE@ } ] }""")]
+    [Arguments("""{ "type": "object", "unevaluatedProperties": { @USE@ } }""")]
+    [Arguments("""{ "type": "array", "unevaluatedItems": { @USE@ } }""")]
+    [Arguments("""{ "type": "object", "propertyNames": { @USE@ } }""")]
+    [Arguments("""{ "$schema": "http://json-schema.org/draft-07/schema#", "type": "array", "items": [ { "type": "string" } ], "additionalItems": { @USE@ } }""")]
+    [Arguments("""{ "$schema": "http://json-schema.org/draft-07/schema#", "type": "array", "items": [ { "type": "string" }, { @USE@ } ] }""")]
+    [Arguments("""{ "$schema": "http://json-schema.org/draft-07/schema#", "type": "object", "dependencies": { "a": ["b"], "c": { @USE@ } } }""")]
+    [Arguments("""{ "allOf": [ { "allOf": [ { "allOf": [ { "allOf": [ { "allOf": [ { "allOf": [ { "allOf": [ { "allOf": [ { "allOf": [ { "allOf": [ { "allOf": [ { "allOf": [ { "allOf": [ { "allOf": [ { "allOf": [ { "allOf": [ { "allOf": [ { "allOf": [ { @USE@ } ] } ] } ] } ] } ] } ] } ] } ] } ] } ] } ] } ] } ] } ] } ] } ] } ] } ] }""")]
     public async Task Compile_AKeywordTheAnalysisDoesNotFollow_IsRefusedAtAnySchemaPosition(string position)
     {
         foreach (var keyword in UnanalysedKeywords)
@@ -493,7 +502,9 @@ internal class PipelineSchemaCompilerTests
     [Arguments("https://json-schema.org/draft/2020-12/schema")]
     [Arguments("https://json-schema.org/draft/2019-09/schema")]
     [Arguments("http://json-schema.org/draft-07/schema#")]
-    public async Task Compile_AKeywordTheAnalysisDoesNotFollow_InADialectThatOnlyAnnotatesIt_IsRefused(string metaSchema)
+    [Arguments("http://json-schema.org/draft-06/schema#")]
+    [Arguments("https://json-schema.org/v1/2026")]
+    public async Task Compile_AKeywordTheAnalysisDoesNotFollow_InAnAdmittedDialect_IsRefused(string metaSchema)
     {
         foreach (var keyword in UnanalysedKeywords)
         {
