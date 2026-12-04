@@ -507,6 +507,68 @@ internal class PipelineSchemaValidatorNodeTests
         await Assert.That(errors[0]).DoesNotContain("Missing");
     }
 
+    private const string ExclusiveMessageSchema = """
+    {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "transformations": { "type": "array", "items": { "$ref": "#/$defs/TransformationNode" } }
+      },
+      "$defs": {
+        "TransformationNode": { "oneOf": [
+          { "type": "object", "required": ["type"], "additionalProperties": false,
+            "oneOf": [ { "required": ["message"] }, { "required": ["messagePath"] } ],
+            "properties": { "type": { "type": "string", "const": "Fail@1" },
+              "message": { "type": "string", "minLength": 1 }, "messagePath": { "type": "string", "minLength": 1 } } }
+        ] }
+      }
+    }
+    """;
+
+    [Test]
+    public async Task NodeMatchingMoreThanOneAlternativeOfItsOneOf_IsRejected_WithItsNodePath()
+    {
+        var errors = _validator.Validate("""
+            transformations:
+              - type: Fail@1
+                message: stop
+                messagePath: $.reason
+            """, ExclusiveMessageSchema);
+
+        await Assert.That(errors.Count).IsEqualTo(1);
+        await Assert.That(errors[0]).StartsWith("/transformations/0: ");
+        await Assert.That(errors[0]).Contains("oneOf");
+        await Assert.That(errors[0]).DoesNotContain("stop");
+        await Assert.That(errors[0]).DoesNotContain("$.reason");
+    }
+
+    [Test]
+    [Arguments("message: stop")]
+    [Arguments("messagePath: $.reason")]
+    public async Task NodeMatchingExactlyOneAlternativeOfItsOneOf_IsAccepted(string messageSource)
+    {
+        var errors = _validator.Validate($"""
+            transformations:
+              - type: Fail@1
+                {messageSource}
+            """, ExclusiveMessageSchema);
+
+        await Assert.That(errors).IsEmpty();
+    }
+
+    [Test]
+    public async Task NodeMatchingNoAlternativeOfItsOneOf_IsRejected_WithoutAnOverMatchFinding()
+    {
+        var errors = _validator.Validate("""
+            transformations:
+              - type: Fail@1
+            """, ExclusiveMessageSchema);
+
+        await Assert.That(errors).IsNotEmpty();
+        await Assert.That(errors.All(e => e.StartsWith("/transformations/0"))).IsTrue();
+        await Assert.That(errors.Any(e => e.Contains("alternatives"))).IsFalse();
+    }
+
     [Test]
     [Arguments("/allOf/0/if/properties/type/const", true)]
     [Arguments("/properties/transformations/items/$ref/allOf/3/if/required", true)]

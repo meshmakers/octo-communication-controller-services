@@ -216,7 +216,52 @@ internal class PipelineSchemaValidator : IPipelineSchemaValidator
             }
         }
 
+        findings.AddRange(OverMatchedOneOfFindings(details.Details ?? [], passedBranches));
         return findings.Count > 0 ? findings : [NoDetailFinding];
+    }
+
+    /// <summary>
+    ///     A <c>oneOf</c> that more than one branch satisfied fails, but without <c>IncludeApplicatorErrors</c> the list
+    ///     output carries no error for it (<c>oneOf</c> is an applicator), so the definition would get only
+    ///     <see cref="NoDetailFinding" />. One finding per such <c>oneOf</c> and instance names the instance and the number
+    ///     of branches that matched (a <c>message</c> and a <c>messagePath</c> of a Fail@1 together).
+    /// </summary>
+    private static IEnumerable<string> OverMatchedOneOfFindings(IEnumerable<EvaluationResults> units,
+        List<(JsonPointer Union, JsonPointer Instance)> passedBranches)
+    {
+        var matchedBranches = new Dictionary<(string Union, string Instance), HashSet<string>>();
+        foreach (var unit in units)
+        {
+            var isOneOfBranch = unit.IsValid && IsUnionBranch(unit.EvaluationPath) &&
+                                unit.EvaluationPath[unit.EvaluationPath.SegmentCount - 2] == "oneOf";
+            if (!isOneOfBranch || IsInsideIf(unit.EvaluationPath) ||
+                unit.EvaluationPath.GetParent() is not { } union ||
+                IsInAPassedUnion(union, unit.InstanceLocation, passedBranches))
+            {
+                continue;
+            }
+
+            var key = (union.ToString(), unit.InstanceLocation.ToString());
+            if (!matchedBranches.TryGetValue(key, out var branches))
+            {
+                branches = new HashSet<string>(StringComparer.Ordinal);
+                matchedBranches[key] = branches;
+            }
+
+            branches.Add(unit.EvaluationPath.ToString());
+        }
+
+        foreach (var ((union, instance), branches) in matchedBranches)
+        {
+            if (branches.Count < 2)
+            {
+                continue;
+            }
+
+            var location = Location(instance, union, "oneOf");
+            yield return $"{location}: Value matches {branches.Count} alternatives of the schema keyword 'oneOf', " +
+                         "exactly one is allowed";
+        }
     }
 
     // True when the path ends in a branch of an anyOf or oneOf keyword (not a property of that name).
