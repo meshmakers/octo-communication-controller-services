@@ -1,8 +1,8 @@
 namespace Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
 
 /// <summary>
-///     Lets a tenant that starts after the warmup window, through the tenant setup retry loop, pull the next
-///     hostname index refresh forward. Without it the tenant's hibernated workloads cannot be woken until the next
+///     Lets a tenant that starts after the warmup window (a start retry, a setup retry, Enable or an attach) pull
+///     the next hostname index refresh forward. Without it the tenant's hibernated workloads cannot be woken until the next
 ///     regular refresh. The regular interval stays: it covers workloads deployed on another controller pod and
 ///     hostname edits made directly on the entity.
 /// </summary>

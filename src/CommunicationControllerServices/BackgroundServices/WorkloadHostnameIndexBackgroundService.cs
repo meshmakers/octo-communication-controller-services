@@ -28,9 +28,8 @@ namespace Meshmakers.Octo.Backend.CommunicationControllerServices.BackgroundServ
 /// out while tenants are still starting, and a tenant started after its last poll would miss the index until
 /// the first regular refresh. No request reaches the activator during the pass (readiness is false).
 ///
-/// A tenant whose start failed and that the tenant setup retry loop starts later, after the warmup window, asks for a
-/// refresh through <see cref="IWorkloadHostnameIndexRefreshSignal"/>. That refresh runs in this loop like every
-/// other, so it has the same timeout and never runs next to another one.
+/// Every tenant start asks for a refresh through <see cref="IWorkloadHostnameIndexRefreshSignal"/>. That refresh runs
+/// in this loop like every other, so it has the same timeout and never runs next to another one.
 /// </summary>
 internal class WorkloadHostnameIndexBackgroundService(
     IWorkloadHostnameIndex hostnameIndex,

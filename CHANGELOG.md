@@ -2,11 +2,12 @@
 
 ## Unreleased
 
-- AB#10364 Fix: a tenant that the tenant setup retry loop starts after the activator's 2 min warmup window is in the
-  hostname index within seconds instead of after the next regular refresh (`ActivatorHostnameRefreshIntervalMinutes`,
-  default 5 min), so its hibernated OnDemand workloads can be woken. The retry success asks the index for a refresh
-  through a coalescing signal; the refresh runs in the index's own loop, with the same timeout and never next to
-  another one. With the activator disabled nothing is indexed, as before (`docs/startup-and-readiness.md`).
+- AB#10364 Fix: a tenant that starts after the activator's 2 min warmup window (start retry, setup retry after a
+  failed setup, Enable, attach) is in the hostname index within seconds instead of after the next regular refresh
+  (`ActivatorHostnameRefreshIntervalMinutes`, default 5 min), so its hibernated OnDemand workloads can be woken. Every
+  tenant start, once the tenant is in the adapter cache, asks the index for a refresh through a coalescing signal; the
+  refresh runs in the index's own loop, with the same timeout and never next to another one. With the activator disabled
+  nothing is indexed, as before (`docs/startup-and-readiness.md`).
 - AB#9943 Fix: the deploy-time pipeline schema validation (`EnablePipelineSchemaValidation`) evaluates with
   JsonSchema.Net and the MCP server's type dispatch (`PipelineSchemaCompiler`, ported from octo-mcp-service) instead of
   NJsonSchema, which threw on a `$ref` between `$defs` entries, so every definition with a node that has an enum or a
