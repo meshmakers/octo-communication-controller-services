@@ -181,9 +181,9 @@ try
     builder.Services.AddSingleton<INotificationRepository, NotificationRepository>();
     builder.Services.AddTransient<INotificationScheduleService, NotificationScheduleService>();
 
-    builder.Services
-        .AddScopedMultipleInterfaces<DefaultConfigurationCreatorService, IDefaultConfigurationCreatorService,
-            IConfigurationService>();
+    // IConfigurationService serializes enable/disable per tenant (the blueprint capability reconciler and an explicit
+    // enable race on a starter tenant) and tolerates a duplicated Communication flag on disable.
+    builder.Services.AddCommunicationConfigurationService();
     builder.Services.AddSingletonMultipleInterfaces<DeploymentSiteHubCache, IDeploymentSiteCache, IDeploymentSiteCachePublish>();
     builder.Services.AddSingletonMultipleInterfaces<AdapterCache, IAdapterCache, IAdapterCachePublish>();
 
