@@ -137,6 +137,40 @@ internal class PipelineSchemaCompilerTests
     }
 
     [Test]
+    [Arguments("""{ "required": ["type"], "properties": { "type": { "const": "a#" } } }""", true)]
+    [Arguments("""{ "type": "object", "required": ["type"], "properties": { "type": { "const": "same" } } }""", true)]
+    [Arguments("""{ "type": "object", "properties": { "type": { "const": "a#" } } }""", true)]
+    [Arguments("""{ "type": "object", "required": ["kind"], "properties": { "type": { "const": "a#" } } }""", true)]
+    [Arguments("""{ "type": "object", "required": ["p#"], "properties": { "p#": { "const": "a" } } }""", true)]
+    [Arguments("""{ "type": "object", "required": ["type"], "properties": { "type": { "const": "a#" } } }""", false)]
+    public async Task HasRecursiveUnions_ADispatchOnAnArray_CountsAsExclusiveOnlyForObjectsWithDistinctRequiredConsts(
+        string condition, bool recursive)
+    {
+        var branches = string.Join(", ", Enumerable.Range(1, 3).Select(i => $$"""
+            { "if": {{condition.Replace("#", i.ToString())}}, "then": { "items": { "$ref": "#/$defs/N" } } }
+            """));
+        var root = JsonNode.Parse($$"""
+            { "properties": { "root": { "$ref": "#/$defs/N" } },
+              "$defs": { "N": { "properties": { "transformations": { "$ref": "#/$defs/A" } } },
+                         "A": { "allOf": [ {{branches}} ] } } }
+            """)!.AsObject();
+
+        await Assert.That(PipelineSchemaCompiler.HasRecursiveUnions(root)).IsEqualTo(recursive);
+    }
+
+    [Test]
+    public async Task Discriminate_EveryIfOfTheDispatch_RequiresAnObject()
+    {
+        var root = Root(GeneratorUnion);
+
+        PipelineSchemaCompiler.Discriminate(root);
+
+        var conditions = root["$defs"]!["TransformationNode"]!["allOf"]!.AsArray()
+            .Select(b => b!["if"]!["type"]?.GetValue<string>() ?? "<missing>");
+        await Assert.That(conditions).IsEquivalentTo(["object", "object"]);
+    }
+
+    [Test]
     [Arguments("""{ "allOf": [ { "$ref": "#/$defs/X" } ] }""")]
     [Arguments("""{ "$ref": "#/$defs/Y" }""")]
     [Arguments("""{ "allOf": [ { "$ref": "#/$defs/X/allOf/0" } ] }""")]

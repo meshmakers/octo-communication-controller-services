@@ -124,7 +124,8 @@ Code: `src/CommunicationControllerServices/Methods/Service/`. User guide: `octo-
   still holds a self-referencing union after the rewrite, or that applies a definition to itself twice on the same part
   of the definition through any other keyword (`allOf`, `if`/`then`/`else`, `not`, `dependentSchemas`, a property next
   to a `patternProperties` or `additionalProperties` entry, `items` next to `contains`; the branches of the type
-  dispatch and `then` against `else` exclude each other), or that refers to itself without descending (`allOf: [$ref
+  dispatch exclude each other only because each `if` also requires `"type": "object"`, so an array or a scalar fails
+  every `if`, and `then` excludes `else`), or that refers to itself without descending (`allOf: [$ref
   self]`, a cycle of plain `$ref`s, or a reference to a missing definition on its own instance, which would recurse
   until the stack overflows), or that embeds a resource or anchor below the root (`$id`, `$anchor`, `$dynamicAnchor`,
   `$recursiveAnchor`: its references resolve against that resource, not the root definitions the check follows), or that

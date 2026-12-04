@@ -460,7 +460,7 @@ internal static class PipelineSchemaCompiler
     ///     into
     ///     <code>
     ///     { "type": "object", "required": ["type"], "properties": { "type": { "enum": [ ...consts ] } },
-    ///       "allOf": [ { "if": { "required": ["type"], "properties": { "type": { "const": c } } }, "then": branch }, ... ] }
+    ///       "allOf": [ { "if": { "type": "object", "required": ["type"], "properties": { "type": { "const": c } } }, "then": branch }, ... ] }
     ///     </code>
     ///     A definition of any other shape stays as it is.
     /// </summary>
@@ -497,8 +497,9 @@ internal static class PipelineSchemaCompiler
     ///     applies a subschema (<c>allOf</c>, <c>not</c>, <c>if</c> / <c>then</c> / <c>else</c>,
     ///     <c>dependentSchemas</c>, a property next to <c>patternProperties</c>, <c>items</c> next to
     ///     <c>contains</c>, two unions with one way back each): each level evaluates the descendant twice. The
-    ///     branches of the type dispatch (<see cref="Discriminate" />) and <c>then</c> against <c>else</c> exclude each
-    ///     other and do not count together. Fails closed: a reference that names no definition of the root (an absolute
+    ///     branches of the type dispatch (<see cref="Discriminate" />, each <c>if</c> holding <c>"type": "object"</c>
+    ///     next to its <c>const</c>, so an array or a scalar fails every <c>if</c>) and <c>then</c> against <c>else</c>
+    ///     exclude each other and do not count together. Fails closed: a reference that names no definition of the root (an absolute
     ///     URI, an <c>$anchor</c>, <c>$dynamicRef</c>, <c>$recursiveRef</c>, a pointer into the middle of a schema, the
     ///     root <c>#</c>) is refused, as its target lies where this check does not look, and so is a reference to a
     ///     missing definition that applies to the definition's own instance (it may never descend). A schema with an embedded resource (<c>$id</c>, <c>$anchor</c>, <c>$dynamicAnchor</c> or
@@ -886,13 +887,16 @@ internal static class PipelineSchemaCompiler
             }
         }
 
-        // ("type", "If@1") for { "if": { "required": ["type"], "properties": { "type": { "const": "If@1" } } },
-        // "then": ... } and nothing else.
+        // ("type", "If@1") for { "if": { "type": "object", "required": ["type"], "properties": { "type": { "const":
+        // "If@1" } } }, "then": ... } and nothing else. Without "type": "object" every "if" holds for an array or a
+        // scalar, so the branches would not exclude each other.
         private static (string Property, string Value)? DispatchOf(JsonNode? item)
         {
             if (item is not JsonObject { Count: 2 } branch || branch["then"] is null ||
                 branch["if"] is not JsonObject condition ||
-                condition.Any(p => p.Key is not ("required" or "properties")) ||
+                condition.Any(p => p.Key is not ("type" or "required" or "properties")) ||
+                condition["type"] is not JsonValue conditionType ||
+                !conditionType.TryGetValue<string>(out var typeName) || typeName != "object" ||
                 condition["properties"] is not JsonObject { Count: 1 } properties)
             {
                 return null;
@@ -1105,6 +1109,7 @@ internal static class PipelineSchemaCompiler
             {
                 ["if"] = new JsonObject
                 {
+                    ["type"] = "object",
                     ["required"] = new JsonArray("type"),
                     ["properties"] = new JsonObject { ["type"] = new JsonObject { ["const"] = value } },
                 },
