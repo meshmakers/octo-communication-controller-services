@@ -183,9 +183,10 @@ Code: `src/CommunicationControllerServices/Methods/Service/`. User guide: `octo-
   every string it met. Replacing the keyword handlers instead breaks the library's dialect, which looks the handlers
   other keywords depend on up by type; the `additionalProperties` copy sits in a private class of JsonSchema.Net 9.6.0
   and is reached by reflection, and `Compile_EveryRegexTheBuiltSchemaHolds_UsesTheNonBacktrackingEngine` fails when an
-  update of the library changes that shape. The regex work of a deploy is not linear in the definition: the strings of
-  a definition total at most 1,000,000 characters and each is matched in time linear in its length, but against every
-  pattern that applies to it, and that number grows with the definition applications the schema allows, not with the
+  update of the library changes that shape. The regex work of a deploy is not linear in the definition: the 1,000,000-character
+  limit (`PipelineDefinitionLimits.CheckLength`) bounds the raw definition text before its YAML aliases are expanded,
+  and the converter bounds that expansion by node count only, so the expanded strings can total more; each string is
+  matched in time linear in its length, but against every pattern that applies to it, and that number grows with the definition applications the schema allows, not with the
   string. The engine has no backreferences,
   lookarounds or atomic groups, so such a pattern refuses the schema (`NotSupportedException`); no generated schema has
   a `pattern` keyword, and `\d`, `\w` follow Unicode instead of ECMAScript. Strict node configurations (`additionalProperties:
