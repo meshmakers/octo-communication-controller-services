@@ -250,7 +250,8 @@ internal class TenantInitializationGateTests
     public async Task WorkloadHostnameIndex_BuildsTheIndexOnlyAfterThePassCompleted()
     {
         var index = Substitute.For<IWorkloadHostnameIndex>();
-        using var service = new WorkloadHostnameIndexBackgroundService(index, ActivatorOptions(), _gate);
+        using var service = new WorkloadHostnameIndexBackgroundService(index, ActivatorOptions(), _gate,
+            new WorkloadHostnameIndexRefreshSignal(TimeProvider.System), TimeProvider.System);
 
         await service.StartAsync(CancellationToken.None);
         await _gate.WaitUntilReachedAsync();
@@ -268,7 +269,8 @@ internal class TenantInitializationGateTests
     {
         _gate.Fail();
         var index = Substitute.For<IWorkloadHostnameIndex>();
-        using var service = new WorkloadHostnameIndexBackgroundService(index, ActivatorOptions(), _gate);
+        using var service = new WorkloadHostnameIndexBackgroundService(index, ActivatorOptions(), _gate,
+            new WorkloadHostnameIndexRefreshSignal(TimeProvider.System), TimeProvider.System);
 
         await service.StartAsync(CancellationToken.None);
         // without the gate the loop would build the index at once and then poll every 15 s

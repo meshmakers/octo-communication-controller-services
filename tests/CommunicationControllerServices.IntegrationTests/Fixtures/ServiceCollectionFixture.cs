@@ -133,6 +133,7 @@ public abstract class ServiceCollectionFixture : ITestOutputHelperAccessor, IAsy
         // registers TimeProvider.System the same way).
         Services.AddSingleton(TimeProvider.System);
         Services.AddSingleton<IAdapterService, AdapterService>();
+        Services.AddSingleton<IWorkloadHostnameIndexRefreshSignal, WorkloadHostnameIndexRefreshSignal>();
         Services.AddSingleton<ISecretDefaultProvisioningService, SecretDefaultProvisioningService>();
         Services.AddSingleton<IDeploymentSiteService, DeploymentSiteService>();
         Services.AddSingleton<IPipelineDebugService, PipelineDebugService>();

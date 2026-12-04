@@ -120,6 +120,7 @@ internal sealed class TenantTriggerScheduleWiringTests
         new FailedTenantRegistry(),
         new TenantSetupRetryTracker(),
         Substitute.For<ICommunicationEventService>(),
+        Substitute.For<IWorkloadHostnameIndexRefreshSignal>(),
         Substitute.For<IBlueprintService>(),
         Array.Empty<IBlueprintEmbeddedSource>())
     {

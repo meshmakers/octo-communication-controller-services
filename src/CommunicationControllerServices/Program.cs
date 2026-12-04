@@ -151,6 +151,7 @@ try
     builder.Services.AddSingleton<ISignalBridgeClient, SignalBridgeClient>();
     builder.Services.AddSingleton<ISignalChannelService, SignalChannelService>();
     builder.Services.AddSingleton<IWorkloadHostnameIndex, WorkloadHostnameIndex>();
+    builder.Services.AddSingleton<IWorkloadHostnameIndexRefreshSignal, WorkloadHostnameIndexRefreshSignal>();
     builder.Services.AddSingleton<IWorkloadHostnameClaimGuard, WorkloadHostnameClaimGuard>();
     // allow-list of Helm repositories, image registries and cluster-secret charts per cluster
     // (helm values services.communication.workloadAllowList, OCTO_WORKLOADALLOWLIST__*); Audit only when Mode is unset,
