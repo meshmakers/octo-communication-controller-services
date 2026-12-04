@@ -8,6 +8,12 @@
   tenant start, once the tenant is in the adapter cache, asks the index for a refresh through a coalescing signal; the
   refresh runs in the index's own loop, with the same timeout and never next to another one. With the activator disabled
   nothing is indexed, as before (`docs/startup-and-readiness.md`).
+- AB#10478 Fix: `PipelineMethodHeartbeatService.StopAsync` no longer throws `ObjectDisposedException` when the host
+  disposed the service first (a test host torn down from two sides, which failed full test runs now and then in host
+  teardown, e.g. `CommunicationRestDeprecationTests`): `DisposeAsync` only cancels the heartbeat's token source instead
+  of disposing it, so a later `StopAsync` still stops the loop and withdraws. The same fix for
+  `CkMethodHandlerHeartbeatService` comes with the Meshmakers.Octo.Services.Methods package of octo-common-services.
+
 - AB#10167 Fix: a cron trigger with an invalid cron expression (for example `not a cron`, or a seven-field Quartz
   expression with a year) reads `Error` with an error event naming the trigger and its cron, instead of `Deployed`.
   The schedule is sent asynchronously and bot-services refused it without the controller seeing it. The controller
