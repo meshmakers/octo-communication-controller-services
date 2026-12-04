@@ -235,6 +235,8 @@ internal class PipelineSchemaValidator : IPipelineSchemaValidator
             var isOneOfBranch = unit.IsValid && IsUnionBranch(unit.EvaluationPath) &&
                                 unit.EvaluationPath[unit.EvaluationPath.SegmentCount - 2] == "oneOf";
             if (!isOneOfBranch || IsInsideIf(unit.EvaluationPath) ||
+                IsInsideKeyword(unit.EvaluationPath.ToString(), "not") ||
+                IsInsideKeyword(unit.EvaluationPath.ToString(), "contains") ||
                 unit.EvaluationPath.GetParent() is not { } union ||
                 IsInAPassedUnion(union, unit.InstanceLocation, passedBranches))
             {

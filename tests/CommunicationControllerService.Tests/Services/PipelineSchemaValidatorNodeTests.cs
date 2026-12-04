@@ -536,10 +536,39 @@ internal class PipelineSchemaValidatorNodeTests
             """, ExclusiveMessageSchema);
 
         await Assert.That(errors.Count).IsEqualTo(1);
-        await Assert.That(errors[0]).StartsWith("/transformations/0: ");
-        await Assert.That(errors[0]).Contains("oneOf");
-        await Assert.That(errors[0]).DoesNotContain("stop");
-        await Assert.That(errors[0]).DoesNotContain("$.reason");
+        await Assert.That(errors[0]).IsEqualTo(
+            "/transformations/0: Value matches 2 alternatives of the schema keyword 'oneOf', exactly one is allowed");
+    }
+
+    private const string NegatedOneOfSchema = """
+    {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "transformations": { "type": "array", "items": { "$ref": "#/$defs/TransformationNode" } }
+      },
+      "$defs": {
+        "TransformationNode": { "oneOf": [
+          { "type": "object", "required": ["type", "code"],
+            "not": { "oneOf": [ { "required": ["message"] }, { "required": ["messagePath"] } ] },
+            "properties": { "type": { "type": "string", "const": "Fail@1" } } }
+        ] }
+      }
+    }
+    """;
+
+    [Test]
+    public async Task OneOfUnderNot_MatchingMoreThanOneAlternative_IsNoFinding()
+    {
+        var errors = _validator.Validate("""
+            transformations:
+              - type: Fail@1
+                message: stop
+                messagePath: $.reason
+            """, NegatedOneOfSchema);
+
+        await Assert.That(errors.Count).IsGreaterThanOrEqualTo(1);
+        await Assert.That(errors.Any(error => error.Contains("alternatives"))).IsFalse();
     }
 
     [Test]
