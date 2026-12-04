@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- AB#10483 Fix (security): the deploy-time pipeline schema validation refuses an adapter schema that uses
+  `propertyDependencies` or `contentSchema` at any schema position (one fixed finding naming `NotSupportedException`),
+  because the recursion and fan-out checks of `PipelineSchemaCompiler` do not follow these keywords; JsonSchema.Net
+  9.6.0 evaluates neither in an admitted dialect, so the refusal keeps a library update from evaluating them unchecked.
+  A property, definition or enum value of that name is still allowed.
 - AB#10167 Fix: a cron trigger with an invalid cron expression (for example `not a cron`, or a seven-field Quartz
   expression with a year) reads `Error` with an error event naming the trigger and its cron, instead of `Deployed`.
   The schedule is sent asynchronously and bot-services refused it without the controller seeing it. The controller

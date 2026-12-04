@@ -489,6 +489,10 @@ internal class PipelineSchemaValidatorNodeTests
         "NotSupportedException")]
     [Arguments("""{ "type": "object", "properties": { "transformations": { "items": { "patternProperties": { "^(?>a+)b$": { "type": "integer" } } } } } }""",
         "NotSupportedException")]
+    [Arguments("""{ "type": "object", "properties": { "transformations": { "items": { "propertyDependencies": { "type": { "Take@1": { "required": ["count"] } } } } } } }""",
+        "NotSupportedException")]
+    [Arguments("""{ "type": "object", "properties": { "transformations": { "items": { "properties": { "v": { "contentMediaType": "application/json", "contentSchema": { "type": "object" } } } } } } }""",
+        "NotSupportedException")]
     public async Task BrokenAdapterSchema_GivesOneFixedFindingNamingTheCauseType_NotAnException(string schema,
         string? causeType)
     {

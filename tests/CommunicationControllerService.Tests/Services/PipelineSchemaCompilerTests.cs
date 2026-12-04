@@ -449,4 +449,64 @@ internal class PipelineSchemaCompilerTests
 
         await Assert.That(PipelineSchemaCompiler.HasRecursiveUnions(root)).IsTrue();
     }
+
+    private static readonly string[] UnanalysedKeywords = ["propertyDependencies", "contentSchema"];
+
+    private const string UnanalysedKeywordUse = "\"@K@\": @V@";
+
+    private static string WithUnanalysedKeyword(string position, string keyword)
+    {
+        var value = keyword == "propertyDependencies"
+            ? """{ "kind": { "a": { "required": ["x"] } } }"""
+            : """{ "type": "object" }""";
+        return position.Replace("@USE@", UnanalysedKeywordUse).Replace("@K@", keyword).Replace("@V@", value);
+    }
+
+    [Test]
+    [Arguments("""{ "type": "object", @USE@ }""")]
+    [Arguments("""{ "type": "object", "$defs": { "D": { "type": "object", @USE@ } } }""")]
+    [Arguments("""{ "type": "object", "definitions": { "D": { "type": "object", @USE@ } } }""")]
+    [Arguments("""{ "allOf": [ { "type": "object" }, { @USE@ } ] }""")]
+    [Arguments("""{ "anyOf": [ { "type": "string" }, { @USE@ } ] }""")]
+    [Arguments("""{ "oneOf": [ { "type": "string" }, { @USE@ } ] }""")]
+    [Arguments("""{ "if": { @USE@ }, "then": { "type": "object" } }""")]
+    [Arguments("""{ "if": { "type": "object" }, "then": { @USE@ }, "else": { "type": "array" } }""")]
+    [Arguments("""{ "if": { "type": "object" }, "else": { @USE@ } }""")]
+    [Arguments("""{ "type": "array", "items": { @USE@ } }""")]
+    [Arguments("""{ "properties": { "transformations": { "type": "array", "items": { "properties": { "n": { @USE@ } } } } } }""")]
+    [Arguments("""{ "patternProperties": { "^x": { @USE@ } } }""")]
+    [Arguments("""{ "dependentSchemas": { "a": { "not": { @USE@ } } } }""")]
+    [Arguments("""{ "$defs": { "D": { "allOf": [ { "$ref": "#/$defs/E" } ] }, "E": { "additionalProperties": { @USE@ } } } }""")]
+    public async Task Compile_AKeywordTheAnalysisDoesNotFollow_IsRefusedAtAnySchemaPosition(string position)
+    {
+        foreach (var keyword in UnanalysedKeywords)
+        {
+            var schema = WithUnanalysedKeyword(position, keyword);
+
+            await Assert.That(PipelineSchemaCompiler.UnanalysedKeyword(JsonNode.Parse(schema)!.AsObject()))
+                .IsEqualTo(keyword);
+            await Assert.That(() => PipelineSchemaCompiler.Compile(schema)).Throws<NotSupportedException>();
+        }
+    }
+
+    [Test]
+    [Arguments("""{ "type": "object", "properties": { "@K@": { "type": "string" } } }""")]
+    [Arguments("""{ "type": "object", "patternProperties": { "^@K@$": { "type": "string" } } }""")]
+    [Arguments("""{ "type": "object", "$defs": { "@K@": { "type": "object" } }, "properties": { "x": { "$ref": "#/$defs/@K@" } } }""")]
+    [Arguments("""{ "$schema": "http://json-schema.org/draft-07/schema#", "type": "object", "definitions": { "@K@": { "type": "object" } } }""")]
+    [Arguments("""{ "type": "object", "required": ["@K@"] }""")]
+    [Arguments("""{ "type": "object", "properties": { "kind": { "enum": ["@K@", "other"] } } }""")]
+    [Arguments("""{ "type": "object", "properties": { "kind": { "const": { "@K@": { "type": "object" } } } } }""")]
+    [Arguments("""{ "type": "object", "default": { "@K@": { "type": "object" } }, "examples": [ { "@K@": 1 } ] }""")]
+    [Arguments("""{ "type": "object", "dependentRequired": { "@K@": ["a"] }, "propertyNames": { "not": { "const": "x" } } }""")]
+    public async Task Compile_AKeywordNameTheAnalysisDoesNotFollow_InADataPosition_IsBuilt(string position)
+    {
+        foreach (var keyword in UnanalysedKeywords)
+        {
+            var schema = position.Replace("@K@", keyword);
+
+            await Assert.That(PipelineSchemaCompiler.UnanalysedKeyword(JsonNode.Parse(schema)!.AsObject())).IsNull();
+            await Assert.That(PipelineSchemaCompiler.Compile(schema).Schema).IsNotNull();
+        }
+    }
 }
