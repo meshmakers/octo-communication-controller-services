@@ -146,7 +146,19 @@ internal class DefaultConfigurationCreatorService(
         // the adapter cache from the line above, so the hostname index can pick it up at once. Requests coalesce.
         hostnameIndexRefreshSignal.RequestRefresh($"tenant '{tenantId}' started");
 
-        await triggerManagementService.StartScheduleAsync(tenantId);
+        try
+        {
+            await triggerManagementService.StartScheduleAsync(tenantId);
+        }
+        catch (TriggerManagementServiceException invalidCronTriggers)
+            when (invalidCronTriggers.OnlyInvalidCronExpressionsNotScheduled)
+        {
+            // a retry cannot fix an invalid cron
+            logger.LogWarning(invalidCronTriggers,
+                "[{TenantId}] Cron triggers with an invalid cron expression were not scheduled at tenant start; they read Error",
+                tenantId);
+        }
+
         await RunNotificationScheduleStepAsync(tenantId, "rebuilt",
             () => notificationScheduleService.UpdateScheduleAsync(tenantId));
     }
