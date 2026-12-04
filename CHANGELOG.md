@@ -7,6 +7,12 @@
   because the recursion and fan-out checks of `PipelineSchemaCompiler` do not follow these keywords; JsonSchema.Net
   9.6.0 evaluates neither in an admitted dialect, so the refusal keeps a library update from evaluating them unchecked.
   A property, definition or enum value of that name is still allowed.
+- AB#10364 Fix: a tenant that starts after the activator's 2 min warmup window (start retry, setup retry after a
+  failed setup, Enable, attach) is in the hostname index within seconds instead of after the next regular refresh
+  (`ActivatorHostnameRefreshIntervalMinutes`, default 5 min), so its hibernated OnDemand workloads can be woken. Every
+  tenant start, once the tenant is in the adapter cache, asks the index for a refresh through a coalescing signal; the
+  refresh runs in the index's own loop, with the same timeout and never next to another one. With the activator disabled
+  nothing is indexed, as before (`docs/startup-and-readiness.md`).
 - AB#10478 Fix: `PipelineMethodHeartbeatService.StopAsync` no longer throws `ObjectDisposedException` when the host
   disposed the service first (a test host torn down from two sides, which failed full test runs now and then in host
   teardown, e.g. `CommunicationRestDeprecationTests`): `DisposeAsync` only cancels the heartbeat's token source instead

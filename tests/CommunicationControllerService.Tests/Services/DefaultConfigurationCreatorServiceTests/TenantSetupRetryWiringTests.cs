@@ -5,6 +5,7 @@ using Meshmakers.Octo.Common.DistributionEventHub.Services;
 using Meshmakers.Octo.ConstructionKit.Contracts.BlueprintCatalogs;
 using Meshmakers.Octo.Runtime.Contracts.Blueprints;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb;
+using Meshmakers.Octo.Runtime.Contracts.MongoDb.Repositories;
 using Meshmakers.Octo.Services.Contracts.DistributionEventHub.Commands;
 using Meshmakers.Octo.Services.Infrastructure.Services;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -24,10 +25,12 @@ namespace Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Services.
 internal class TenantSetupRetryWiringTests
 {
     private const string TenantId = "sbeg";
+    private const string SetupRetryTenantId = "setup-retry-tenant";
+    private const string StartRetryTenantId = "start-retry-tenant";
 
     private readonly ISystemContext _systemContext = Substitute.For<ISystemContext>();
     private readonly TenantSetupRetryTracker _tracker =
-        new(options: new TenantSetupRetryOptions { InitialDelay = TimeSpan.FromTicks(1), MaxDelay = TimeSpan.FromTicks(1) });
+        new(options: ImmediateRetryOptions());
 
     [Test]
     public async Task FailedSetup_IsQueuedInTheInjectedTracker_AndRetriedWithoutARetryStore()
@@ -55,7 +58,67 @@ internal class TenantSetupRetryWiringTests
         await Assert.That(_tracker.Snapshot().Single().Attempts).IsEqualTo(2);
     }
 
-    private DefaultConfigurationCreatorService CreateSut() => new(
+    [Test]
+    public async Task SucceededSetupRetry_RequestsAHostnameIndexRefresh()
+    {
+        _systemContext.IsSystemTenantExistingAsync().Returns(true);
+        var enabledTenantContext = CreateEnabledTenantContext(SetupRetryTenantId);
+        var lookups = 0;
+        _systemContext.FindTenantContextAsync(SetupRetryTenantId)
+            .Returns(_ =>
+            {
+                lookups++;
+                return lookups == 1
+                    ? Task.FromException<ITenantContext>(
+                        new TimeoutException("A timeout occurred after 29999ms selecting a server. Mode: Primary"))
+                    : Task.FromResult(enabledTenantContext);
+            });
+        var refreshSignal = Substitute.For<IWorkloadHostnameIndexRefreshSignal>();
+
+        await Assert.ThrowsAsync<TimeoutException>(() => CreateSut(refreshSignal).SetupAsync(SetupRetryTenantId));
+        refreshSignal.DidNotReceiveWithAnyArgs().RequestRefresh(default!);
+
+        await Task.Delay(20);
+        await CreateSut(refreshSignal).RetryFailedTenantsAsync();
+
+        await Assert.That(_tracker.Snapshot()).IsEmpty();
+        refreshSignal.Received(1).RequestRefresh(Arg.Is<string>(reason => reason.Contains(SetupRetryTenantId)));
+    }
+
+    [Test]
+    public async Task SucceededStartRetry_RequestsAHostnameIndexRefresh()
+    {
+        var enabledTenantContext = CreateEnabledTenantContext(StartRetryTenantId);
+        _systemContext.FindTenantContextAsync(StartRetryTenantId).Returns(enabledTenantContext);
+        var failedTenantRegistry = new FailedTenantRegistry(
+            Microsoft.Extensions.Options.Options.Create(ImmediateRetryOptions()));
+        failedTenantRegistry.Add(StartRetryTenantId);
+        var refreshSignal = Substitute.For<IWorkloadHostnameIndexRefreshSignal>();
+
+        await Task.Delay(20);
+        await CreateSut(refreshSignal, failedTenantRegistry).RetryFailedTenantsAsync();
+
+        await Assert.That(failedTenantRegistry.HasFailedTenants).IsFalse();
+        refreshSignal.Received(1).RequestRefresh(Arg.Is<string>(reason => reason.Contains(StartRetryTenantId)));
+    }
+
+    private static TenantSetupRetryOptions ImmediateRetryOptions() =>
+        new() { InitialDelay = TimeSpan.FromTicks(1), MaxDelay = TimeSpan.FromTicks(1) };
+
+    private static ITenantContext CreateEnabledTenantContext(string tenantId)
+    {
+        var tenantContext = Substitute.For<ITenantContext>();
+        tenantContext.TenantId.Returns(tenantId);
+        tenantContext.GetAdminSessionAsync().Returns(Substitute.For<IOctoAdminSession>());
+        tenantContext.GetConfigurationAsync(Arg.Any<IOctoAdminSession>(), Arg.Any<string>(),
+                Arg.Any<DefaultConfigurationEnabled>())
+            .Returns(new DefaultConfigurationEnabled { IsEnabled = true });
+        return tenantContext;
+    }
+
+    private DefaultConfigurationCreatorService CreateSut(
+        IWorkloadHostnameIndexRefreshSignal? refreshSignal = null,
+        FailedTenantRegistry? failedTenantRegistry = null) => new(
         NullLogger<DefaultConfigurationCreatorService>.Instance,
         Substitute.For<IDiagnosticsService>(),
         Microsoft.Extensions.Options.Options.Create(new CommunicationControllerOptions()),
@@ -69,9 +132,10 @@ internal class TenantSetupRetryWiringTests
         Substitute.For<IPipelineServiceAccountProvisioningService>(),
         Substitute.For<IAdapterPoolMirrorProvisioningService>(),
         Substitute.For<ISecretDefaultProvisioningService>(),
-        new FailedTenantRegistry(),
+        failedTenantRegistry ?? new FailedTenantRegistry(),
         _tracker,
         Substitute.For<ICommunicationEventService>(),
+        refreshSignal ?? Substitute.For<IWorkloadHostnameIndexRefreshSignal>(),
         Substitute.For<IBlueprintService>(),
         Array.Empty<IBlueprintEmbeddedSource>());
 }

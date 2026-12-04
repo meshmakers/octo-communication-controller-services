@@ -36,6 +36,7 @@ internal class DefaultConfigurationCreatorService(
     FailedTenantRegistry failedTenantRegistry,
     TenantSetupRetryTracker tenantSetupRetryTracker,
     ICommunicationEventService communicationEventService,
+    IWorkloadHostnameIndexRefreshSignal hostnameIndexRefreshSignal,
     IBlueprintService blueprintService,
     IEnumerable<IBlueprintEmbeddedSource> embeddedBlueprintSources)
     : DefaultConfigurationCreatorServiceStandardized(logger, systemContext, createIdentityDataCommandClient,
@@ -140,6 +141,10 @@ internal class DefaultConfigurationCreatorService(
 
         await adapterService.PosUpdateTenantAsync(tenantId);
         await poolService.PosUpdateTenantAsync(tenantId);
+
+        // Every start path ends here (startup, start retry, setup retry, Enable, attach), and the tenant is in
+        // the adapter cache from the line above, so the hostname index can pick it up at once. Requests coalesce.
+        hostnameIndexRefreshSignal.RequestRefresh($"tenant '{tenantId}' started");
 
         try
         {
