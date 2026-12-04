@@ -170,8 +170,8 @@ Code: `src/CommunicationControllerServices/Methods/Service/`. User guide: `octo-
   position is refused the same way (`NotSupportedException`): the recursion and fan-out checks below do not follow these
   keywords, and none of the admitted dialects of JsonSchema.Net 9.6.0 evaluates them (v1/2026 rejects
   `propertyDependencies` as unknown, `contentSchema` is only an annotation), so a library update cannot make these two
-  keywords evaluated unchecked; other keywords the library does not know are still admitted as annotations in draft-07,
-  2019-09 and 2020-12 and are not covered by this refusal. A property, definition or enum value of either name is data
+  keywords evaluated unchecked; other keywords the library does not know are still admitted as annotations in every
+  admitted dialect except v1/2026 and are not covered by this refusal. A property, definition or enum value of either name is data
   and stays allowed.
   🔴 **The adapter's schema is bounded before any analysis**
   (`PipelineSchemaCompiler`, refusal `PIPELINE_DEFINITION_LIMIT_EXCEEDED`): at most 4,000,000 characters, 2,000
