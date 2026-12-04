@@ -1,12 +1,15 @@
 using System.Net;
+using System.Reflection;
 using System.Security.Claims;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using Meshmakers.Octo.Backend.CommunicationControllerServices;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Options;
+using Meshmakers.Octo.Backend.CommunicationControllerServices.TenantApi.v1.Controllers;
 using Meshmakers.Octo.Communication.Contracts;
 using Meshmakers.Octo.Services.Infrastructure.Authorization;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -235,6 +238,117 @@ internal class CommunicationWriteAuthorizationHttpTests
             .DoesNotContain(CommonConstants.WorkloadDeploymentRole);
     }
 
+    // AB#10479. Invariant: POST Pipeline/execute starts a pipeline under its service account, so under Enforce only a
+    // caller with CommunicationManagement or TenantManagement (and scope octo_api) starts one. The /execute route below
+    // carries the policy of the real action (PipelineController.ExecutePipeline), read from its attribute.
+
+    // Abuse case: a CD client holding only WorkloadDeployment executes a pipeline.
+    [Test]
+    public async Task Execute_WorkloadDeploymentOnly_Enforce_Is403WithCode()
+    {
+        await using var host = await GateHost.StartAsync("Enforce");
+
+        var response = await host.SendAsync("/execute", Caller.Service("ci-deploy-test", CommonConstants.WorkloadDeploymentRole));
+
+        await AssertRoleRefusalAsync(response);
+        await Assert.That(host.ExecuteExecutions).IsEqualTo(0);
+    }
+
+    // Abuse case: a token with scope octo_api and no role (client credentials or a Studio user) executes a pipeline.
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Execute_RolelessFullScopeToken_Enforce_Is403WithCode(bool person)
+    {
+        await using var host = await GateHost.StartAsync("Enforce");
+
+        var caller = person ? Caller.User("user-1") : Caller.Service("roleless-client");
+        var response = await host.SendAsync("/execute", caller);
+
+        await AssertRoleRefusalAsync(response);
+        await Assert.That(host.ExecuteExecutions).IsEqualTo(0);
+    }
+
+    // Abuse case: a read-only-scope token executes a pipeline; the scope half is not staged, so it is refused in every
+    // mode, also when it carries a writer role.
+    [Test]
+    [Arguments("LogOnly", null)]
+    [Arguments("Enforce", null)]
+    [Arguments("LogOnly", CommonConstants.CommunicationManagementRole)]
+    [Arguments("Enforce", CommonConstants.CommunicationManagementRole)]
+    public async Task Execute_ReadOnlyScopeToken_Is403InEveryMode(string mode, string? role)
+    {
+        await using var host = await GateHost.StartAsync(mode);
+
+        var caller = (role == null ? Caller.Service("reader") : Caller.Service("reader", role))
+            .WithScope(CommonConstants.OctoApiReadOnly);
+        var response = await host.SendAsync("/execute", caller);
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+        await Assert.That(host.ExecuteExecutions).IsEqualTo(0);
+    }
+
+    // Regression: the writer roles keep executing.
+    [Test]
+    [Arguments(CommonConstants.CommunicationManagementRole)]
+    [Arguments(CommonConstants.TenantManagementRole)]
+    public async Task Execute_WriterRole_Enforce_Passes(string role)
+    {
+        await using var host = await GateHost.StartAsync("Enforce");
+
+        var response = await host.SendAsync("/execute", Caller.Service("octo-pipeline-sa-abc", role));
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(host.ExecuteExecutions).IsEqualTo(1);
+    }
+
+    // Staging: under LogOnly (and unconfigured) a role-less octo_api caller still executes; the handler logs it as the
+    // caller inventory a cluster is armed from.
+    [Test]
+    [Arguments(null)]
+    [Arguments("LogOnly")]
+    public async Task Execute_RolelessToken_LogOnlyOrUnconfigured_StillPasses(string? mode)
+    {
+        await using var host = await GateHost.StartAsync(mode);
+
+        var response = await host.SendAsync("/execute", Caller.Service("roleless-client"));
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(host.ExecuteExecutions).IsEqualTo(1);
+    }
+
+    // The rollout reads this warning to list the callers that Enforce would refuse: a role-less execute under LogOnly
+    // must leave exactly one would-be-refusal line naming the client and the route, and never the token.
+    [Test]
+    [NotInParallel(nameof(NLog.LogManager))]
+    public async Task Execute_RolelessToken_LogOnly_LogsTheWouldBeRefusalWithClientAndRoute()
+    {
+        var target = new CollectingTarget { Name = "execute-logonly-probe" };
+        var previous = NLog.LogManager.Configuration;
+        var probe = new NLog.Config.LoggingConfiguration();
+        probe.AddRule(NLog.LogLevel.Trace, NLog.LogLevel.Fatal, target);
+        NLog.LogManager.Configuration = probe;
+        try
+        {
+            await using var host = await GateHost.StartAsync("LogOnly");
+
+            var response = await host.SendAsync("/execute", Caller.Service("roleless-execute-client"));
+
+            await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+            // Other tests of this class run in parallel and log their own callers; this test's caller is unique.
+            var lines = target.Messages
+                .Where(m => m.Contains("would be refused") && m.Contains("roleless-execute-client")).ToList();
+            await Assert.That(lines.Count).IsEqualTo(1);
+            await Assert.That(lines[0]).Contains("client_id 'roleless-execute-client'");
+            await Assert.That(lines[0]).Contains("POST /execute");
+            await Assert.That(lines[0]).DoesNotContain("not-a-real-token");
+        }
+        finally
+        {
+            NLog.LogManager.Configuration = previous;
+        }
+    }
+
     [Test]
     public async Task Options_DefaultIsLogOnly()
     {
@@ -266,6 +380,16 @@ internal class CommunicationWriteAuthorizationHttpTests
         var message = json.RootElement.GetProperty("message").GetString()!;
         await Assert.That(message).Contains(CommonConstants.CommunicationManagementRole);
         await Assert.That(message).Contains(CommonConstants.TenantManagementRole);
+    }
+
+    /// <summary>Collects the formatted NLog messages in memory.</summary>
+    private sealed class CollectingTarget : NLog.Targets.TargetWithLayout
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<string> _messages = new();
+
+        public IReadOnlyList<string> Messages => _messages.ToArray();
+
+        protected override void Write(NLog.LogEventInfo logEvent) => _messages.Enqueue(logEvent.FormattedMessage);
     }
 
     /// <summary>The claims of a test token; sent to the stand-in handler as a JSON header.</summary>
@@ -334,12 +458,19 @@ internal class CommunicationWriteAuthorizationHttpTests
         private int _writes;
         private int _reads;
         private int _deploys;
+        private int _executes;
 
         private GateHost(WebApplication app) => _app = app;
+
+        /// <summary>The policy of the real action <c>PipelineController.ExecutePipeline</c>.</summary>
+        private static string ExecutePolicy =>
+            typeof(PipelineController).GetMethod(nameof(PipelineController.ExecutePipeline))!
+                .GetCustomAttributes<AuthorizeAttribute>().Select(a => a.Policy).Single(p => p != null)!;
 
         public int WriteExecutions => _writes;
         public int ReadExecutions => _reads;
         public int DeployExecutions => _deploys;
+        public int ExecuteExecutions => _executes;
 
         public static async Task<GateHost> StartAsync(string? mode)
         {
@@ -374,6 +505,11 @@ internal class CommunicationWriteAuthorizationHttpTests
                 Interlocked.Increment(ref host._deploys);
                 return Results.Ok();
             }).RequireAuthorization(Constants.TenantCommunicationWorkloadDeployPolicy);
+            app.MapPost("/execute", () =>
+            {
+                Interlocked.Increment(ref host._executes);
+                return Results.Ok();
+            }).RequireAuthorization(ExecutePolicy);
             app.MapPost("/read", () =>
             {
                 Interlocked.Increment(ref host._reads);

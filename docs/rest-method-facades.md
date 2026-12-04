@@ -46,7 +46,7 @@ method envelope to its REST answer, and its previous direct code.
    | Reason | When |
    |---|---|
    | `role-missing` | the caller passed the REST policy but holds no role the method declares |
-   | `scope-missing` | the caller has the read-only scope only (`Pipeline/execute` accepts it in REST) |
+   | `scope-missing` | the caller has the read-only scope only (reachable only on a facade behind the read-only policy; `Pipeline/execute` refuses that scope in REST since AB#10479) |
    | `switch-off` | `Methods:Communication:Enabled=false` |
    | `method-not-declared` | the tenant's System.Communication is older than the method |
    | `input-not-routable` | the REST input is no method call (an id that is no ObjectId / RtEntityId); the direct code answers 400 as before |
@@ -66,7 +66,7 @@ The communication types have no data permissions of their own, so neither path c
 policy `TenantCommunicationWorkloadDeployPolicy` admits the role, also under `Enforce`). A deploy also reconciles the adapter's service accounts from the tenant's declarations (as every deploy does). On every
 other endpoint the role is no method role: under `LogOnly` such a call still runs on the guarded direct path (`Reason=role-missing`,
 `TokenKind=service`) until the REST-closing story; under `Enforce` the write policy refuses it. The read actions check only the scope, so the token still reaches them
-and `POST Pipeline/execute` (behind the read-only policy) under `Enforce` (`docs/hub-authorization-gates.md`). A tenant still on
+under `Enforce`; `POST Pipeline/execute` carries the write policy since AB#10479 and refuses it (`docs/hub-authorization-gates.md`). A tenant still on
 4.25.0 answers the two endpoints on the direct path too (`Reason=role-missing`): the method declares only
 `CommunicationManagement` there.
 

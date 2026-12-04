@@ -43,6 +43,28 @@ internal class TenantGateRestNegativeTests
         await Assert.That(host.HandlerCalls).IsEqualTo(0);
     }
 
+    // Abuse case (Pipeline/execute starts a pipeline under its service account): a token of tenant A that holds the
+    // writer role CommunicationManagement executes a pipeline on tenant B's route. The tenant gate refuses it before the
+    // action runs, whatever the write policy decided (in the service it runs after UseAuthorization); this harness maps
+    // the route without the execute policy, so it proves the gate alone. The role of tenant A counts for nothing in B.
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task ForeignTenantTokenWithTheWriterRole_CannotExecuteAPipeline_WhenEnforcing(bool serviceToken)
+    {
+        await using var host = await TenantGateTestHost.StartAsync(
+            TenantGateTestHost.EnforceFromConfiguration(), "{tenantId:tenantId}/v{version}/pipeline/execute");
+        var token = serviceToken
+            ? TenantGateTestHost.ServiceToken("tenant-a", "ci-deploy-test", "CommunicationManagement")
+            : TenantGateTestHost.UserToken("tenant-a") + ";role=CommunicationManagement";
+
+        var response = await host.SendAsync(HttpMethod.Post,
+            "/tenant-b/v1/pipeline/execute?pipelineRtId=6b0000000000000000000001", token);
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+        await Assert.That(host.HandlerCalls).IsEqualTo(0);
+    }
+
     [Test]
     public async Task ForeignTenant403_CarriesTheJsonBodyNamingBothTenants()
     {

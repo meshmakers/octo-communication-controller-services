@@ -22,6 +22,16 @@
   setup is not retried. Any other trigger failure still fails the start, so the setup retry schedules it again
   (`docs/tenant-enable-disable.md`). A `Paused` trigger with an invalid cron stays `Paused` through a tenant start and
   a blueprint update; `DeployTriggers` or its data-flow deploy ends the pause in `Error`.
+- AB#10479 Fix (security, Feature F5.3): `POST Pipeline/execute` (`PipelineController.ExecutePipeline`) moves from
+  `TenantCommunicationApiReadOnlyPolicy` (scope only) to the write policy `TenantCommunicationApiReadWritePolicy`:
+  scope `octo_api` and, staged by `CommunicationWriteAuthorization:Mode`, `CommunicationManagement` or
+  `TenantManagement`; dry runs included. Before, any token of the tenant with either scope started a pipeline under the
+  pipeline's service account, also under `Enforce`. A read-only-scope token is now refused in every mode; a role-less
+  or `WorkloadDeployment`-only token under `Enforce` (`403`, code `CommunicationManagementRequired`), and logged as a
+  would-be refusal under `LogOnly`. `CommunicationWriteEndpointInventoryTests` allow-lists only the two parse actions as
+  non-GET reads. No CK model change (`Pipeline.Execute-1` already declares `CommunicationManagement`). Must ship before
+  `Enforce` is switched on in a shared environment (AB#9354, AB#10048). Docs: `docs/hub-authorization-gates.md`,
+  `docs/rest-method-facades.md`, `docs/ck-method-service-handlers.md`, `docs/DeveloperGuide.md`.
 - AB#9894 New (security, Feature F5.3): the narrow CD role `WorkloadDeployment`. System.Communication 4.26.0 adds it to
   `DeployableWorkload.SetChartVersion-1` and `Deploy-1` (inherited by Adapter, Application, AdapterPool) in addition to
   `CommunicationManagement` (row M12 looser: Minor with two acknowledgements, "security: method access widened";
