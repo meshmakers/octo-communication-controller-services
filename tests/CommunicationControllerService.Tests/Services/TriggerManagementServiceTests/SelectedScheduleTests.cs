@@ -146,6 +146,30 @@ internal class SelectedScheduleTests : TriggerManagementServiceTestsBase
     }
 
     [Test]
+    public async Task Deploy_Limited_AnInvalidCronTriggerIsError_TheOtherSelectedOneIsStillScheduled()
+    {
+        _tA1.CronExpression = "not a cron";
+
+        await Assert.That(async () => await TriggerManagementService.UpdateScheduleAsync(TenantId,
+                new PipelineTriggerSelection(TriggerRtIds: [_tA1.RtId.ToString(), _tB.RtId.ToString()])))
+            .Throws<TriggerManagementServiceException>();
+
+        using var _ = Assert.Multiple();
+        await DistributionEventHubService.DidNotReceive().ScheduleRecurringSendAsync(
+            Arg.Any<PipelineTriggerSchedule>(), Arg.Any<string>(),
+            Arg.Is<RecurringSchedulingOptions>(options => options.ScheduleId!.StartsWith(_tA1.RtId.ToString())));
+        await CommunicationRepository.Received(1)
+            .SetPipelineTriggerDeploymentStateAsync(TenantId, _tA1.RtId, RtDeploymentStateEnum.Error);
+        await CommunicationEventService.Received(1).StoreErrorEventAsync(TenantId,
+            Arg.Is<string>(message => message.StartsWith($"Trigger '{_tA1.RtId}'") && message.Contains("not a cron")));
+        await DistributionEventHubService.Received(1).ScheduleRecurringSendAsync(Arg.Any<PipelineTriggerSchedule>(),
+            Arg.Any<string>(), Arg.Is<RecurringSchedulingOptions>(o => o.ScheduleId == $"{_tB.RtId}-pipeline-{_pB.RtId}"));
+        await CommunicationRepository.Received(1)
+            .SetPipelineTriggerDeploymentStateAsync(TenantId, _tB.RtId, RtDeploymentStateEnum.Deployed);
+        await AssertTenantGroupNeverRemoved();
+    }
+
+    [Test]
     public async Task Undeploy_Limited_ACancelThatFails_RestoresTheTriggerStates()
     {
         _tB.DeploymentState = RtDeploymentStateEnum.Deployed;

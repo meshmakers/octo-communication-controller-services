@@ -266,6 +266,42 @@ internal class PipelineScheduleTests : TriggerManagementServiceTestsBase
     }
 
     [Test]
+    public async Task StartScheduleAsync_OnlyAnInvalidCronFails_ReportsOnlyInvalidCronExpressionsNotScheduled()
+    {
+        var invalidCronTrigger = RtEntityCreator.CreatePipelineTrigger("not a cron");
+        ArrangeTenantStart((invalidCronTrigger, [_deployedFlowPipeline]), (_otherFlowTrigger, [_otherFlowPipeline]));
+
+        var thrown = await Assert.That(async () => await TriggerManagementService.StartScheduleAsync(TenantId))
+            .Throws<TriggerManagementServiceException>();
+
+        await Assert.That(thrown!.OnlyInvalidCronExpressionsNotScheduled).IsTrue();
+    }
+
+    [Test]
+    public async Task StartScheduleAsync_AnotherTriggerFailsNextToAnInvalidCron_IsNotOnlyInvalidCronExpressions()
+    {
+        var invalidCronTrigger = RtEntityCreator.CreatePipelineTrigger("not a cron");
+        var invalidCronPipeline = RtEntityCreator.CreatePipeline();
+        ArrangeTenantStart((invalidCronTrigger, [invalidCronPipeline]),
+            (_deployedFlowTrigger, [_deployedFlowPipeline]), (_otherFlowTrigger, [_otherFlowPipeline]));
+        ArrangeSchedulingFailsFor(_deployedFlowTrigger, _deployedFlowPipeline);
+
+        var thrown = await Assert.That(async () => await TriggerManagementService.StartScheduleAsync(TenantId))
+            .Throws<TriggerManagementServiceException>();
+
+        using var _ = Assert.Multiple();
+        await Assert.That(thrown!.SomeTriggersNotScheduled).IsTrue();
+        await Assert.That(thrown.OnlyInvalidCronExpressionsNotScheduled).IsFalse();
+    }
+
+    private void ArrangeTenantStart(params (RtPipelineTrigger Trigger, RtPipeline[] Pipelines)[] triggersWithPipelines)
+    {
+        ArrangeTriggers(triggersWithPipelines);
+        var allTriggers = triggersWithPipelines.Select(entry => entry.Trigger).ToArray();
+        CommunicationRepository.GetTriggersAsync(TenantId).Returns(allTriggers);
+    }
+
+    [Test]
     public async Task SchedulePipelinesAsync_InvalidCron_SetsTheTriggerToErrorAndTheOthersAreStillScheduled()
     {
         var invalidCronTrigger = RtEntityCreator.CreatePipelineTrigger("0 0 12 * * ? 2026");
