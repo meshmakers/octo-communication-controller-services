@@ -1,14 +1,15 @@
 using System.Text;
+using System.Text.Json.Nodes;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
 
 namespace Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Services;
 
 /// <summary>
-///     AB#9667: the deploy-time schema validation reads a caller-supplied definition, so it must stay within bounded
+///     The deploy-time schema validation reads a caller-supplied definition, so it must stay within bounded
 ///     time and memory whatever the definition looks like, and refuse what is too large with a finding (never an
 ///     exception, never a crash of the controller). The schema is generator-shaped: a <c>oneOf</c> over every node
-///     schema, with nested <c>transformations</c> referring back to it (the shape that exhausted the MCP process in
-///     AB#9666).
+///     schema, with nested <c>transformations</c> referring back to it (the shape that once exhausted the MCP
+///     process).
 /// </summary>
 internal class PipelineSchemaValidatorBoundsTests
 {
@@ -47,7 +48,7 @@ internal class PipelineSchemaValidatorBoundsTests
         await Assert.That(findings[0]).Contains(limitText);
     }
 
-    // ===== nested If@1, the shape of AB#9666 ====================================
+    // ===== nested If@1 ==========================================================
 
     [Test]
     [Arguments(4)]
@@ -65,13 +66,11 @@ internal class PipelineSchemaValidatorBoundsTests
     [Arguments(8)]
     public async Task NestedIf_DraftInvalidAtTheDeepestLevel_IsValidatedWithinBounds(int depth)
     {
-        // Bounded is what this pins. NJsonSchema 11 does not follow the nested `transformations` reference of the
-        // generator's schema, so an error below the root level is not reported today (separate Bug); a validator
-        // that does follow it must stay within the same bounds.
         var (findings, allocated) =
             await MeasureAsync(GeneratorShapedPipelineSchema.NestedIfDraft(depth, breakInnermost: true));
 
         await Assert.That(findings.Any(f => f.StartsWith(PipelineDefinitionLimits.RefusedCode))).IsFalse();
+        await Assert.That(findings.Any(f => f.Contains("valueText"))).IsTrue();
         await AssertBounded(allocated);
     }
 
@@ -80,8 +79,8 @@ internal class PipelineSchemaValidatorBoundsTests
     {
         var (findings, _) = await MeasureAsync(GeneratorShapedPipelineSchema.NestedIfDraft(1, breakInnermost: true));
 
-        await Assert.That(findings).Count().IsEqualTo(1);
-        await Assert.That(findings[0]).Contains("valueText");
+        await Assert.That(findings.Any(f => f.Contains("valueText"))).IsTrue();
+        await Assert.That(findings.All(f => f.StartsWith("/transformations/"))).IsTrue();
     }
 
     // ===== limits before the evaluation =========================================
@@ -143,8 +142,7 @@ internal class PipelineSchemaValidatorBoundsTests
     [Test]
     public async Task DeepJsonOutsideTheNodeLists_IsRefusedAsAFinding()
     {
-        // Deeper than Newtonsoft's reader accepts: without the check NJsonSchema threw a JsonReaderException into the
-        // deploy path.
+        // Deeper than JsonDocument.Parse accepts by default: without the check it would throw into the deploy path.
         var yaml = "transformations:\n  - type: SetPrimitiveValue@1\n    valueText: v\n    extra: " +
                    new string('[', 70) + new string(']', 70) + "\n";
 
@@ -194,10 +192,166 @@ internal class PipelineSchemaValidatorBoundsTests
         await AssertBounded(allocated);
     }
 
+    // ===== a self-referencing union in a node configuration type ===============
+
+    [Test]
+    public async Task RecursiveConfigUnion_MaximumNodesEachNestedEightLevels_IsRefusedWithinBounds()
+    {
+        const int expressionDepth = 8;
+        var definition = new StringBuilder("{ \"transformations\": [ ");
+        for (var i = 0; i < PipelineDefinitionLimits.MaxPipelineNodes; i++)
+        {
+            definition.Append(i == 0 ? "" : ", ").Append("{ \"expression\": ")
+                .Append(PipelineSchemaValidatorNodeTests.Expression(expressionDepth, leaf: "middle")).Append(" }");
+        }
+
+        definition.Append(" ] }");
+        var validator = new PipelineSchemaValidator();
+
+        var (findings, allocated) = await Task.Run(() =>
+        {
+            var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+            var result = validator.Validate(definition.ToString(),
+                PipelineSchemaValidatorNodeTests.SchemaWithARecursiveConfigUnion);
+            return (result, GC.GetAllocatedBytesForCurrentThread() - allocatedBefore);
+        }).WaitAsync(RunawayGuard);
+
+        await Assert.That(findings).IsEquivalentTo([PipelineSchemaValidator.RecursiveUnionRefusal]);
+        await AssertBounded(allocated);
+    }
+
+    [Test]
+    [Arguments("""{ "allOf": [ { "properties": { "n": { "$ref": "#/$defs/Node" } } } ] }""")]
+    [Arguments("""{ "if": { "properties": { "n": { "$ref": "#/$defs/Node" } } }, "then": true }""")]
+    public async Task SelfReferenceAppliedTwicePerLevel_FiftyLevelChain_IsRefusedWithinBounds(string secondWayBack)
+    {
+        var node = JsonNode.Parse(secondWayBack)!.AsObject();
+        node["type"] = "object";
+        node["properties"] ??= new JsonObject();
+        node["properties"]!["n"] = new JsonObject { ["$ref"] = "#/$defs/Node" };
+        var schema = new JsonObject
+        {
+            ["type"] = "object",
+            ["properties"] = new JsonObject
+            {
+                ["transformations"] = new JsonObject
+                {
+                    ["type"] = "array", ["items"] = new JsonObject { ["$ref"] = "#/$defs/Node" }
+                }
+            },
+            ["$defs"] = new JsonObject { ["Node"] = node }
+        }.ToJsonString();
+        const int levels = 50;
+        var definition = "{ \"transformations\": [ " + string.Concat(Enumerable.Repeat("{ \"n\": ", levels)) + "{}" +
+                         new string('}', levels) + " ] }";
+        var validator = new PipelineSchemaValidator();
+
+        var (findings, allocated) = await Task.Run(() =>
+        {
+            var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+            var result = validator.Validate(definition, schema);
+            return (result, GC.GetAllocatedBytesForCurrentThread() - allocatedBefore);
+        }).WaitAsync(RunawayGuard);
+
+        await Assert.That(findings).IsEquivalentTo([PipelineSchemaValidator.RecursiveUnionRefusal]);
+        await AssertBounded(allocated);
+    }
+
+    // ===== an adapter schema that applies a definition twice per level =========
+
+    private static async Task<(IReadOnlyList<string> Findings, long Allocated, TimeSpan Elapsed)> MeasureAsync(
+        string definition, string schema)
+    {
+        var validator = new PipelineSchemaValidator();
+        return await Task.Run(() =>
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+            var result = validator.Validate(definition, schema);
+            return (result, GC.GetAllocatedBytesForCurrentThread() - allocatedBefore, watch.Elapsed);
+        }).WaitAsync(RunawayGuard);
+    }
+
+    [Test]
+    [Arguments("""{ "allOf": [ { "$ref": "#/$defs/D{0}" }, { "$ref": "#/$defs/D{0}" } ] }""")]
+    [Arguments("""{ "properties": { "x": { "allOf": [ { "$ref": "#/$defs/D{0}" }, { "$ref": "#/$defs/D{0}" } ] } } }""")]
+    public async Task DefinitionAppliedTwicePerLevel_FortyLevelAcyclicChain_IsRefusedWithinBounds(string link)
+    {
+        const int levels = 40;
+        var defs = string.Join(", ", Enumerable.Range(0, levels)
+            .Select(k => $"\"D{k}\": {link.Replace("{0}", (k + 1).ToString())}"));
+        var schema = $$"""
+            { "properties": { "transformations": { "type": "array", "items": { "$ref": "#/$defs/D0" } } },
+              "$defs": { {{defs}}, "D{{levels}}": { "type": "object" } } }
+            """;
+        var definition = "{ \"transformations\": [ " + string.Concat(Enumerable.Repeat("{ \"x\": ", levels)) + "{}" +
+                         new string('}', levels) + " ] }";
+
+        var (findings, allocated, _) = await MeasureAsync(definition, schema);
+
+        await AssertRefusedWith(findings, $"more than {PipelineSchemaCompiler.MaxExpandedReferences} times");
+        await AssertBounded(allocated);
+    }
+
+    // ===== backtracking-prone regular expressions of the adapter schema =========
+
+    private const string CatastrophicPattern = "^(([a-z])+.)+[A-Z]([a-z])+$";
+
+    /// <summary>
+    ///     Far below the library's own match timeout (5 s per match), which a backtracking evaluation of these strings
+    ///     reaches on the first one.
+    /// </summary>
+    private static readonly TimeSpan LinearTimeBudget = TimeSpan.FromSeconds(4);
+
+    private static string ManyLongStrings(Func<string, string> node) =>
+        "{ \"transformations\": [ " +
+        string.Join(", ", Enumerable.Range(0, 20).Select(_ => node(new string('a', 20_000) + "!"))) + " ] }";
+
+    [Test]
+    [Arguments(null)]
+    [Arguments("https://json-schema.org/draft/2020-12/schema")]
+    [Arguments("https://json-schema.org/draft/2019-09/schema")]
+    [Arguments("http://json-schema.org/draft-07/schema#")]
+    [Arguments("http://json-schema.org/draft-06/schema#")]
+    [Arguments("https://json-schema.org/v1/2026")]
+    public async Task CatastrophicPattern_AgainstLongStrings_IsMatchedInLinearTime(string? metaSchema)
+    {
+        var schema = $$"""
+            { {{(metaSchema is null ? "" : $"\"$schema\": \"{metaSchema}\",")}}
+              "type": "object", "properties": { "transformations": { "type": "array", "items": {
+                "type": "object", "properties": { "v": { "type": "string", "pattern": "{{CatastrophicPattern}}" } } } } } }
+            """;
+
+        var (findings, _, elapsed) = await MeasureAsync(ManyLongStrings(s => $$"""{ "v": "{{s}}" }"""), schema);
+
+        await Assert.That(findings).Count().IsEqualTo(20);
+        await Assert.That(findings.All(f => f.StartsWith("/transformations/") && f.Contains("/v: "))).IsTrue();
+        await Assert.That(elapsed).IsLessThan(LinearTimeBudget);
+    }
+
+    [Test]
+    [Arguments("", 0)]
+    [Arguments(", \"additionalProperties\": false", 20)]
+    [Arguments(", \"unevaluatedProperties\": false", 20)]
+    public async Task CatastrophicPatternProperty_AgainstLongPropertyNames_IsMatchedInLinearTime(string sibling,
+        int expectedFindings)
+    {
+        var schema = $$"""
+            { "type": "object", "properties": { "transformations": { "type": "array", "items": {
+                "type": "object", "patternProperties": { "{{CatastrophicPattern}}": { "type": "integer" } }{{sibling}}
+            } } } }
+            """;
+
+        var (findings, _, elapsed) = await MeasureAsync(ManyLongStrings(s => $$"""{ "{{s}}": "x" }"""), schema);
+
+        await Assert.That(findings).Count().IsEqualTo(expectedFindings);
+        await Assert.That(elapsed).IsLessThan(LinearTimeBudget);
+    }
+
     // ===== bounded output =======================================================
 
     [Test]
-    public async Task ManyInvalidNodes_YieldACappedListOfFindings()
+    public async Task ManyInvalidNodes_StayWithinTheAllocationBudget_AndYieldACappedListOfFindings()
     {
         var yaml = new StringBuilder("transformations:\n");
         for (var i = 0; i < 500; i++)
@@ -208,7 +362,7 @@ internal class PipelineSchemaValidatorBoundsTests
         var (findings, allocated) = await MeasureAsync(yaml.ToString());
 
         await Assert.That(findings).Count().IsEqualTo(PipelineDefinitionLimits.MaxFindings + 1);
-        await Assert.That(findings[^1]).Contains($"and {500 - PipelineDefinitionLimits.MaxFindings} more findings");
+        await Assert.That(findings[^1]).Contains("more findings (only the first");
         await AssertBounded(allocated);
     }
 }

@@ -93,35 +93,108 @@ Code: `src/CommunicationControllerServices/Methods/Service/`. User guide: `octo-
 - **Parse failures.** `PipelineSchemaValidator` reports a definition that does not parse with a fixed text plus
   line/column (`ParseFailureMessage`), never the parser's text: a duplicate key or broken scalar could quote a credential into
   the logs, the REST answer and the method error. This also changes the REST error text of that case (position kept).
-- **Bounded validation.** The definition of a deploy is caller-supplied, so `PipelineSchemaValidator` refuses what
-  is too large with one finding `PIPELINE_DEFINITION_LIMIT_EXCEEDED: <limit>` instead of evaluating it
-  (`PipelineDefinitionLimits`, the same limits as the MCP tool): more than 1,000,000 characters (before parsing),
-  a YAML document the shared `YamlToJsonConverter` refuses (`YamlDocumentLimitExceededException`: more than 200,000 nodes
-  once aliases are expanded, more than 256 levels, a recursive or forward alias - checked before the recursive YAML load,
-  so a deep document cannot overflow the stack), JSON deeper than 64 levels (Newtonsoft's reader limit inside NJsonSchema,
-  which threw into the deploy path before), node lists nested deeper than 24 levels, more than 2,000 nodes. At most 50
+- **Bounded validation.** The definition of a deploy is caller-supplied, so `PipelineSchemaValidator` refuses what is
+  too large with one finding `PIPELINE_DEFINITION_LIMIT_EXCEEDED: <limit>` instead of evaluating it
+  (`PipelineDefinitionLimits`, the same limits as the MCP tool): more than 1,000,000 characters (before parsing), a YAML
+  document the shared `YamlToJsonConverter` refuses (`YamlDocumentLimitExceededException`: more than 200,000 nodes once
+  aliases are expanded, more than 256 levels, a recursive or forward alias - checked before the recursive YAML load, so
+  a deep document cannot overflow the stack), JSON deeper than 64 levels (the default limit of `JsonDocument.Parse`,
+  which would throw into the deploy path), node lists nested deeper than 24 levels, more than 2,000 nodes. At most 50
   schema findings are returned plus a "... and n more" line. The messages name the limit and never quote the definition.
   A level of If, ForEach or Group adds two JSON levels, a level of Switch four (`cases`, case, `transformations`, node),
-  so about 16 nested Switch nodes get the JSON-depth finding before the node-list one; both refuse.
-  🔴 **The limits do not depend on `EnablePipelineSchemaValidation` or on an adapter schema**: the flag defaults to false and no deployment sets it, and the gates after the schema
-  validation parse the same definition with YamlDotNet, which binds an alias to the shared instance, and walk its nodes recursively (a small
-  document of nested aliases means an exponential walk). So `PipelineDefinitionLimits.CheckDefinition` (length,
-  converter budget, node checks; malformed YAML is left to the caller) runs unconditionally: first in
-  `AdapterService.ValidatePipelineDefinition` (finding as `PipelineSchemaValidationFailed`), on the stored definition
-  of a deploy without a supplied one and of every pipeline of a data-flow deploy (`PipelineDefinitionLimitExceeded`),
-  fail-closed in the elevation gate (a refused definition must not read as "nothing to authorize"), in
-  `PipelineDefinitionService` before every YamlDotNet parse (a refused definition answers like an unparsable one, which
-  bounds the REST endpoints `parse-node` and `parse-all-nodes`; `update-node` edits lines and parses no definition), and in
-  `CommunicationRepository.ParseTargetPipelineRtIds`. A new reader of a caller-supplied definition calls it first.
-  Tests: `Services/AdapterServiceTests/DeployPipelineDefinitionLimitsTests` (flag off, flag on without schema, stored
-  definition, data-flow deploy, too many nodes) and `Services/PipelineDefinitionServiceLimitsTests`.
-  🔴 **NJsonSchema 11 does not follow the nested `transformations` reference of the generator's schema** (`$defs`, draft
-  2020-12): a node inside a control node is not validated at deploy, only root-level nodes are. That is why the
-  evaluation is linear here while JsonSchema.Net in the MCP grew about tenfold per nesting level; a validator that starts
-  following the reference must use the MCP's dispatch on `type` (`PipelineSchemaCompiler.Discriminate`) and keep
-  `PipelineSchemaValidatorBoundsTests` (4 and 8 nested If@1, time and allocation budget) green. Tests:
-  `Services/PipelineSchemaValidatorBoundsTests` (generator-shaped schema in `GeneratorShapedPipelineSchema`, copied from
-  the MCP tests).
+  so about 16 nested Switch nodes get the JSON-depth finding before the node-list one; both refuse. 🔴 **The limits do
+  not depend on `EnablePipelineSchemaValidation` or on an adapter schema**: the flag defaults to false and no deployment
+  sets it, and the gates after the schema validation parse the same definition with YamlDotNet, which binds an alias to
+  the shared instance, and walk its nodes recursively (a small document of nested aliases means an exponential walk). So
+  `PipelineDefinitionLimits.CheckDefinition` (length, converter budget, node checks; malformed YAML is left to the
+  caller) runs unconditionally: first in `AdapterService.ValidatePipelineDefinition` (finding as
+  `PipelineSchemaValidationFailed`), on the stored definition of a deploy without a supplied one and of every pipeline
+  of a data-flow deploy (`PipelineDefinitionLimitExceeded`), fail-closed in the elevation gate (a refused definition
+  must not read as "nothing to authorize"), in `PipelineDefinitionService` before every YamlDotNet parse (a refused
+  definition answers like an unparsable one, which bounds the REST endpoints `parse-node` and `parse-all-nodes`;
+  `update-node` edits lines and parses no definition), and in `CommunicationRepository.ParseTargetPipelineRtIds`. A new
+  reader of a caller-supplied definition calls it first. Tests:
+  `Services/AdapterServiceTests/DeployPipelineDefinitionLimitsTests` (flag off, flag on without schema, stored
+  definition, data-flow deploy, too many nodes) and `Services/PipelineDefinitionServiceLimitsTests`. 🔴 **The schema
+  evaluation is the MCP's, ported** (JsonSchema.Net, draft 2020-12; `validate_pipeline_definition` of octo-mcp-service
+  gives the same verdict, except against a schema with a self-referencing union, below). `PipelineSchemaCompiler` builds
+  the schema into a registry of its own per call (no process-wide retention) and rewrites the generator's node `oneOf`
+  (`$defs/TransformationNode`, `TriggerNode`) into a dispatch on the node's `type` (`Discriminate`), so only the schema
+  of the node's own type is evaluated and the cost stays linear in the nesting of control nodes. Against a schema that
+  still holds a self-referencing union after the rewrite, or that applies a definition to itself twice on the same part
+  of the definition through any other keyword (`allOf`, `if`/`then`/`else`, `not`, `dependentSchemas`, a property next
+  to a `patternProperties` or `additionalProperties` entry, `items` next to `contains`; the branches of the type
+  dispatch exclude each other only because each `if` also requires `"type": "object"`, so an array or a scalar fails
+  every `if`, and `then` excludes `else`), or that refers to itself without descending (`allOf: [$ref
+  self]`, a cycle of plain `$ref`s, or a reference to a missing definition on its own instance, which would recurse
+  until the stack overflows), or that embeds a resource or anchor below the root (`$id`, `$anchor`, `$dynamicAnchor`,
+  `$recursiveAnchor`: its references resolve against that resource, not the root definitions the check follows), or that
+  holds a reference naming no definition of the root (anything but `#/$defs/<name>` and `#/definitions/<name>`: a
+  pointer into a subschema, an anchor, `#`, `$dynamicRef`, `$recursiveRef`; its target lies where the check does not
+  look) (`HasRecursiveUnions`; no SDK-generated schema does, pinned by `Services/SdkGeneratedPipelineSchemaTests` on the
+  simulation plug's generated schema) every definition is refused with `PIPELINE_DEFINITION_LIMIT_EXCEEDED`: its cost
+  grows exponentially with the nesting (of node lists or of a node configuration type) and with the number of nodes, so
+  no depth limit bounds it (2,000 nodes with an 8-level configuration union allocated 7.8 GB). This differs from the
+  MCP's `validate_pipeline_definition`, which evaluates such a schema up to two levels of node lists. Every node list
+  the schema refers to `$defs/TransformationNode` is followed (`transformations` of a control node; Switch@1
+  `cases[].transformations` and `default` from the SDK version that generates them that way), and so are `$ref`s between
+  `$defs` entries (an enum or a record of a node configuration): NJsonSchema, used before, threw on such a reference, so
+  every definition with such a node failed once `EnablePipelineSchemaValidation` was on, and nested nodes were never
+  validated. The verdict comes from the flag output; only an invalid definition is evaluated again for the findings,
+  each `<instance location>: <message>` (the node path, e.g. `/transformations/1/keys`), without the failing `if` of the
+  dispatch and without applicator summaries (`IncludeApplicatorErrors = false`: no "some properties did not match" on
+  every level above a failing keyword, which also keeps 500 invalid nodes within the allocation budget) and without a
+  failing keyword below a union that passed (the failed branch of an `anyOf` / `oneOf` another branch satisfied, e.g.
+  `countPath` of a Take@1 that sets `count`, is no finding even when another node is invalid); an invalid definition
+  always gets at least one finding. A finding never quotes a value of the definition: only the keywords in
+  `KeywordsWithAValueFreeMessage` (`type`, `enum`, `const`, `required`, `dependentRequired`, the length, item and
+  property counts, `pattern`, `uniqueItems`, `contains`, a `false` schema) show JsonSchema.Net's message; every other
+  keyword (`minimum`, `multipleOf`, `format`, `propertyNames`, which quotes property names, and any keyword a library
+  update adds) gets a text that names the keyword only. The location names array indexes, the property names the schema
+  declares (they follow `properties` in the evaluation path) and the unknown property a strict node refused (the last
+  segment when the evaluation path ends in `additionalProperties` or `unevaluatedProperties`), so an unknown property of
+  a strict node is named with its path; every other key (a key of a free-form map, matched by `patternProperties` or an
+  `additionalProperties` schema, which the author chose and which may be a credential) is shown as `<property>`, as is a
+  run of digits longer than six characters. A shown key longer than 64 characters is shown as its length, control
+  characters are escaped, and the key a `propertyNames` subschema evaluated is shown as `<property name>`. An adapter
+  schema that cannot be built or evaluated (malformed JSON, a duplicate key, a `$ref` that does not resolve, a `pattern`
+  the non-backtracking engine cannot run) gives one fixed finding that names the exception type (never its message),
+  never an exception or the library's text; so does a schema that refers to a document outside itself (a `$ref`,
+  `$dynamicRef` or `$recursiveRef` that is not a fragment, a `$schema` other than the meta-schema of a dialect the
+  library ships: draft-06, draft-07, 2019-09, 2020-12, v1/2026), refused before the build because the per-call registry
+  still falls back to `SchemaRegistry.Global`, which downloads a missing schema when anything in the process set its
+  `Fetch`. The schema is parsed once with duplicate keys refused and the analysed node is what is built, so the checks
+  and the evaluation read the same document. 🔴 **The adapter's schema is bounded before any analysis**
+  (`PipelineSchemaCompiler`, refusal `PIPELINE_DEFINITION_LIMIT_EXCEEDED`): at most 4,000,000 characters, 2,000
+  definitions and 4,000 references (the largest generated schema, the mesh adapter's, has about 544,000 characters, 490
+  definitions and 480 references; `SdkGeneratedPipelineSchemaTests` keeps a margin of four); a chain of at most 16
+  definitions that refer to each other for the same instance (each link is one recursion of the evaluation on every
+  instance level; the generated schemas have chains of one); and at most 10,000 definition applications when every
+  reference is followed once, a definition referred to twice counting twice, definitions that refer to each other
+  counting as one group (generated schemas: at most about 460), so `D0: allOf: [$ref D1, $ref D1]` ... `D40`, which
+  evaluates 2^40 times, is refused. It overcounts references that apply to different children, which is safe. The
+  recursion check reads whether a definition leads back to its owner from one set per owner, so it stays linear per
+  owner. After the build every regex the schema holds (`pattern`, `patternProperties` and the copy of the
+  `patternProperties` regexes `additionalProperties` keeps) is replaced by the same pattern for .NET's non-backtracking
+  engine (`RegexOptions.NonBacktracking`, a 1 s timeout per match as a second guard), whose match time is linear in the
+  length of the string, in every dialect: the library's own regexes use the backtracking engine with a 5 s timeout per
+  match (the `additionalProperties` copy with none), so a pattern such as `^(([a-z])+.)+[A-Z]([a-z])+$` cost 5 s for
+  every string it met. Replacing the keyword handlers instead breaks the library's dialect, which looks the handlers
+  other keywords depend on up by type; the `additionalProperties` copy sits in a private class of JsonSchema.Net 9.6.0
+  and is reached by reflection, and `Compile_EveryRegexTheBuiltSchemaHolds_UsesTheNonBacktrackingEngine` fails when an
+  update of the library changes that shape. The worst case of a deploy is linear: the strings of a definition total at
+  most 1,000,000 characters and each is matched against the patterns that apply to it. The engine has no backreferences,
+  lookarounds or atomic groups, so such a pattern refuses the schema (`NotSupportedException`); no generated schema has
+  a `pattern` keyword, and `\d`, `\w` follow Unicode instead of ECMAScript. Strict node configurations (`additionalProperties:
+  false`, the SDK's `[NodeSchemaStrict]`, e.g. Sort@1 and Take@1) are rejected here for an unknown property; every other
+  node stays lenient. Keep `PipelineSchemaValidatorBoundsTests` (4 and 8 nested If@1, time and allocation budget) green.
+  Tests: `Services/PipelineSchemaValidatorBoundsTests` (generator-shaped schema in `GeneratorShapedPipelineSchema`,
+  copied from the MCP tests), `Services/PipelineSchemaValidatorNodeTests` (enum and record `$defs`, strict nodes, node
+  paths, Switch cases and default, the refusal for a recursive union, findings without values, bounded locations, a
+  broken adapter schema), `Services/PipelineSchemaCompilerTests` (`Discriminate`, `HasRecursiveUnions` per applicator,
+  no retention in `SchemaRegistry.Global`, nothing fetched for a remote reference) and
+  `Services/SdkGeneratedPipelineSchemaTests` (the SDK-generated schema is neither refused nor remote; a nested strict
+  node is rejected with its path).
 - **Move retries.** `MoveToAdapter` with `redeploy: true` redeploys also when the move is a no-op (REST skips it),
   so a retry after a timed-out first call does not report success without the deploy. Tests:
   `CommunicationMethodHostTests.Pipeline` (integration, `AssertNeverEchoed`), `PipelineMethodSupportTests` (unit).

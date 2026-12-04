@@ -39,15 +39,14 @@ internal static class PipelineDefinitionLimits
     public const int MaxNestingDepth = 24;
 
     /// <summary>
-    ///     Maximum nesting depth of the JSON document handed to the schema validator. NJsonSchema reads it with
-    ///     Newtonsoft.Json, whose reader refuses more than 64 levels with an exception; checking it first turns that
-    ///     into a finding.
+    ///     Maximum nesting depth of the JSON document handed to the schema validator. <c>JsonDocument.Parse</c> refuses
+    ///     more than 64 levels with an exception by default; checking it first turns that into a finding.
     /// </summary>
     public const int MaxJsonDepth = 64;
 
     /// <summary>
-    ///     Maximum number of findings returned for one definition. Every invalid node yields one finding that lists the
-    ///     result of every node schema of the <c>oneOf</c>; the findings travel into a log line, an exception and the
+    ///     Maximum number of findings returned for one definition. An invalid node yields one finding per failing keyword;
+    ///     the findings travel into a log line, an exception and the
     ///     REST or method answer, so their number is bounded too.
     /// </summary>
     public const int MaxFindings = 50;
