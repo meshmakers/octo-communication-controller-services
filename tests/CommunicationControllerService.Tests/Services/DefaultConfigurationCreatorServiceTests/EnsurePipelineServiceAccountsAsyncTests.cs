@@ -160,6 +160,7 @@ internal class EnsurePipelineServiceAccountsAsyncTests
         new FailedTenantRegistry(),
         new TenantSetupRetryTracker(),
         eventService,
+        Substitute.For<IWorkloadHostnameIndexRefreshSignal>(),
         Substitute.For<IBlueprintService>(),
         Array.Empty<IBlueprintEmbeddedSource>())
     {
