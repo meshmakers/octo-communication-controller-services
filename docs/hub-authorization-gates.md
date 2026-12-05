@@ -33,7 +33,7 @@ route tenant: the role check reads the token's roles only, like the central tena
 | Token | `CommunicationWriteAuthorization:Mode` = `LogOnly` (default) | `Enforce` |
 |---|---|---|
 | no `octo_api` scope | refused (`403`, reason names the scope) | refused |
-| scope, no writer role | **allowed**, warning `Communication write call without a writer role would be refused …` with caller kind, `client_id`, `sub`, token tenant, roles and route (REST method and path, or the hub path) | refused: `403` `{"message": …, "code": "CommunicationManagementRequired"}`; on the hubs reason `missing_role` |
+| scope, no writer role | **allowed**, warning `Communication write call without a writer role would be refused …` with caller kind, `client_id`, token tenant, roles and route (never the `sub` or the token) (REST method and path, or the hub path) | refused: `403` `{"message": …, "code": "CommunicationManagementRequired"}`; on the hubs reason `missing_role`; warning `Refused a communication write call without a writer role: …` with the same caller fields |
 | scope and a writer role | allowed | allowed |
 
 The mode is set per environment by configuration (`OCTO_COMMUNICATIONWRITEAUTHORIZATION__MODE`), never in code. Arm
