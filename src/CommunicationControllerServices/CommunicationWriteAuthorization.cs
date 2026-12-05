@@ -200,14 +200,14 @@ internal sealed class CommunicationWriteRoleHandler(IOptionsMonitor<Communicatio
     }
 
     /// <summary>
-    ///     Caller description for the log: principal kind, <c>client_id</c>, <c>sub</c>, token tenant, roles and
-    ///     the request method and path (REST or hub connection). Never the token. Caller-controlled values are sanitized.
+    ///     Caller description for the log: principal kind, <c>client_id</c>, token tenant, roles and the request method
+    ///     and path (REST or hub connection). Never the token, a request header or body, and never the <c>sub</c> (a
+    ///     user's subject id; a service caller is named by its <c>client_id</c>). Caller-controlled values are sanitized.
     /// </summary>
     internal static string Describe(ClaimsPrincipal user, object? resource)
     {
         var kind = HubConnectionPrincipal.IsServiceToken(user) ? "service" : "user";
         var clientId = HubConnectionPrincipal.Sanitize(user.FindFirst(HubConnectionPrincipal.ClientIdClaimType)?.Value);
-        var subject = HubConnectionPrincipal.Sanitize(user.SubjectId());
         var tenant = HubConnectionPrincipal.Sanitize(user.FindFirst(HubConnectionPrincipal.TenantIdClaimType)?.Value);
         var roles = user.RoleValues();
         var rolesText = roles.Length == 0 ? "<none>" : HubConnectionPrincipal.Sanitize(string.Join(',', roles));
@@ -217,6 +217,6 @@ internal sealed class CommunicationWriteRoleHandler(IOptionsMonitor<Communicatio
             _ => "no request context"
         };
 
-        return $"{kind} token, client_id '{clientId}', sub '{subject}', token tenant '{tenant}', roles '{rolesText}', {target}";
+        return $"{kind} token, client_id '{clientId}', token tenant '{tenant}', roles '{rolesText}', {target}";
     }
 }

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- AB#10584 Fix: the warnings of the communication write policy (`Refused a communication write call without a writer
+  role` in Enforce, the LogOnly inventory line) and of the system diagnostics policy no longer name the caller's
+  `sub`; they name kind, `client_id`, token tenant, roles and route, never the token.
 - AB#10425 Fix: disabling Communication on a tenant whose Communication flag is stored twice no longer fails with HTTP
   500 "Entity filter returns not exactly one entity" (a starter tenant could not be deleted with its features disabled).
   The flag was stored twice when the blueprint capability reconciler and an explicit enable (REST, MCP) enabled
