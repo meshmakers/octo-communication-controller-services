@@ -138,7 +138,8 @@ internal class OperatorHubAuthorizationFilter : IHubFilter
         {
             metrics?.Record(HubAuthorizationHub.Operator, identityEnforcing, HubAuthorizationOutcome.Allowed,
                 HubAuthorizationReason.Authorized);
-            // The inventory and forensics line of every admitted operator: client id only, never a token.
+            // The inventory and forensics line of every admitted operator: identity kind, token kind, client id, token
+            // tenant, roles and route; never a token or the sub.
             Logger.Info("Operator connection {ConnectionId} to /operatorHub admitted as {OperatorIdentity}",
                 context.Context.ConnectionId, identity.Describe());
             await next(context);
