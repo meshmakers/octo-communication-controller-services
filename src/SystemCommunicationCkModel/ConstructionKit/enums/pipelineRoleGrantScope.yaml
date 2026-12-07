@@ -1,0 +1,10 @@
+$schema: https://schemas.meshmakers.cloud/construction-kit-elements.schema.json
+enums:
+- enumId: PipelineRoleGrantScope
+  description: 'Which pipeline service accounts a PipelineRoleGrant reaches. ListedAdapters (default) reaches only the own service accounts of the adapters named in AdapterReferences. AllAdapters reaches the own service account of every adapter of the tenant, including adapters created later; because the account is shared by every pipeline of an adapter, a blueprint may declare it only when the person installing or updating it holds UserManagement (checked by the install path).'
+  useFlags: false
+  values:
+  - key: 0
+    name: ListedAdapters
+  - key: 1
+    name: AllAdapters
