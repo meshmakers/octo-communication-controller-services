@@ -42,8 +42,8 @@ internal class SystemCommunicationCkLanguage2Tests
         // attribute DeployableWorkload.DeployedChartVersion (no new engine feature, so the minimum engine version stays),
         // 4.24.0 (AB#9387) the optional trigger selection parameters of PipelineTrigger.DeployAll / UndeployAll,
         // 4.25.0 (AB#10362) the DeploymentState value Paused, 4.26.0 the role WorkloadDeployment on
-        // DeployableWorkload.SetChartVersion-1 and Deploy-1, 4.27.0 the optional plain AiConfiguration.BaseUrl.
-        await Assert.That(root.ModelId.ToString()).IsEqualTo("System.Communication-4.27.0");
+        // DeployableWorkload.SetChartVersion-1 and Deploy-1, 4.28.0 the optional plain AiConfiguration.BaseUrl.
+        await Assert.That(root.ModelId.ToString()).IsEqualTo("System.Communication-4.28.0");
         await Assert.That(root.CkLanguage).IsEqualTo(2);
         // The compiler stamps minEngineVersion for a ckLanguage 2 model; the sources never set it. It is the maximum of
         // the model's own features and of its dependencies (CatalogModelResolver). System.Communication itself needs
@@ -76,7 +76,7 @@ internal class SystemCommunicationCkLanguage2Tests
     [
         // 4.21.0
         "PostgreSqlConfiguration",
-        // 4.27.0
+        // 4.28.0
         "McpConfiguration"
     ];
 
@@ -174,7 +174,7 @@ internal class SystemCommunicationCkLanguage2Tests
     ///     An acknowledgement is valid for one release only - keeping it fails the compile gate with OCTO-CK204 against the
     ///     published baseline (4.17.0 to 4.21.0 carried none). 4.22.0 acknowledged exactly its two writeAccess blocks (row T8);
     ///     4.23.0 (AB#10273), 4.24.0 (AB#9387) and 4.25.0 (AB#10362), all purely additive, carry none. 4.26.0
-    ///     acknowledged exactly the two widened method role lists (row M12 looser). 4.27.0 (the optional
+    ///     acknowledged exactly the two widened method role lists (row M12 looser). 4.28.0 (the optional
     ///     AiConfiguration.BaseUrl) is purely additive and carries none. A new acknowledgement is a deliberate decision
     ///     that updates this test.
     /// </summary>
@@ -250,7 +250,7 @@ internal class SystemCommunicationCkLanguage2Tests
     /// <summary>
     ///     AB#9308, 4.20.0: <c>AiConfiguration.ProviderEndpoint</c> is an optional Secret that seals the provider URL and the key
     ///     issued for it as one value, so existing AiConfigurations stay valid and the URL cannot be changed without the key
-    ///     being supplied in the same write. 4.27.0 (AB#10626) adds the plain optional <c>BaseUrl</c> next to the write-only
+    ///     being supplied in the same write. 4.28.0 (AB#10626) adds the plain optional <c>BaseUrl</c> next to the write-only
     ///     ApiKey, like the other configuration types: the residual redirect risk (a writer changes the URL and the stored
     ///     ApiKey is sent there) is an accepted decision until the platform-wide endpoint + Secret pairing. AiConfiguration
     ///     declares exactly the listed attributes, so a new attribute on this type is a deliberate decision that must update
@@ -282,7 +282,7 @@ internal class SystemCommunicationCkLanguage2Tests
     }
 
     /// <summary>
-    ///     4.27.0: McpConfiguration is the tenant admin's ceiling for MCP tool use of AI query nodes. Only the server URL is
+    ///     4.28.0: McpConfiguration is the tenant admin's ceiling for MCP tool use of AI query nodes. Only the server URL is
     ///     mandatory; the identity, the delegation switch and the tool allow-list are optional, both switches default to
     ///     false (no delegation, no tools unless listed) and every attribute is TenantOwned and no secret except the optional
     ///     AccessToken, a write-only Secret (ownership Secret) like AiConfiguration.ApiKey; the service account's credential

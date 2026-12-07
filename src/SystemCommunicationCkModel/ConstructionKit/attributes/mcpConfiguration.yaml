@@ -1,5 +1,5 @@
 $schema: https://schemas.meshmakers.cloud/construction-kit-elements.schema.json
-# 4.27.0: the attributes of McpConfiguration, the tenant admin's ceiling for the MCP
+# 4.28.0: the attributes of McpConfiguration, the tenant admin's ceiling for the MCP
 # server, identity and tools an AI query node may use. TenantOwned: a tenant admin sets them, a blueprint re-apply keeps
 # them and an export carries them. The identity is a reference by name to a ServiceAccountConfiguration, which holds
 # its credential; the optional AccessToken (a bearer token for MCP servers that need one, e.g. an API key) is the only

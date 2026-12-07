@@ -1,8 +1,12 @@
 # Changelog
 
-## 4.27.0 - 2026-12-07
+## 4.28.0 - 2026-12-07
 
 _Required bump level: minor._
+
+4.27.0 was never released: it was superseded on the same feature branch before the merge (an earlier
+4.27.0 build without McpConfiguration had reached development tenants, and an import of the same version
+is skipped).
 
 ### Added
 
@@ -11,6 +15,11 @@ _Required bump level: minor._
   with the attributes 'ServerUrl', 'ServiceAccountConfigurationName', 'AllowCallerDelegation', 'AllowAllTools' and
   'AllowedToolNames' (ownership TenantOwned) and the optional 'AccessToken' (Secret, ownership Secret)
   _(minor — type added)_
+
+### Changed
+
+- Description of 'AiConfiguration-1' attribute 'Temperature' names the range (0 = deterministic; Anthropic accepts
+  0–1, OpenAI-compatible endpoints 0–2) _(patch — description only)_
 
 AB#10626 (Feature AB#8585): an AiConfiguration points at Microsoft Foundry, OpenRouter, Azure OpenAI or a local
 Ollama/vLLM with the optional plain `BaseUrl` next to the write-only `ApiKey`, like WeClappConfiguration,

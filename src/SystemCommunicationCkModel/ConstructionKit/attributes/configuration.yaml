@@ -179,7 +179,7 @@ attributes:
   - id: Temperature
     valueType: Double
     isRuntimeState: false
-    description: 'Temperature for AI response generation (0.0 = deterministic, 1.0 = creative).'
+    description: 'Temperature for AI response generation (0 = deterministic; Anthropic accepts 0–1, OpenAI-compatible endpoints 0–2).'
     defaultValues:
       - 0.1
   # Runtime state since 3.38.0 (AB#5495; the CK semver gate rates an isRuntimeState flip as
@@ -195,7 +195,7 @@ attributes:
     valueType: String
     isRuntimeState: true
     description: 'URL of the OctoMesh MCP server for AI tool use (e.g. https://localhost:5017). The tenant ID is appended automatically.'
-  # 4.27.0: the plain endpoint of the AI provider next to the write-only ApiKey, the pattern of the
+  # 4.28.0: the plain endpoint of the AI provider next to the write-only ApiKey, the pattern of the
   # other configuration types (WeClapp, FinApi, Grafana, Helm repository). TenantOwned: a tenant admin
   # sets it, a blueprint re-apply keeps it and an export carries it. Not a secret. The residual risk
   # (a writer changes the URL and the stored ApiKey is sent there) is accepted until the platform-wide
