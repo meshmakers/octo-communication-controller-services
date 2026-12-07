@@ -371,6 +371,29 @@ internal class CommunicationWriteAuthorizationHttpTests
         await Assert.That(text).DoesNotContain("bad'client");
     }
 
+    [Test]
+    public async Task CallerDescription_NeverNamesTheSubOrTheToken()
+    {
+        // The refusal and inventory lines name a caller by kind, client_id, tenant and roles only: a user's sub and the
+        // bearer token (request header) never reach the log.
+        const string subject = "5b1e8c2a-user-subject-0815";
+        const string token = "eyJhbGciOiJSUzI1NiJ9.refusal-log-token";
+        var principal = new ClaimsPrincipal(new ClaimsIdentity(
+            Caller.User(subject, CommonConstants.DashboardViewerRole).WithTenant(Tenant).Claims, "Bearer"));
+        var http = new DefaultHttpContext();
+        http.Request.Method = "POST";
+        http.Request.Path = $"/{Tenant}/v1/adapters";
+        http.Request.Headers.Authorization = $"Bearer {token}";
+
+        var text = CommunicationWriteRoleHandler.Describe(principal, http);
+
+        await Assert.That(text).Contains("client_id 'octo-studio'");
+        await Assert.That(text).Contains($"POST /{Tenant}/v1/adapters");
+        await Assert.That(text).DoesNotContain(subject);
+        await Assert.That(text).DoesNotContain("sub ");
+        await Assert.That(text).DoesNotContain(token);
+    }
+
     private static async Task AssertRoleRefusalAsync(HttpResponseMessage response)
     {
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);

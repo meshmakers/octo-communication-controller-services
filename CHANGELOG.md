@@ -7,6 +7,18 @@
   because the recursion and fan-out checks of `PipelineSchemaCompiler` do not follow these keywords; JsonSchema.Net
   9.6.0 evaluates neither in an admitted dialect, so the refusal keeps a library update from evaluating them unchecked.
   A property, definition or enum value of that name is still allowed.
+- AB#10584 Fix: the warnings of the communication write policy (`Refused a communication write call without a writer
+  role` in Enforce, the LogOnly inventory line) and of the system diagnostics policy no longer name the caller's
+  `sub`; they name kind, `client_id`, token tenant, roles and route, never the token.
+- AB#10425 Fix: disabling Communication on a tenant whose Communication flag is stored twice no longer fails with HTTP
+  500 "Entity filter returns not exactly one entity" (a starter tenant could not be deleted with its features disabled).
+  The flag was stored twice when the blueprint capability reconciler and an explicit enable (REST, MCP) enabled
+  Communication at the same moment. `IConfigurationService` is now `SerializedCommunicationConfigurationService` over the
+  creator: enable and disable of one tenant run one at a time in the process, an enable that waited and finds
+  Communication on succeeds without enabling again, and a disable first erases duplicate flag documents and then runs the
+  base disable unchanged (409 blocker and 400 "already disabled" stay). Same fix as the AI service's (AB#10246); the
+  reporting service has the same pattern (AB#10559). `docs/tenant-enable-disable.md`.
+
 - AB#10364 Fix: a tenant that starts after the activator's 2 min warmup window (start retry, setup retry after a
   failed setup, Enable, attach) is in the hostname index within seconds instead of after the next regular refresh
   (`ActivatorHostnameRefreshIntervalMinutes`, default 5 min), so its hibernated OnDemand workloads can be woken. Every

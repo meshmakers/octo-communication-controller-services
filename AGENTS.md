@@ -64,7 +64,7 @@ Caches, the repository layer, the Construction Kit model, the project layout and
 | `src/CommunicationControllerServices/Program.cs`, `src/CommunicationControllerServices/Methods/PipelineMethodHostServices.cs`, `**/BackgroundServices/**` | `docs/startup-and-readiness.md` |
 | `**/Consumers/**`, `**/Services/CommunicationEventService.cs` | `docs/system-events-and-dependencies.md` |
 | `**/Configuration/ConfigureJwtBearerOptions.cs`, `**/Controllers/PrincipalClaimExtensions.cs` | `docs/tenant-authorization-gate.md` |
-| `**/Consumers/TenantManagementConsumer.cs`, `**/Services/AdapterService.cs`, `**/Methods/Service/DeploymentMethodHandlers.cs` | `docs/tenant-enable-disable.md` |
+| `**/Consumers/TenantManagementConsumer.cs`, `**/Services/AdapterService.cs`, `**/Methods/Service/DeploymentMethodHandlers.cs`, `**/Services/SerializedCommunicationConfigurationService.cs` | `docs/tenant-enable-disable.md` |
 | `tests/CommunicationControllerServices.IntegrationTests/Fixtures/**`, `azure-pipelines.yml` | `docs/testing-and-integration-tests.md` |
 | `**/Services/WorkloadTemplateResolver.cs`, `**/Services/WorkloadResource*.cs` | `docs/workload-template-resolution.md` |
 <!-- <<< end generated: routing -->
