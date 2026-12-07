@@ -10,7 +10,10 @@
   same blueprint) and the role's data reach (only data that only this blueprint protects); standalone, legacy and
   foreign-identity accounts never take a grant, an unreadable plan changes no role. Grant and revoke are tenant events.
   `BlueprintUninstalled` and delete-only blueprint events now run the sweep. New `GET {tenantId}/v1/serviceAccount/roleGrants`;
-  health and rights analysis count granted roles as expected. Docs: `docs/blueprint-pipeline-role-grants.md`.
+  health and rights analysis count granted roles as expected. The controller binds the blueprint catalog sections
+  (`LocalFileSystemBlueprintCatalog`, `PrivateOctoGitHubBlueprints`, `PublicOctoGitHubBlueprints`) like the asset
+  repository, so it reads installed seeds from the same catalogs. Sample `samples/Blueprints/PipelineRoleGrantDemo`.
+  Docs: `docs/blueprint-pipeline-role-grants.md`.
 
 - **AB#10592** (security) — hub log lines never name the `sub`: `HubConnectionPrincipal.Describe` (adapter,
   adapter pool and operator hub filters) names connection, token kind, `client_id`, token tenant, roles and scopes;

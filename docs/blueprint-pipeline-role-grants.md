@@ -117,7 +117,22 @@ that run as the account - everyone who gets a granted role through the shared ac
 - The install preview does not yet list the grants and the accounts they would reach, and the deploy-time warning for
   a pipeline that cannot read a protected type is not part of this change (follow-up stories); the roleGrants endpoint
   and the rights analysis show both after install.
-- A revoke (`Enabled = false`) waits for the next reconcile trigger.
+- The seed check reads the installed blueprint from the controller's own blueprint catalogs. The controller binds the
+  same configuration sections as the asset repository (`LocalFileSystemBlueprintCatalog` with its cache under the
+  root, `PrivateOctoGitHubBlueprints`, `PublicOctoGitHubBlueprints`; `BlueprintCatalogConfigurationExtensions`), and
+  the octo-mesh chart renders the blueprint catalog variables for both services from the same values
+  (`services.assetRepository.blueprintCatalog`, octo-helm-core AB#6550). A seed the controller cannot read makes the
+  tenant's plan `Unreadable`: fail closed, no role change, one warning event.
+- **A running adapter sees a grant or a revoke at its next token refresh.** The Mesh Adapter caches the identity
+  (roles) of its pipeline service account until the token expires minus 60 s (`ServiceAccountTokenService`), so a
+  role the controller grants or revokes reaches pipeline reads at the latest after the token lifetime minus 60 s, at
+  once after an adapter restart (operator step to apply it immediately). The same holds for every other role change
+  of a service account today. Measured on the lane stack (2026-12-07): identity held the role 10 s after install, and
+  the route read 0 of 3 rows until the adapter restarted, because the adapter had cached the account's roles before
+  the install. A follow-up story lets the controller tell the adapter to drop its cached identity.
+- A revoke (`Enabled = false`) waits for the next reconcile trigger, then for the adapter token refresh above.
+- The adapter list and role list of a grant are writable through GraphQL like any attribute; a tenant-side edit makes
+  the grant `Ignored` (`DiffersFromSeed`) and revokes its roles, it never widens it.
 - `BlueprintGrantedRoleNames` is provenance only: the reconcile never grants from it. A tenant-side write to it can
   only change what health, rights analysis and the endpoint call "materialised", and the next pass that changes the
   granted set rewrites it.

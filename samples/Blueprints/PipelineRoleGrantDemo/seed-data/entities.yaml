@@ -1,6 +1,6 @@
 $schema: https://schemas.meshmakers.cloud/runtime-model.schema.json
 dependencies:
-  - Basic-2.4.0
+  - Basic-2.7.0
   - System.Communication-4.27.0
   - System.Identity-2.14.0
 # AB#6550 test fixture. rtIds 655000000000000000000101 - 655000000000000000000199 belong to this blueprint.
@@ -96,11 +96,22 @@ entities:
         value:
           - MeshAdapter
 
-  # --- A pipeline that reads the protected rows as the adapter's service account.
+  # --- A data flow with a pipeline that reads the protected rows as the adapter's service account
+  #     (deploy it with octo-cli -c DeployDataFlow -id 655000000000000000000130).
+  - rtId: '655000000000000000000130'
+    ckTypeId: System.Communication/DataFlow
+    rtWellKnownName: RoleGrantDemoFlow
+    attributes:
+      - id: System/Name
+        value: RoleGrantDemo
+
   - rtId: '655000000000000000000131'
     ckTypeId: System.Communication/Pipeline
     rtWellKnownName: RoleGrantDemoReadEmployees
     associations:
+      - roleId: System/ParentChild
+        targetRtId: '655000000000000000000130'
+        targetCkTypeId: System.Communication/DataFlow
       - roleId: System.Communication/Executes
         targetRtId: '670000000000000000000002'
         targetCkTypeId: System.Communication/Adapter
@@ -114,12 +125,21 @@ entities:
       - id: System.Communication/IsDebuggingEnabled
         value: false
       - id: System.Communication/PipelineDefinition
-        value: >-
+        value: |
           triggers:
             - type: FromHttpRequest@2
               method: GET
               path: /rolegrantdemo/employees
+            # ExecutePipeline (octo-cli -c ExecutePipeline) runs the same read without an HTTP caller.
+            - type: FromExecutePipelineCommand@1
           transformations:
+            # Read as the adapter's pipeline service account (default would be the caller), so the
+            # Enforce policy decides by the roles the grant gave the account. The route answers with
+            # the data context: { "employees": [...] }.
             - type: GetRtEntitiesByType@1
               ckTypeId: Basic/Employee
+              identity: ServiceAccount
               targetPath: $.employees
+            # Keeps the rows on the execution (GetLatestPipelineExecution) as evidence.
+            - type: SetPipelineExecutionResult@1
+              path: $.employees

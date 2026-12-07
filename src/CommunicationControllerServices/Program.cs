@@ -372,6 +372,8 @@ try
         // but no installation row is recorded, so Studio can't list the tenant's blueprints and
         // the per-startup auto-update can't detect "already applied at this version".
         .AddMongoBlueprintSupport();
+    // AB#6550: the role grant resolver reads installed seeds from the same catalogs the asset repository installs from.
+    builder.Services.AddBlueprintCatalogConfiguration(builder.Configuration);
 
     builder.Services.AddCkModelSystemCommunicationV4();
     // Auto-import System.Communication at its embedded version into every tenant on resolve (engine

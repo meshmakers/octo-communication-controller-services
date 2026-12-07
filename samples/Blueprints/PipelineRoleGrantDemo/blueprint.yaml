@@ -12,7 +12,7 @@ description: |
 # blueprint seeds the Mesh Adapter 670000000000000000000002, well-known name MeshAdapter, that the pipeline runs on).
 
 ckModelDependencies:
-  - Basic-[2.0,3.0)
+  - Basic-[2.7,3.0)
   - System.Communication-[4.27,5.0)
   - System.Identity-[2.14,4.0)
 
