@@ -348,6 +348,10 @@ internal class PipelineServiceAccountProvisioningService(
             }
         }
 
+        // AB#6550 (O3): the account of an adapter that was removed loses the roles a blueprint grant gave it. Works
+        // from the provenance alone (no grant, no seed), so an unreadable grant plan does not hold it back.
+        await RevokeGrantsOfRemovedAdaptersAsync(tenantId, adapters);
+
         // AB#8982: after the adapters, so their own clients exist as the impersonation actors the
         // standalone accounts declare (MayActAs). A blueprint ships these accounts without a client
         // id; until this ran, DeployDataFlow refused their pipelines.
@@ -1022,10 +1026,11 @@ internal class PipelineServiceAccountProvisioningService(
     }
 
     /// <summary>
-    /// AB#6550: stores the roles this pass materialised because of a grant on the account (runtime state, survives a
-    /// restart) and writes one tenant event per role granted or revoked since the last pass. Nothing is written when the
-    /// set is unchanged - a re-apply or a second reconcile adds no event. The identity side audits the role edge itself
-    /// (<c>IClientRoleStore</c>).
+    /// AB#6550: stores the roles this pass materialised because of a grant on the account, with the blueprint (id and
+    /// version) of every role (runtime state, survives a restart), and writes one tenant event per role granted or
+    /// revoked since the last pass. A revoke event names the blueprint from the stored sources, so it does so also when
+    /// the grant itself is gone (uninstall). Nothing is written when roles and sources are unchanged - a re-apply or a
+    /// second reconcile adds no event. The identity side audits the role edge itself (<c>IClientRoleStore</c>).
     /// </summary>
     private async Task RecordGrantProvenanceAsync(string tenantId, RtServiceAccountConfiguration? existing,
         OctoObjectId serviceAccountRtId, string clientId, RtAdapter adapter, IReadOnlyList<string> grantedRoles,
@@ -1033,9 +1038,35 @@ internal class PipelineServiceAccountProvisioningService(
     {
         var previous = PipelineRoleGrantResolver.Strings(
             existing?.GetAttributeValueOrDefault(nameof(RtServiceAccountConfiguration.BlueprintGrantedRoleNames)));
+        var previousSources = PipelineRoleGrantProvenance.Parse(PipelineRoleGrantResolver.Strings(
+            existing?.GetAttributeValueOrDefault(nameof(RtServiceAccountConfiguration.BlueprintGrantSources))));
+        var adapterRtId = adapter.RtId.ToString();
+
+        var sources = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
+        foreach (var role in grantedRoles)
+        {
+            var blueprints = plan.Grants
+                .Where(g => g.State == PipelineRoleGrantEvaluator.ActiveState && g.Blueprint != null &&
+                            g.GrantedRoles.Contains(role, StringComparer.Ordinal) &&
+                            g.ReachedAdapterRtIds.Contains(adapterRtId, StringComparer.Ordinal))
+                .Select(g => g.Blueprint!)
+                .ToList();
+            if (blueprints.Count == 0 && previousSources.TryGetValue(role, out var kept))
+            {
+                // A role held while the seed of its grant cannot be read keeps the blueprint it came from.
+                blueprints.AddRange(kept);
+            }
+
+            sources[role] = new SortedSet<string>(blueprints, StringComparer.Ordinal);
+        }
+
         var added = grantedRoles.Except(previous, StringComparer.Ordinal).ToList();
         var removed = previous.Except(grantedRoles, StringComparer.Ordinal).ToList();
-        if (added.Count == 0 && removed.Count == 0)
+        var formattedSources = PipelineRoleGrantProvenance.Format(sources);
+        var previousFormatted = PipelineRoleGrantProvenance.Format(previousSources
+            .Where(kvp => previous.Contains(kvp.Key, StringComparer.Ordinal))
+            .ToDictionary(kvp => kvp.Key, kvp => kvp.Value, StringComparer.Ordinal));
+        if (added.Count == 0 && removed.Count == 0 && formattedSources.SequenceEqual(previousFormatted))
         {
             return;
         }
@@ -1043,7 +1074,7 @@ internal class PipelineServiceAccountProvisioningService(
         try
         {
             await communicationRepository.SetBlueprintGrantedRoleNamesAsync(tenantId, serviceAccountRtId,
-                grantedRoles.Order(StringComparer.Ordinal).ToList());
+                grantedRoles.Order(StringComparer.Ordinal).ToList(), formattedSources);
         }
         catch (Exception e)
         {
@@ -1055,27 +1086,121 @@ internal class PipelineServiceAccountProvisioningService(
             return;
         }
 
-        var adapterName = adapter.Name ?? adapter.RtId.ToString();
+        var adapterName = adapter.Name ?? adapterRtId;
         foreach (var role in added)
         {
-            var sources = plan.Grants
+            var grantSources = plan.Grants
                 .Where(g => g.State == PipelineRoleGrantEvaluator.ActiveState &&
                             g.GrantedRoles.Contains(role, StringComparer.Ordinal) &&
-                            g.ReachedAdapterRtIds.Contains(adapter.RtId.ToString(), StringComparer.Ordinal))
+                            g.ReachedAdapterRtIds.Contains(adapterRtId, StringComparer.Ordinal))
                 .Select(g => $"'{g.Blueprint}' (grant '{GrantLabel(g)}')")
                 .ToList();
             await StoreGrantEventAsync(tenantId, RtEventLevelsEnum.Information,
                 $"Role '{role}' granted to pipeline service account client '{clientId}' of adapter '{adapterName}' " +
-                $"(source: blueprint grant, blueprint {string.Join(", ", sources)}).", adapter.ToRtEntityId());
+                $"(source: blueprint grant, blueprint {string.Join(", ", grantSources)}).", adapter.ToRtEntityId());
         }
 
         foreach (var role in removed)
         {
             await StoreGrantEventAsync(tenantId, RtEventLevelsEnum.Information,
-                $"Role '{role}' revoked from pipeline service account client '{clientId}' of adapter '{adapterName}' " +
-                "(source: blueprint grant): no active blueprint grant names it any more (uninstalled, disabled, " +
-                "updated or refused). A role the account declares in AssignedRoleNames stays.", adapter.ToRtEntityId());
+                RevokeEventMessage(role, clientId, $"of adapter '{adapterName}'", previousSources,
+                    "no active blueprint grant names it any more (uninstalled, disabled, updated or refused)"),
+                adapter.ToRtEntityId());
         }
+    }
+
+    /// <summary>AB#6550: the text of a revoke event, naming the blueprint(s) the stored provenance recorded for the role.</summary>
+    internal static string RevokeEventMessage(string role, string clientId, string owner,
+        IReadOnlyDictionary<string, SortedSet<string>> previousSources, string why)
+    {
+        var blueprints = previousSources.TryGetValue(role, out var set) && set.Count > 0
+            ? $"blueprint {string.Join(", ", set.Select(b => $"'{b}'"))}"
+            : "blueprint not recorded";
+        return $"Role '{role}' revoked from pipeline service account client '{clientId}' {owner} " +
+               $"(source: blueprint grant, {blueprints}): {why}. A role the account declares in AssignedRoleNames stays.";
+    }
+
+    /// <summary>
+    /// AB#6550 (O3): the own account of an adapter that no longer exists keeps its client and configuration (adapter
+    /// removal does not delete them), so the roles a blueprint grant gave it are taken away here: identity receives the
+    /// account's declaration alone (no secret, so the client's current one stays and nothing is re-keyed), the
+    /// provenance is cleared and every role gets a revoke event with the blueprint from the provenance. No seed is read.
+    /// Only a declarative account that holds blueprint-granted roles and is linked to no adapter is touched; a failure
+    /// is logged and retried by the next sweep.
+    /// </summary>
+    private async Task RevokeGrantsOfRemovedAdaptersAsync(string tenantId, IReadOnlyCollection<RtAdapter> adapters)
+    {
+        IReadOnlyCollection<RtServiceAccountConfiguration> configurations;
+        try
+        {
+            configurations = await communicationRepository.GetServiceAccountsAsync(tenantId);
+        }
+        catch (Exception e)
+        {
+            Logger.Warn(e, "[{TenantId}] Revoke of the grants of removed adapters skipped: account lookup failed",
+                tenantId);
+            return;
+        }
+
+        var adapterIds = adapters.Select(a => a.RtId.ToString()).ToHashSet(StringComparer.Ordinal);
+        foreach (var configuration in configurations)
+        {
+            var held = PipelineRoleGrantResolver.Strings(
+                configuration.GetAttributeValueOrDefault(nameof(RtServiceAccountConfiguration.BlueprintGrantedRoleNames)));
+            var ownerRtId = OwnerRtIdOfAdapterAccount(configuration.RtWellKnownName);
+            if (held.Count == 0 || configuration.AssignedRoleNames == null || ownerRtId == null ||
+                adapterIds.Contains(ownerRtId) || TargetsForeignIdentity(tenantId, configuration))
+            {
+                continue;
+            }
+
+            try
+            {
+                if (await communicationRepository.GetAdapterForServiceAccountAsync(tenantId, configuration.RtId) != null)
+                {
+                    continue; // still linked: the adapter path reconciles it
+                }
+
+                var clientId = ReadAttribute(configuration, nameof(RtServiceAccountConfiguration.ClientId)) ??
+                               $"{ClientIdPrefix}{ownerRtId}";
+                await SendIdentityClientAsync(tenantId, $"Pipeline service account of removed adapter {ownerRtId}",
+                    clientId, secret: null, EffectiveRoleNames(configuration.AssignedRoleNames),
+                    configuration.AllowDelegation ?? true, mayActAsClientIds: null);
+                await communicationRepository.SetBlueprintGrantedRoleNamesAsync(tenantId, configuration.RtId, [], []);
+
+                var previousSources = PipelineRoleGrantProvenance.Parse(PipelineRoleGrantResolver.Strings(
+                    configuration.GetAttributeValueOrDefault(nameof(RtServiceAccountConfiguration.BlueprintGrantSources))));
+                foreach (var role in held)
+                {
+                    await StoreGrantEventAsync(tenantId, RtEventLevelsEnum.Information,
+                        RevokeEventMessage(role, clientId, $"of removed adapter '{ownerRtId}'", previousSources,
+                            "the adapter no longer exists"),
+                        configuration.ToRtEntityId());
+                }
+            }
+            catch (Exception e)
+            {
+                Logger.Warn(e,
+                    "[{TenantId}] Could not revoke the blueprint-granted roles of the account of removed adapter '{AdapterRtId}'; the next sweep retries",
+                    tenantId, ownerRtId);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The adapter rtId an adapter-bound account's deterministic well-known name
+    /// (<c>pipeline-service-account-&lt;adapterRtId&gt;</c>) carries; <c>null</c> for any other name.
+    /// </summary>
+    internal static string? OwnerRtIdOfAdapterAccount(string? wellKnownName)
+    {
+        const string prefix = "pipeline-service-account-";
+        if (wellKnownName == null || !wellKnownName.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var id = wellKnownName[prefix.Length..];
+        return OctoObjectId.TryParse(id, out _) ? id : null;
     }
 
     private async Task StoreGrantEventAsync(string tenantId, RtEventLevelsEnum level, string message,

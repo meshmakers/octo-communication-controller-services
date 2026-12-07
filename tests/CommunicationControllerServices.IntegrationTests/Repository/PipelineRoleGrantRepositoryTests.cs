@@ -83,7 +83,8 @@ public class PipelineRoleGrantRepositoryTests(CommunicationControllerFixture fix
             new RtEntityId(SystemCommunicationCkIds.RtCkAdapterTypeId, adapter.RtId), serviceAccount,
             isNewEntity: true);
 
-        await repository.SetBlueprintGrantedRoleNamesAsync(fixture.TestTenantId, serviceAccount.RtId, ["ShopReader"]);
+        await repository.SetBlueprintGrantedRoleNamesAsync(fixture.TestTenantId, serviceAccount.RtId, ["ShopReader"],
+            ["ShopReader=Shop-1.0.0"]);
         var granted = await repository.GetServiceAccountForAdapterAsync(fixture.TestTenantId, adapter.RtId);
 
         granted.Should().NotBeNull();
@@ -94,7 +95,7 @@ public class PipelineRoleGrantRepositoryTests(CommunicationControllerFixture fix
         fixture.GetService<ISecretAttributeProtector>().Unprotect(granted.ClientSecret!).Should().Be("grant-secret");
 
         // Revoke of every granted role: an empty list, still nothing else touched.
-        await repository.SetBlueprintGrantedRoleNamesAsync(fixture.TestTenantId, serviceAccount.RtId, []);
+        await repository.SetBlueprintGrantedRoleNamesAsync(fixture.TestTenantId, serviceAccount.RtId, [], []);
         var revoked = await repository.GetServiceAccountForAdapterAsync(fixture.TestTenantId, adapter.RtId);
         PipelineRoleGrantResolver.Strings(revoked!.GetAttributeValueOrDefault(
             nameof(RtServiceAccountConfiguration.BlueprintGrantedRoleNames))).Should().BeEmpty();

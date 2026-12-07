@@ -10,6 +10,7 @@ _Required bump level: minor._
 - Enum 'PipelineRoleGrantScope-1' added (ListedAdapters = 0, AllAdapters = 1) _(minor)_
 - Attributes 'GrantedRoleNames-1', 'GrantScope-1', 'AdapterReferences-1' (SeedOwned) added _(minor)_
 - Attribute 'BlueprintGrantedRoleNames-1' (RuntimeState) added, optional on 'ServiceAccountConfiguration-1' _(minor)_
+- Attribute 'BlueprintGrantSources-1' (RuntimeState) added, optional on 'ServiceAccountConfiguration-1' _(minor)_
 
 AB#6550 (Feature AB#5701): a blueprint declares with a `PipelineRoleGrant` which of its own roles the pipeline service
 accounts of adapters need. The communication controller materialises them on declarative adapter accounts after it

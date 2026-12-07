@@ -130,7 +130,8 @@ internal class PipelineRoleGrantReconcileTests
         await Assert.That(SentClient().AssignedRoleNames).IsEquivalentTo(new[]
             { CommonConstants.CommunicationManagementRole, CommonConstants.StreamDataReaderRole, ShopRole });
         await _communicationRepository.Received(1).SetBlueprintGrantedRoleNamesAsync(TenantId, account.RtId,
-            Arg.Is<IReadOnlyList<string>>(l => l.SequenceEqual(new[] { ShopRole })));
+            Arg.Is<IReadOnlyList<string>>(l => l.SequenceEqual(new[] { ShopRole })),
+            Arg.Is<IReadOnlyList<string>>(l => l.SequenceEqual(new[] { ShopRole + "=Shop-1.0.0" })));
         var granted = StoredEventMessages(RtEventLevelsEnum.Information);
         await Assert.That(granted.Count).IsEqualTo(1);
         await Assert.That(granted[0]).Contains($"Role '{ShopRole}' granted").And.Contains("Shop-1.0.0")
@@ -141,14 +142,18 @@ internal class PipelineRoleGrantReconcileTests
     public async Task UnchangedGrant_WritesNoProvenanceAndNoEvent()
     {
         var adapter = RtEntityCreator.CreateAdapter();
-        ArrangeAccount(adapter, sa => sa.BlueprintGrantedRoleNames = new AttributeStringValueList([ShopRole]));
+        ArrangeAccount(adapter, sa =>
+        {
+            sa.BlueprintGrantedRoleNames = new AttributeStringValueList([ShopRole]);
+            sa.BlueprintGrantSources = new AttributeStringValueList([$"{ShopRole}=Shop-1.0.0"]);
+        });
         _grantResolver.ResolveAsync(TenantId).Returns(PlanGranting(adapter, ShopRole));
 
         await _sut.ReconcileAdapterAsync(TenantId, adapter, ServiceAccountReconcileContext.System);
 
         using var _ = Assert.Multiple();
         await _communicationRepository.DidNotReceiveWithAnyArgs()
-            .SetBlueprintGrantedRoleNamesAsync(default!, default!, default!);
+            .SetBlueprintGrantedRoleNamesAsync(default!, default!, default!, default!);
         await _communicationRepository.DidNotReceiveWithAnyArgs().SavePipelineServiceAccountAsync(
             default!, default!, default!, default);
         await Assert.That(StoredEventMessages(RtEventLevelsEnum.Information)).IsEmpty();
@@ -170,7 +175,7 @@ internal class PipelineRoleGrantReconcileTests
         await Assert.That(SentClient().AssignedRoleNames).IsEquivalentTo(new[]
             { CommonConstants.CommunicationManagementRole, CommonConstants.StreamDataReaderRole });
         await _communicationRepository.Received(1).SetBlueprintGrantedRoleNamesAsync(TenantId, account.RtId,
-            Arg.Is<IReadOnlyList<string>>(l => l.Count == 0));
+            Arg.Is<IReadOnlyList<string>>(l => l.Count == 0), Arg.Any<IReadOnlyList<string>>());
         await Assert.That(StoredEventMessages(RtEventLevelsEnum.Information).Single())
             .Contains($"Role '{ShopRole}' revoked");
     }
@@ -209,7 +214,7 @@ internal class PipelineRoleGrantReconcileTests
         await Assert.That(SentClient().AssignedRoleNames).IsEquivalentTo(new[]
             { CommonConstants.CommunicationManagementRole, CommonConstants.StreamDataReaderRole });
         await _communicationRepository.Received(1).SetBlueprintGrantedRoleNamesAsync(TenantId, account.RtId,
-            Arg.Is<IReadOnlyList<string>>(l => l.Count == 0));
+            Arg.Is<IReadOnlyList<string>>(l => l.Count == 0), Arg.Any<IReadOnlyList<string>>());
         await Assert.That(StoredEventMessages(RtEventLevelsEnum.Information).Single())
             .Contains($"Role '{ShopRole}' revoked");
     }
@@ -236,7 +241,7 @@ internal class PipelineRoleGrantReconcileTests
             CommonConstants.CommunicationManagementRole, "OpsReader", CommonConstants.StreamDataReaderRole, ShopRole
         });
         await _communicationRepository.DidNotReceiveWithAnyArgs()
-            .SetBlueprintGrantedRoleNamesAsync(default!, default!, default!);
+            .SetBlueprintGrantedRoleNamesAsync(default!, default!, default!, default!);
         await Assert.That(StoredEventMessages(RtEventLevelsEnum.Information)).IsEmpty();
         await Assert.That(StoredEventMessages(RtEventLevelsEnum.Warning).Single())
             .Contains("grants nothing this pass").And.Contains("could not be read");
@@ -272,7 +277,7 @@ internal class PipelineRoleGrantReconcileTests
         using var _ = Assert.Multiple();
         await Assert.That(SentClient().AssignedRoleNames!).DoesNotContain(ShopRole);
         await _communicationRepository.Received(1).SetBlueprintGrantedRoleNamesAsync(TenantId, account.RtId,
-            Arg.Is<IReadOnlyList<string>>(l => l.Count == 0));
+            Arg.Is<IReadOnlyList<string>>(l => l.Count == 0), Arg.Any<IReadOnlyList<string>>());
         await Assert.That(StoredEventMessages(RtEventLevelsEnum.Information).Single())
             .Contains($"Role '{ShopRole}' revoked");
     }
@@ -374,7 +379,7 @@ internal class PipelineRoleGrantReconcileTests
         // null on the wire: identity adds nothing and removes nothing.
         await Assert.That(SentClient().AssignedRoleNames).IsNull();
         await _communicationRepository.DidNotReceiveWithAnyArgs()
-            .SetBlueprintGrantedRoleNamesAsync(default!, default!, default!);
+            .SetBlueprintGrantedRoleNamesAsync(default!, default!, default!, default!);
         await Assert.That(StoredEventMessages(RtEventLevelsEnum.Warning).Single())
             .Contains("changed no role").And.Contains("roles could not be read");
     }
@@ -393,7 +398,7 @@ internal class PipelineRoleGrantReconcileTests
         await Assert.That(SentClient().AssignedRoleNames).IsNull();
         await _grantResolver.DidNotReceiveWithAnyArgs().ResolveAsync(default!);
         await _communicationRepository.DidNotReceiveWithAnyArgs()
-            .SetBlueprintGrantedRoleNamesAsync(default!, default!, default!);
+            .SetBlueprintGrantedRoleNamesAsync(default!, default!, default!, default!);
     }
 
     [Test]
@@ -448,5 +453,181 @@ internal class PipelineRoleGrantReconcileTests
         await _grantResolver.DidNotReceiveWithAnyArgs().ResolveAsync(default!);
         await Assert.That(SentClient().AssignedRoleNames).IsEquivalentTo(new[]
             { CommonConstants.CommunicationManagementRole, CommonConstants.StreamDataReaderRole });
+    }
+
+    // ---------------------------------------------------------------- F3: revoke events name the blueprint
+
+    [Test]
+    public async Task Revoke_AfterUninstall_NamesTheBlueprintFromTheStoredSources()
+    {
+        // The grant is gone (uninstall): only the provenance knows which blueprint gave the role.
+        var adapter = RtEntityCreator.CreateAdapter();
+        var account = ArrangeAccount(adapter, sa =>
+        {
+            sa.BlueprintGrantedRoleNames = new AttributeStringValueList([ShopRole]);
+            sa.BlueprintGrantSources = new AttributeStringValueList([$"{ShopRole}=Shop-1.0.0"]);
+        });
+        _grantResolver.ResolveAsync(TenantId).Returns(PipelineRoleGrantPlan.Empty);
+
+        await _sut.ReconcileAdapterAsync(TenantId, adapter, ServiceAccountReconcileContext.System);
+
+        using var _ = Assert.Multiple();
+        await _communicationRepository.Received(1).SetBlueprintGrantedRoleNamesAsync(TenantId, account.RtId,
+            Arg.Is<IReadOnlyList<string>>(l => l.Count == 0), Arg.Is<IReadOnlyList<string>>(l => l.Count == 0));
+        await Assert.That(StoredEventMessages(RtEventLevelsEnum.Information).Single())
+            .Contains($"Role '{ShopRole}' revoked").And.Contains("blueprint 'Shop-1.0.0'");
+    }
+
+    [Test]
+    public async Task Revoke_OfAProvenanceWithoutSources_SaysTheBlueprintIsNotRecorded()
+    {
+        var adapter = RtEntityCreator.CreateAdapter();
+        ArrangeAccount(adapter, sa => sa.BlueprintGrantedRoleNames = new AttributeStringValueList([ShopRole]));
+        _grantResolver.ResolveAsync(TenantId).Returns(PipelineRoleGrantPlan.Empty);
+
+        await _sut.ReconcileAdapterAsync(TenantId, adapter, ServiceAccountReconcileContext.System);
+
+        await Assert.That(StoredEventMessages(RtEventLevelsEnum.Information).Single())
+            .Contains("blueprint not recorded");
+    }
+
+    [Test]
+    public async Task UpdateThatKeepsTheRole_StoresTheNewBlueprintVersion_WithoutAnEvent()
+    {
+        var adapter = RtEntityCreator.CreateAdapter();
+        var account = ArrangeAccount(adapter, sa =>
+        {
+            sa.BlueprintGrantedRoleNames = new AttributeStringValueList([ShopRole]);
+            sa.BlueprintGrantSources = new AttributeStringValueList([$"{ShopRole}=Shop-0.9.0"]);
+        });
+        _grantResolver.ResolveAsync(TenantId).Returns(PlanGranting(adapter, ShopRole));
+
+        await _sut.ReconcileAdapterAsync(TenantId, adapter, ServiceAccountReconcileContext.System);
+
+        using var _ = Assert.Multiple();
+        await _communicationRepository.Received(1).SetBlueprintGrantedRoleNamesAsync(TenantId, account.RtId,
+            Arg.Is<IReadOnlyList<string>>(l => l.SequenceEqual(new[] { ShopRole })),
+            Arg.Is<IReadOnlyList<string>>(l => l.SequenceEqual(new[] { ShopRole + "=Shop-1.0.0" })));
+        await Assert.That(StoredEventMessages(RtEventLevelsEnum.Information)).IsEmpty();
+    }
+
+    [Test]
+    public async Task UnchangedRolesAndSources_WriteNothing()
+    {
+        var adapter = RtEntityCreator.CreateAdapter();
+        ArrangeAccount(adapter, sa =>
+        {
+            sa.BlueprintGrantedRoleNames = new AttributeStringValueList([ShopRole]);
+            sa.BlueprintGrantSources = new AttributeStringValueList([$"{ShopRole}=Shop-1.0.0"]);
+        });
+        _grantResolver.ResolveAsync(TenantId).Returns(PlanGranting(adapter, ShopRole));
+
+        await _sut.ReconcileAdapterAsync(TenantId, adapter, ServiceAccountReconcileContext.System);
+
+        await _communicationRepository.DidNotReceiveWithAnyArgs()
+            .SetBlueprintGrantedRoleNamesAsync(default!, default!, default!, default!);
+    }
+
+    [Test]
+    public async Task Provenance_RoundTripsAndSkipsMalformedEntries()
+    {
+        var parsed = PipelineRoleGrantProvenance.Parse(["B=App-1.0.0", "A=App-1.0.0", "A=Other-2.0.0", "broken", "=x", "y="]);
+
+        await Assert.That(PipelineRoleGrantProvenance.Format(parsed))
+            .IsEquivalentTo(new[] { "A=App-1.0.0", "A=Other-2.0.0", "B=App-1.0.0" });
+    }
+
+    // ---------------------------------------------------------------- O3: removed adapter loses its granted roles
+
+    private RtServiceAccountConfiguration OrphanAccount(OctoObjectId removedAdapterRtId)
+    {
+        var configuration = new RtServiceAccountConfiguration
+        {
+            RtId = OctoObjectId.GenerateNewId(),
+            CkTypeId = SystemCommunicationCkIds.RtCkServiceAccountConfigurationTypeId,
+            RtWellKnownName = PipelineServiceAccountProvisioningService.BuildWellKnownName(removedAdapterRtId),
+            ClientId = PipelineServiceAccountProvisioningService.BuildClientId(removedAdapterRtId),
+            ClientSecret = SecretTestValues.Stored(ExistingSecret),
+            AssignedRoleNames = new AttributeStringValueList([CommonConstants.CommunicationManagementRole]),
+            AllowDelegation = true,
+            BlueprintGrantedRoleNames = new AttributeStringValueList([ShopRole]),
+            BlueprintGrantSources = new AttributeStringValueList([$"{ShopRole}=Shop-1.0.0"])
+        };
+        _communicationRepository.GetAdapterForServiceAccountAsync(TenantId, configuration.RtId)
+            .Returns((RtAdapter?)null);
+        return configuration;
+    }
+
+    [Test]
+    public async Task Sweep_AccountOfARemovedAdapter_LosesItsGrantedRolesWithoutASecretOnTheWire()
+    {
+        var removedAdapterRtId = OctoObjectId.GenerateNewId();
+        var orphan = OrphanAccount(removedAdapterRtId);
+        _communicationRepository.GetAdaptersAsync(TenantId).Returns([]);
+        _communicationRepository.GetServiceAccountsAsync(TenantId).Returns([orphan]);
+        _grantResolver.ResolveAsync(TenantId).Returns(PipelineRoleGrantPlan.Empty);
+
+        await _sut.EnsureTenantProvisionedAsync(TenantId);
+
+        using var _ = Assert.Multiple();
+        var client = SentClient();
+        await Assert.That(client.ClientId).IsEqualTo(orphan.ClientId);
+        await Assert.That(client.AssignedRoleNames).IsEquivalentTo(new[]
+            { CommonConstants.CommunicationManagementRole, CommonConstants.StreamDataReaderRole });
+        await Assert.That(client.ClientSecret).IsNull();
+        await _communicationRepository.Received(1).SetBlueprintGrantedRoleNamesAsync(TenantId, orphan.RtId,
+            Arg.Is<IReadOnlyList<string>>(l => l.Count == 0), Arg.Is<IReadOnlyList<string>>(l => l.Count == 0));
+        await Assert.That(StoredEventMessages(RtEventLevelsEnum.Information).Single())
+            .Contains($"Role '{ShopRole}' revoked").And.Contains($"removed adapter '{removedAdapterRtId}'")
+            .And.Contains("blueprint 'Shop-1.0.0'");
+    }
+
+    [Test]
+    public async Task Sweep_AccountStillLinkedToAnAdapter_IsNotTreatedAsRemoved()
+    {
+        var removedAdapterRtId = OctoObjectId.GenerateNewId();
+        var orphan = OrphanAccount(removedAdapterRtId);
+        _communicationRepository.GetAdapterForServiceAccountAsync(TenantId, orphan.RtId)
+            .Returns(RtEntityCreator.CreateAdapter());
+        _communicationRepository.GetAdaptersAsync(TenantId).Returns([]);
+        _communicationRepository.GetServiceAccountsAsync(TenantId).Returns([orphan]);
+        _grantResolver.ResolveAsync(TenantId).Returns(PipelineRoleGrantPlan.Empty);
+
+        await _sut.EnsureTenantProvisionedAsync(TenantId);
+
+        await _communicationRepository.DidNotReceiveWithAnyArgs()
+            .SetBlueprintGrantedRoleNamesAsync(default!, default!, default!, default!);
+        await Assert.That(StoredEventMessages(RtEventLevelsEnum.Information)).IsEmpty();
+    }
+
+    [Test]
+    public async Task Sweep_AccountWithoutProvenanceOrForAStandaloneName_IsLeftAlone()
+    {
+        var removed = OrphanAccount(OctoObjectId.GenerateNewId());
+        removed.BlueprintGrantedRoleNames = new AttributeStringValueList([]);
+        var standalone = OrphanAccount(OctoObjectId.GenerateNewId());
+        standalone.RtWellKnownName = "shop-dedicated-account";
+        _communicationRepository.GetAdaptersAsync(TenantId).Returns([]);
+        _communicationRepository.GetServiceAccountsAsync(TenantId).Returns([removed, standalone]);
+        _grantResolver.ResolveAsync(TenantId).Returns(PipelineRoleGrantPlan.Empty);
+
+        await _sut.EnsureTenantProvisionedAsync(TenantId);
+
+        await _communicationRepository.DidNotReceiveWithAnyArgs()
+            .SetBlueprintGrantedRoleNamesAsync(default!, default!, default!, default!);
+    }
+
+    [Test]
+    public async Task OwnerRtIdOfAdapterAccount_ReadsOnlyTheDeterministicName()
+    {
+        var id = OctoObjectId.GenerateNewId();
+        using var _ = Assert.Multiple();
+        await Assert.That(PipelineServiceAccountProvisioningService.OwnerRtIdOfAdapterAccount(
+            PipelineServiceAccountProvisioningService.BuildWellKnownName(id))).IsEqualTo(id.ToString());
+        await Assert.That(PipelineServiceAccountProvisioningService.OwnerRtIdOfAdapterAccount("pipeline-service-account-x"))
+            .IsNull();
+        await Assert.That(PipelineServiceAccountProvisioningService.OwnerRtIdOfAdapterAccount("shop-dedicated-account"))
+            .IsNull();
+        await Assert.That(PipelineServiceAccountProvisioningService.OwnerRtIdOfAdapterAccount(null)).IsNull();
     }
 }

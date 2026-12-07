@@ -98,12 +98,29 @@ The tenant sweep resolves the plan once (`EnsureTenantProvisionedAsync`); a sing
 manual reconcile, retry) resolves it itself. A user-initiated pass without `UserManagement` changes no role (AB#5111
 gate, unchanged).
 
-After the identity command the reconcile compares the granted set with `BlueprintGrantedRoleNames`; only on a change
-it writes the attribute (`SetBlueprintGrantedRoleNamesAsync`, partial update, the secret is untouched) and stores one
-`Information` event per role granted ("source: blueprint grant", blueprint and grant named, client id, adapter) or
-revoked. An unchanged pass writes nothing and stores no event, so install, re-apply and a second reconcile are
+After the identity command the reconcile compares the granted set with `BlueprintGrantedRoleNames` and the blueprint
+of every role with `BlueprintGrantSources` (entries `<role>=<blueprint id and version>`, `PipelineRoleGrantProvenance`);
+only on a change it writes both attributes (`SetBlueprintGrantedRoleNamesAsync`, partial update, the secret is
+untouched) and stores one `Information` event per role granted ("source: blueprint grant", blueprint id and version,
+grant, client id, adapter) or revoked (the same, with the blueprint read from `BlueprintGrantSources`, so an uninstall
+whose grant is already erased still names it; "blueprint not recorded" for a provenance written before the sources
+existed). An update that keeps a role but changes the blueprint version rewrites the sources without an event. An unchanged pass writes nothing and stores no event, so install, re-apply and a second reconcile are
 idempotent. The identity side audits the role edge itself (`IClientRoleStore`). A sweep stores one warning per
 refused role and per unmatched adapter reference.
+
+**Removed adapter.** Removing an adapter leaves its own pipeline service account and identity client behind. The tenant
+sweep (`RevokeGrantsOfRemovedAdaptersAsync`) finds every declarative account with blueprint-granted roles whose
+deterministic name (`pipeline-service-account-<adapterRtId>`) names no adapter of the tenant and that no adapter links:
+identity receives the account's declaration alone (no secret on the wire, so the client keeps its secret and nothing is
+re-keyed), the provenance is cleared and every role gets a revoke event ("of removed adapter '<rtId>'", blueprint from
+`BlueprintGrantSources`). No grant and no seed is read. Deleting the orphaned account and client stays an operator step
+(pre-existing adapter lifecycle).
+
+**Install time (asset repository).** The asset repository's seed guard (`BlueprintPipelineRoleGrantSeedGuard`) refuses
+a grant that names a platform role (the engine's shared `BlueprintPlatformRoleNames`, the list this evaluator uses too),
+a role the same seed does not declare (`ForeignRole`: another blueprint's role, a role of the tenant) or a name the seed
+declares twice, with an error naming the role; nothing is installed. An adapter reference that matches no adapter of
+the tenant is a warning of the install and update result. The rules below are checked again on every pass.
 
 ### Triggers
 
@@ -163,6 +180,16 @@ that run as the account - everyone who gets a granted role through the shared ac
   provenance can then keep such a role on the account. This is bounded by the writers of `ServiceAccountConfiguration`
   (CommunicationManagement, TenantManagement), who can already declare any non-platform role in `AssignedRoleNames`.
 - An unreadable seed writes its warning event on every reconcile pass and sweep until the seed is readable again.
+- **Another blueprint can revoke a grant (availability, fail closed).** A blueprint that seeds a role with the same name
+  (`AmbiguousRole`) or a data policy on the same, a base or a derived type of the role's data reach (`ForeignData`) makes
+  the grant refuse that role on the next pass, and the accounts lose it until that blueprint is uninstalled. Installing a
+  blueprint needs `DataModelManagement`; no role is ever granted by this lever, only taken away.
+- Refused-grant warnings (refused role, unmatched adapter reference) repeat on every sweep while the grant stays as it is.
+- Identity accepts a seeded role whose `NormalizedName` duplicates a platform role (AB#10699, Core). The grant refuses
+  such a role at install (asset repository) and on every pass (`InconsistentRole` / `PlatformRole`); the identity-side
+  fix is that Bug's.
+- The `pipeline-service-account-<rtId>` account and client of a removed adapter stay (only the granted roles go); see
+  "Removed adapter".
 
 ### Tests
 
@@ -171,5 +198,8 @@ A6 on base and derived types, scope, disable, determinism), `PipelineRoleGrantRe
 duplicate attributes, A6 through the CK cache in both directions and unknown types, unreadable seed or reads A10,
 scope values),
 `PipelineRoleGrantReconcileTests` (union, provenance and events, idempotence, revoke, sweep resolves once, A9-A12,
-standalone accounts), `Consumers/BlueprintAppliedConsumerTests` (delete-only and uninstall sweep),
+standalone accounts, revoke events with the blueprint from the sources, removed adapters),
+integration `Services/PipelineRoleGrantEndToEndTests` (real MongoDB with the published System.Identity model: install
+the seed entities, reconcile, the roles sent to identity, second reconcile unchanged, uninstall, removal and revoke
+event), `Consumers/BlueprintAppliedConsumerTests` (delete-only and uninstall sweep),
 `Services/ServiceAccountHealthTests` (granted roles expected / missing).

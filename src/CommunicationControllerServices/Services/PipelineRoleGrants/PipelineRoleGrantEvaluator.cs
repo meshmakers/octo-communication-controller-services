@@ -1,3 +1,4 @@
+using Meshmakers.Octo.Runtime.Contracts.Blueprints;
 using Meshmakers.Octo.Runtime.Contracts.DataPermissions;
 
 namespace Meshmakers.Octo.Backend.CommunicationControllerServices.Services.PipelineRoleGrants;
@@ -187,18 +188,11 @@ internal static class PipelineRoleGrantEvaluator
     public const string IgnoredState = "Ignored";
 
     /// <summary>
-    ///     Built-in roles of the platform (the identity service's bootstrap seed) plus the administrator role. A grant can
-    ///     never hand one of them out, whatever entity carries the name. Kept in sync with the bootstrap seed; the
-    ///     own-blueprint rule below refuses them anyway, this list is the second wall.
+    ///     The platform roles a grant can never hand out, whatever entity carries the name: the engine's shared
+    ///     <see cref="BlueprintPlatformRoleNames" />, the same list the asset repository's seed guard refuses at install.
+    ///     The own-blueprint rule below refuses them anyway, this list is the second wall.
     /// </summary>
-    internal static readonly IReadOnlySet<string> PlatformRoleNames = new HashSet<string>(
-    [
-        "TenantAdmin", "TenantManagement", "UserManagement", "CommunicationManagement", "Development",
-        "AdminPanelManagement", "BotManagement", "DashboardManagement", "DashboardViewer", "ReportingManagement",
-        "ReportingViewer", "DataModelManagement", "StreamDataAdmin", "StreamDataWriter", "StreamDataReader",
-        "SecretManagement", "FileManagement", "FileViewer", "AiBudgetAdmin", "ClientProvisioning",
-        "WorkloadDeployment", "BlueprintManagement"
-    ], StringComparer.OrdinalIgnoreCase);
+    internal static IReadOnlySet<string> PlatformRoleNames => BlueprintPlatformRoleNames.All;
 
     public static PipelineRoleGrantPlan Evaluate(PipelineRoleGrantInputs inputs)
     {

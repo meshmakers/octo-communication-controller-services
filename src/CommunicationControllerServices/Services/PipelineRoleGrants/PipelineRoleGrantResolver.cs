@@ -1,4 +1,3 @@
-using System.Collections;
 using System.Text.Json;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Repository;
 using Meshmakers.Octo.ConstructionKit.Contracts;
@@ -291,21 +290,11 @@ internal sealed class PipelineRoleGrantResolver(
         };
     }
 
-    /// <summary>A string array attribute value as a list (blank entries dropped, entries trimmed).</summary>
-    internal static IReadOnlyList<string> Strings(object? value)
-    {
-        IEnumerable<string?> items = value switch
-        {
-            null => [],
-            string text => [text],
-            JsonElement { ValueKind: JsonValueKind.Array } json => json.EnumerateArray().Select(e =>
-                e.ValueKind == JsonValueKind.String ? e.GetString() : e.ToString()),
-            JsonElement json => [json.ToString()],
-            IEnumerable enumerable => enumerable.Cast<object?>().Select(o => o?.ToString()),
-            _ => [value.ToString()]
-        };
-        return items.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s!.Trim()).ToList();
-    }
+    /// <summary>
+    ///     A string array attribute value as a list (blank entries dropped, entries trimmed): the engine's shared
+    ///     <see cref="BlueprintSeedElementIds.ReadStrings" />, the same reading the asset repository's seed guard uses.
+    /// </summary>
+    internal static IReadOnlyList<string> Strings(object? value) => BlueprintSeedElementIds.ReadStrings(value);
 
     private static object? SeedAttribute(RtEntityTcDto entity, string attributeName)
     {

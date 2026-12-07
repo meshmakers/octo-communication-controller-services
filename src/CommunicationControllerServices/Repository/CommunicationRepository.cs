@@ -4860,7 +4860,7 @@ internal class CommunicationRepository : ICommunicationRepository
 
     /// <inheritdoc />
     public async Task SetBlueprintGrantedRoleNamesAsync(string tenantId, OctoObjectId serviceAccountRtId,
-        IReadOnlyList<string> roleNames)
+        IReadOnlyList<string> roleNames, IReadOnlyList<string> sources)
     {
         var tenantRepository = await _systemContext.FindTenantRepositoryAsync(tenantId);
 
@@ -4869,13 +4869,14 @@ internal class CommunicationRepository : ICommunicationRepository
         {
             session.StartTransaction();
 
-            // Partial update: only the provenance attribute is set on the entity, so nothing else (the secret
+            // Partial update: only the two provenance attributes are set on the entity, so nothing else (the secret
             // included) is written.
             var serviceAccount = new RtServiceAccountConfiguration
             {
                 RtId = serviceAccountRtId,
                 CkTypeId = SystemCommunicationCkIds.RtCkServiceAccountConfigurationTypeId,
-                BlueprintGrantedRoleNames = new AttributeStringValueList(roleNames.ToList())
+                BlueprintGrantedRoleNames = new AttributeStringValueList(roleNames.ToList()),
+                BlueprintGrantSources = new AttributeStringValueList(sources.ToList())
             };
 
             var entityUpdateInfoList = new List<EntityUpdateInfo<RtServiceAccountConfiguration>>

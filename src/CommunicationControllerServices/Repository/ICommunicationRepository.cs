@@ -1170,12 +1170,13 @@ public interface ICommunicationRepository
     Task<IReadOnlyCollection<RtPipelineRoleGrant>> GetPipelineRoleGrantsAsync(string tenantId);
 
     /// <summary>
-    /// AB#6550: writes only the runtime-state attribute <c>BlueprintGrantedRoleNames</c> of a
-    /// <c>ServiceAccountConfiguration</c> - the provenance of the roles the last reconcile materialised because of a
-    /// blueprint grant. No other attribute (secret included) is touched.
+    /// AB#6550: writes only the runtime-state attributes <c>BlueprintGrantedRoleNames</c> and
+    /// <c>BlueprintGrantSources</c> of a <c>ServiceAccountConfiguration</c> - the provenance of the roles the last
+    /// reconcile materialised because of a blueprint grant, and per role the blueprint (id and version) whose grant gave
+    /// it (<c>&lt;role&gt;=&lt;blueprint&gt;</c>). No other attribute (secret included) is touched.
     /// </summary>
     Task SetBlueprintGrantedRoleNamesAsync(string tenantId, OctoObjectId serviceAccountRtId,
-        IReadOnlyList<string> roleNames);
+        IReadOnlyList<string> roleNames, IReadOnlyList<string> sources);
 
     #endregion
 }

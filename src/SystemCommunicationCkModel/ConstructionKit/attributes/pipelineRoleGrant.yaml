@@ -23,3 +23,7 @@ attributes:
     valueType: StringArray
     ownership: RuntimeState
     description: 'Written by the communication controller only: the roles the last reconcile materialised on this account because of a PipelineRoleGrant. Used to report grants and revokes as events and to tell blueprint-granted roles from declared ones in health and rights analysis. Not author configuration.'
+  - id: BlueprintGrantSources
+    valueType: StringArray
+    ownership: RuntimeState
+    description: 'Written by the communication controller only: for every role in BlueprintGrantedRoleNames the blueprint (id and version) whose grant gave it, one entry ''<role>=<blueprint>'' per pair. Lets a revoke event name the blueprint after the grant itself is gone (uninstall, removed adapter). Not author configuration.'

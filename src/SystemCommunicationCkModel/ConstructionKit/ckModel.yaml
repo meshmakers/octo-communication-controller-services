@@ -1,7 +1,7 @@
 $schema: https://schemas.meshmakers.cloud/construction-kit-meta.schema.json
 # 4.27.0 adds the type PipelineRoleGrant, the enum PipelineRoleGrantScope and the attributes
 # GrantedRoleNames, GrantScope, AdapterReferences (seed-owned) and ServiceAccountConfiguration.BlueprintGrantedRoleNames
-# (runtime state, written by the controller) - additive, a Minor against 4.26.0. A blueprint declares with a
+# and BlueprintGrantSources (runtime state, written by the controller) - additive, a Minor against 4.26.0. A blueprint declares with a
 # PipelineRoleGrant which of its own roles the adapters' pipeline service accounts need. No access changes, so the
 # acknowledgements of 4.26.0 are dropped (valid for one release only).
 # 4.26.0 (AB#9894) widens DeployableWorkload.SetChartVersion-1 and Deploy-1 (inherited by Adapter,
