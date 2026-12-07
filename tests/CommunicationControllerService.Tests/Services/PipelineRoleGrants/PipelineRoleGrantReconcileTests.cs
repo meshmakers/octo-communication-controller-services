@@ -175,6 +175,86 @@ internal class PipelineRoleGrantReconcileTests
             .Contains($"Role '{ShopRole}' revoked");
     }
 
+    // ---------------------------------------------------------------- catalog outage: never grant, never block a revoke
+
+    private static PipelineRoleGrantPlan PlanWithGrant(RtAdapter adapter, string[] roles, bool enabled,
+        PipelineRoleGrantSeedMatch seedMatch) =>
+        PipelineRoleGrantEvaluator.Evaluate(new PipelineRoleGrantInputs(
+            [
+                new PipelineRoleGrantInput("6a0e00000000000000000b01", "shop-grant", "Shop-1.0.0", roles, false,
+                    [adapter.RtId.ToString()], enabled, seedMatch)
+            ],
+            new Dictionary<string, string> { ["Shop"] = "Shop-1.0.0" },
+            roles.Select((r, i) => new PipelineRoleGrantRoleInput($"6a0e0000000000000000c0{i}", r, r.ToUpperInvariant(),
+                r, "Shop-1.0.0")).ToList(),
+            new Dictionary<string, IReadOnlyCollection<string>>(),
+            [],
+            [new PipelineRoleGrantAdapterInput(adapter.RtId.ToString(), null)],
+            new Dictionary<string, IReadOnlyCollection<string>>()));
+
+    [Test]
+    public async Task CatalogUnreadable_DisabledGrant_RevokesTheRoleAndRecordsIt()
+    {
+        // The tenant disabled the grant while the blueprint catalog is down. The resolver does not read the seed of a
+        // disabled grant (NotChecked), so the revoke works from the provenance alone.
+        var adapter = RtEntityCreator.CreateAdapter();
+        var account = ArrangeAccount(adapter,
+            sa => sa.BlueprintGrantedRoleNames = new AttributeStringValueList([ShopRole]));
+        _grantResolver.ResolveAsync(TenantId).Returns(PlanWithGrant(adapter, [ShopRole], enabled: false,
+            PipelineRoleGrantSeedMatch.NotChecked));
+
+        await _sut.ReconcileAdapterAsync(TenantId, adapter, ServiceAccountReconcileContext.System);
+
+        using var _ = Assert.Multiple();
+        await Assert.That(SentClient().AssignedRoleNames).IsEquivalentTo(new[]
+            { CommonConstants.CommunicationManagementRole, CommonConstants.StreamDataReaderRole });
+        await _communicationRepository.Received(1).SetBlueprintGrantedRoleNamesAsync(TenantId, account.RtId,
+            Arg.Is<IReadOnlyList<string>>(l => l.Count == 0));
+        await Assert.That(StoredEventMessages(RtEventLevelsEnum.Information).Single())
+            .Contains($"Role '{ShopRole}' revoked");
+    }
+
+    [Test]
+    public async Task CatalogUnreadable_EnabledGrant_GrantsNothingAndRevokesNothing()
+    {
+        // The grant is enabled but its installed seed cannot be read: the role the account already holds from it
+        // stays, a role the grant names but never granted is not added, and the declared roles stay as declared.
+        var adapter = RtEntityCreator.CreateAdapter();
+        ArrangeAccount(adapter, sa =>
+        {
+            sa.AssignedRoleNames = new AttributeStringValueList([CommonConstants.CommunicationManagementRole, "OpsReader"]);
+            sa.BlueprintGrantedRoleNames = new AttributeStringValueList([ShopRole]);
+        });
+        _grantResolver.ResolveAsync(TenantId).Returns(PlanWithGrant(adapter, [ShopRole, "ShopWriter"], enabled: true,
+            PipelineRoleGrantSeedMatch.SeedUnreadable));
+
+        await _sut.ReconcileAdapterAsync(TenantId, adapter, ServiceAccountReconcileContext.System);
+
+        using var _ = Assert.Multiple();
+        await Assert.That(SentClient().AssignedRoleNames).IsEquivalentTo(new[]
+        {
+            CommonConstants.CommunicationManagementRole, "OpsReader", CommonConstants.StreamDataReaderRole, ShopRole
+        });
+        await _communicationRepository.DidNotReceiveWithAnyArgs()
+            .SetBlueprintGrantedRoleNamesAsync(default!, default!, default!);
+        await Assert.That(StoredEventMessages(RtEventLevelsEnum.Information)).IsEmpty();
+        await Assert.That(StoredEventMessages(RtEventLevelsEnum.Warning).Single())
+            .Contains("grants nothing this pass").And.Contains("could not be read");
+    }
+
+    [Test]
+    public async Task CatalogUnreadable_EnabledGrant_NeverAddsARoleTheAccountDoesNotHold()
+    {
+        var adapter = RtEntityCreator.CreateAdapter();
+        ArrangeAccount(adapter);
+        _grantResolver.ResolveAsync(TenantId).Returns(PlanWithGrant(adapter, [ShopRole], enabled: true,
+            PipelineRoleGrantSeedMatch.SeedUnreadable));
+
+        await _sut.ReconcileAdapterAsync(TenantId, adapter, ServiceAccountReconcileContext.System);
+
+        await Assert.That(SentClient().AssignedRoleNames!).DoesNotContain(ShopRole);
+    }
+
     [Test]
     public async Task GrantedRoleAlsoDeclared_StaysOnTheWireAfterTheGrantIsGone()
     {

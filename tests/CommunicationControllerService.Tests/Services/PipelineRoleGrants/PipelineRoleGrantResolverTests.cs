@@ -222,8 +222,10 @@ internal class PipelineRoleGrantResolverTests
     }
 
     [Test]
-    public async Task A10_UnreadableSeed_MakesThePlanUnreadable()
+    public async Task UnreadableSeed_EnabledGrant_GrantsNothingAndOnlyHoldsItsRoles()
     {
+        // A catalog outage: the grant is judged SeedUnreadable, grants nothing, and names the roles the reconcile may
+        // keep where the account already holds them. The plan stays readable, so other grants and revokes still work.
         _repository.GetPipelineRoleGrantsAsync(TenantId).Returns([TenantGrant([RoleName])]);
         _blueprintService.ReadSeedEntitiesAsync(TenantId, Installed, Arg.Any<CancellationToken>())
             .Returns((IReadOnlyList<RtEntityTcDto>?)null);
@@ -231,8 +233,27 @@ internal class PipelineRoleGrantResolverTests
         var plan = await _sut.ResolveAsync(TenantId);
 
         using var _ = Assert.Multiple();
-        await Assert.That(plan.IsReadable).IsFalse();
-        await Assert.That(plan.Failure!).Contains(Installed.FullName);
+        await Assert.That(plan.IsReadable).IsTrue();
+        await Assert.That(plan.Grants.Single().IgnoredReason).IsEqualTo("SeedUnreadable");
+        await Assert.That(plan.RolesFor(AdapterRtId.ToString())).IsEmpty();
+        await Assert.That(plan.HeldRolesFor(AdapterRtId.ToString())).IsEquivalentTo([RoleName]);
+    }
+
+    [Test]
+    public async Task DisabledGrant_IsJudgedWithoutReadingItsSeed()
+    {
+        // A revoke must never wait for the catalog: the seed of a disabled grant is not read at all.
+        _repository.GetPipelineRoleGrantsAsync(TenantId).Returns([TenantGrant([RoleName], enabled: false)]);
+        _blueprintService.ReadSeedEntitiesAsync(TenantId, Installed, Arg.Any<CancellationToken>())
+            .Returns((IReadOnlyList<RtEntityTcDto>?)null);
+
+        var plan = await _sut.ResolveAsync(TenantId);
+
+        using var _ = Assert.Multiple();
+        await Assert.That(plan.IsReadable).IsTrue();
+        await Assert.That(plan.Grants.Single().State).IsEqualTo(PipelineRoleGrantEvaluator.DisabledState);
+        await Assert.That(plan.HeldRolesFor(AdapterRtId.ToString())).IsEmpty();
+        await _blueprintService.DidNotReceiveWithAnyArgs().ReadSeedEntitiesAsync(default!, default!, default);
     }
 
     [Test]

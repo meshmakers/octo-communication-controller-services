@@ -267,6 +267,34 @@ internal class PipelineRoleGrantEvaluatorTests
         await Assert.That(plan.Grants.Single().IgnoredReason).IsEqualTo(reason);
     }
 
+    [Test]
+    [Arguments(PipelineRoleGrantSeedMatch.NotChecked)]
+    [Arguments(PipelineRoleGrantSeedMatch.SeedUnreadable)]
+    [Arguments(PipelineRoleGrantSeedMatch.DiffersFromSeed)]
+    public async Task DisabledGrant_IsDisabledWhateverItsSeed_AndHoldsNothing(PipelineRoleGrantSeedMatch seed)
+    {
+        // A revoke never depends on the seed: the reconcile removes the role from the provenance alone.
+        var plan = PipelineRoleGrantEvaluator.Evaluate(Inputs([Grant(["ShopReader"], allAdapters: true, enabled: false,
+            seed: seed)]));
+
+        using var _ = Assert.Multiple();
+        await Assert.That(plan.Grants.Single().State).IsEqualTo(PipelineRoleGrantEvaluator.DisabledState);
+        await Assert.That(plan.RolesFor(AdapterA)).IsEmpty();
+        await Assert.That(plan.HeldRolesFor(AdapterA)).IsEmpty();
+    }
+
+    [Test]
+    public async Task EnabledGrantWithUnreadableSeed_GrantsNothing_AndHoldsItsRolesForTheReachedAdapters()
+    {
+        var plan = PipelineRoleGrantEvaluator.Evaluate(Inputs([Grant(["ShopReader"], adapters: ["mesh-adapter"],
+            seed: PipelineRoleGrantSeedMatch.SeedUnreadable)]));
+
+        using var _ = Assert.Multiple();
+        await Assert.That(plan.RolesFor(AdapterA)).IsEmpty();
+        await Assert.That(plan.HeldRolesFor(AdapterA)).IsEquivalentTo(["ShopReader"]);
+        await Assert.That(plan.HeldRolesFor(AdapterB)).IsEmpty();
+    }
+
     // ---------------------------------------------------------------- abuse cases: data reach
 
     [Test]

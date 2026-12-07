@@ -31,7 +31,8 @@ public sealed record PipelineRoleGrantReportDto(
 /// <param name="IgnoredReason">
 ///     <c>NoBlueprintSource</c>, <c>PlatformBlueprint</c>, <c>BlueprintNotInstalled</c>, <c>NotInInstalledSeed</c>,
 ///     <c>DiffersFromSeed</c> (a tenant-side edit), <c>AmbiguousSeed</c> (the seed sets an attribute twice),
-///     <c>SeedUnreadable</c>; <c>null</c> otherwise.
+///     <c>SeedUnreadable</c> (an enabled grant whose installed seed cannot be read: grants nothing, keeps the roles the
+///     accounts already hold from it); <c>null</c> otherwise.
 /// </param>
 /// <param name="GrantedRoles">Roles of the grant that are handed out.</param>
 /// <param name="RefusedRoles">Roles of the grant that are not handed out, with the reason code and message.</param>

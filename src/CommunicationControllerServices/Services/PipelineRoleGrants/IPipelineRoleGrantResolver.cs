@@ -9,9 +9,10 @@ internal interface IPipelineRoleGrantResolver
 {
     /// <summary>
     ///     Resolves the plan of a tenant. Never throws: a tenant without grants gets
-    ///     <see cref="PipelineRoleGrantPlan.Empty" />; any read that fails (grants, roles, policies, installations, the
-    ///     seed of an installed blueprint that declares a grant) gives <see cref="PipelineRoleGrantPlan.Unreadable" />, on
-    ///     which the reconcile changes no role at all (fail closed).
+    ///     <see cref="PipelineRoleGrantPlan.Empty" />; a read of grants, roles, policies or installations that fails gives
+    ///     <see cref="PipelineRoleGrantPlan.Unreadable" />, on which the reconcile changes no role at all. The seed of an
+    ///     installed blueprint is read only for enabled grants; one that cannot be read makes those grants
+    ///     <c>SeedUnreadable</c> (nothing granted, their roles held), so it never grants and never blocks a revoke.
     /// </summary>
     /// <param name="tenantId">Tenant identifier.</param>
     /// <param name="cancellationToken">Cancellation token.</param>

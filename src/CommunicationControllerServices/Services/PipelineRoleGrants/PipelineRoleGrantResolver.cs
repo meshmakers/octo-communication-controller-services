@@ -73,6 +73,14 @@ internal sealed class PipelineRoleGrantResolver(
                     continue;
                 }
 
+                if (!input.Enabled)
+                {
+                    // A disabled grant grants nothing whatever its seed says, so its revoke needs no seed read (a
+                    // catalog outage must never block a revoke).
+                    grants.Add(input);
+                    continue;
+                }
+
                 if (!seeds.TryGetValue(blueprintName, out var seed))
                 {
                     seed = await blueprintService.ReadSeedEntitiesAsync(tenantId, blueprintId, cancellationToken);
@@ -81,13 +89,14 @@ internal sealed class PipelineRoleGrantResolver(
 
                 if (seed == null)
                 {
-                    // Fail closed both ways: an unreadable seed must neither grant nor revoke (a catalog outage would
-                    // otherwise take the roles away from every pipeline).
+                    // An unreadable seed never grants. The grant is judged SeedUnreadable: the reconcile adds none of
+                    // its roles and keeps only those the accounts already hold from it, so a catalog outage neither
+                    // grants nor takes the roles away from running pipelines; every other grant is judged as usual.
                     Logger.Warn(
-                        "[{TenantId}] The seed of installed blueprint '{BlueprintId}' could not be read; pipeline role grants are not evaluated this pass",
+                        "[{TenantId}] The seed of installed blueprint '{BlueprintId}' could not be read; its enabled pipeline role grants grant nothing this pass",
                         tenantId, blueprintId.FullName);
-                    return PipelineRoleGrantPlan.Unreadable(
-                        $"The seed of installed blueprint '{blueprintId.FullName}' could not be read from its catalog.");
+                    grants.Add(input with { SeedMatch = PipelineRoleGrantSeedMatch.SeedUnreadable });
+                    continue;
                 }
 
                 grants.Add(input with { SeedMatch = MatchSeed(input, seed) });

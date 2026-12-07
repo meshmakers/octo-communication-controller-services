@@ -94,24 +94,31 @@ internal sealed record PipelineRoleGrantStatus(
 
 /// <summary>
 ///     The result of one evaluation: per adapter the roles its own pipeline service account receives because of a grant,
-///     and the status of every grant. <see cref="IsReadable" /> <c>false</c> means the grants could not be judged: the
-///     reconcile then changes no role at all (fail closed both ways - nothing granted, nothing removed).
+///     the roles it may keep while the seed of their grant cannot be read, and the status of every grant.
+///     <see cref="IsReadable" /> <c>false</c> means the grants themselves could not be read: the reconcile then changes no
+///     role at all (nothing granted, nothing removed).
 /// </summary>
 internal sealed class PipelineRoleGrantPlan
 {
+    private static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> None =
+        new Dictionary<string, IReadOnlyList<string>>();
+
     private readonly IReadOnlyDictionary<string, IReadOnlyList<string>> _rolesByAdapter;
+    private readonly IReadOnlyDictionary<string, IReadOnlyList<string>> _heldRolesByAdapter;
 
     private PipelineRoleGrantPlan(bool isReadable, string? failure, IReadOnlyList<PipelineRoleGrantStatus> grants,
-        IReadOnlyDictionary<string, IReadOnlyList<string>> rolesByAdapter)
+        IReadOnlyDictionary<string, IReadOnlyList<string>> rolesByAdapter,
+        IReadOnlyDictionary<string, IReadOnlyList<string>> heldRolesByAdapter)
     {
         IsReadable = isReadable;
         Failure = failure;
         Grants = grants;
         _rolesByAdapter = rolesByAdapter;
+        _heldRolesByAdapter = heldRolesByAdapter;
     }
 
     /// <summary>A plan without any grant (tenant has none).</summary>
-    public static PipelineRoleGrantPlan Empty { get; } = new(true, null, [], new Dictionary<string, IReadOnlyList<string>>());
+    public static PipelineRoleGrantPlan Empty { get; } = new(true, null, [], None, None);
 
     /// <summary>Whether the grants could be read and judged.</summary>
     public bool IsReadable { get; }
@@ -126,13 +133,22 @@ internal sealed class PipelineRoleGrantPlan
     public IReadOnlyList<string> RolesFor(string adapterRtId) =>
         _rolesByAdapter.TryGetValue(adapterRtId, out var roles) ? roles : [];
 
+    /// <summary>
+    ///     The role names an enabled grant whose installed seed cannot be read this pass names for the adapter. The
+    ///     reconcile never adds one of them; it only keeps one the account already holds from a blueprint grant
+    ///     (provenance), so a catalog outage neither grants nor revokes. A disabled, deleted or uninstalled grant holds
+    ///     nothing: its revoke needs no seed.
+    /// </summary>
+    public IReadOnlyList<string> HeldRolesFor(string adapterRtId) =>
+        _heldRolesByAdapter.TryGetValue(adapterRtId, out var roles) ? roles : [];
+
     /// <summary>A plan that could not be judged.</summary>
-    public static PipelineRoleGrantPlan Unreadable(string failure) =>
-        new(false, failure, [], new Dictionary<string, IReadOnlyList<string>>());
+    public static PipelineRoleGrantPlan Unreadable(string failure) => new(false, failure, [], None, None);
 
     internal static PipelineRoleGrantPlan Create(IReadOnlyList<PipelineRoleGrantStatus> grants,
-        IReadOnlyDictionary<string, IReadOnlyList<string>> rolesByAdapter) =>
-        new(true, null, grants, rolesByAdapter);
+        IReadOnlyDictionary<string, IReadOnlyList<string>> rolesByAdapter,
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? heldRolesByAdapter = null) =>
+        new(true, null, grants, rolesByAdapter, heldRolesByAdapter ?? None);
 }
 
 /// <summary>
@@ -141,7 +157,9 @@ internal sealed class PipelineRoleGrantPlan
 ///     pass, not only at install):
 ///     <list type="number">
 ///         <item>The grant is enabled, carries a blueprint source, its blueprint is installed and is not a platform
-///             (<c>System</c>, <c>System.*</c>) blueprint, and the entity equals what that blueprint's seed declares.</item>
+///             (<c>System</c>, <c>System.*</c>) blueprint, and the entity equals what that blueprint's seed declares. A
+///             disabled grant is judged without its seed (it grants nothing); an enabled grant whose seed cannot be read
+///             grants nothing and only holds the roles the accounts already have from it.</item>
 ///         <item>Each role name resolves to exactly one role entity (name and normalized name, without case) whose
 ///             normalized name is the upper-case form of its own name (identity resolves the name sent by normalized
 ///             name only); neither its name nor its well-known name is a platform role name, and its own blueprint
@@ -184,11 +202,12 @@ internal static class PipelineRoleGrantEvaluator
     {
         var statuses = new List<PipelineRoleGrantStatus>();
         var rolesByAdapter = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
+        var heldByAdapter = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
 
         foreach (var grant in inputs.Grants.OrderBy(g => g.RtId, StringComparer.Ordinal))
         {
             var blueprintName = BlueprintName(grant.BlueprintSource);
-            var ignored = IgnoredReason(grant, blueprintName, inputs.InstalledBlueprintsByName);
+            var ignored = SourceIgnoredReason(blueprintName, inputs.InstalledBlueprintsByName);
             if (ignored != null)
             {
                 statuses.Add(new PipelineRoleGrantStatus(grant.RtId, grant.WellKnownName, grant.BlueprintSource,
@@ -198,10 +217,29 @@ internal static class PipelineRoleGrantEvaluator
 
             var (reached, unmatched) = ReachedAdapters(grant, inputs.Adapters);
 
+            // A revoke never depends on the seed: a disabled grant grants nothing, whatever its seed says.
             if (!grant.Enabled)
             {
                 statuses.Add(new PipelineRoleGrantStatus(grant.RtId, grant.WellKnownName, grant.BlueprintSource,
                     grant.AllAdapters, false, DisabledState, null, [], [], reached, unmatched));
+                continue;
+            }
+
+            ignored = SeedIgnoredReason(grant.SeedMatch);
+            if (ignored != null)
+            {
+                if (grant.SeedMatch == PipelineRoleGrantSeedMatch.SeedUnreadable)
+                {
+                    // Neither grant nor revoke on a catalog outage: the reconcile keeps these names only where the
+                    // account already holds them from a blueprint grant.
+                    foreach (var adapterRtId in reached)
+                    {
+                        AddAll(heldByAdapter, adapterRtId, grant.RoleNames.Select(r => r.Trim()).Where(r => r.Length > 0));
+                    }
+                }
+
+                statuses.Add(new PipelineRoleGrantStatus(grant.RtId, grant.WellKnownName, grant.BlueprintSource,
+                    grant.AllAdapters, true, IgnoredState, ignored, [], [], reached, unmatched));
                 continue;
             }
 
@@ -222,26 +260,32 @@ internal static class PipelineRoleGrantEvaluator
 
             foreach (var adapterRtId in reached)
             {
-                if (!rolesByAdapter.TryGetValue(adapterRtId, out var set))
-                {
-                    set = new SortedSet<string>(StringComparer.Ordinal);
-                    rolesByAdapter[adapterRtId] = set;
-                }
-
-                set.UnionWith(granted);
+                AddAll(rolesByAdapter, adapterRtId, granted);
             }
 
             statuses.Add(new PipelineRoleGrantStatus(grant.RtId, grant.WellKnownName, grant.BlueprintSource,
                 grant.AllAdapters, true, ActiveState, null, granted, refused, reached, unmatched));
         }
 
-        return PipelineRoleGrantPlan.Create(statuses,
-            rolesByAdapter.ToDictionary(kvp => kvp.Key, kvp => (IReadOnlyList<string>)kvp.Value.ToList(),
-                StringComparer.Ordinal));
+        return PipelineRoleGrantPlan.Create(statuses, Freeze(rolesByAdapter), Freeze(heldByAdapter));
     }
 
-    private static string? IgnoredReason(PipelineRoleGrantInput grant, string? blueprintName,
-        IReadOnlyDictionary<string, string> installed)
+    private static void AddAll(Dictionary<string, SortedSet<string>> byAdapter, string adapterRtId,
+        IEnumerable<string> roles)
+    {
+        if (!byAdapter.TryGetValue(adapterRtId, out var set))
+        {
+            set = new SortedSet<string>(StringComparer.Ordinal);
+            byAdapter[adapterRtId] = set;
+        }
+
+        set.UnionWith(roles);
+    }
+
+    private static Dictionary<string, IReadOnlyList<string>> Freeze(Dictionary<string, SortedSet<string>> byAdapter) =>
+        byAdapter.ToDictionary(kvp => kvp.Key, kvp => (IReadOnlyList<string>)kvp.Value.ToList(), StringComparer.Ordinal);
+
+    private static string? SourceIgnoredReason(string? blueprintName, IReadOnlyDictionary<string, string> installed)
     {
         if (blueprintName == null)
         {
@@ -253,12 +297,12 @@ internal static class PipelineRoleGrantEvaluator
             return "PlatformBlueprint";
         }
 
-        if (!installed.ContainsKey(blueprintName))
-        {
-            return "BlueprintNotInstalled";
-        }
+        return installed.ContainsKey(blueprintName) ? null : "BlueprintNotInstalled";
+    }
 
-        return grant.SeedMatch switch
+    private static string? SeedIgnoredReason(PipelineRoleGrantSeedMatch seedMatch)
+    {
+        return seedMatch switch
         {
             PipelineRoleGrantSeedMatch.Matches => null,
             PipelineRoleGrantSeedMatch.NotInSeed => "NotInInstalledSeed",

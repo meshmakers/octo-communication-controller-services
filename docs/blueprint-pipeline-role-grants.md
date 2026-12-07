@@ -72,9 +72,16 @@ Example seed entity:
 4. **Inside the tenant:** only adapters of the tenant (all, or the listed ones; an unmatched reference is reported);
    only the adapter's **own, declarative** account with its own issuer and tenant. Standalone (`Uses`-linked) accounts,
    legacy accounts (no `AssignedRoleNames`) and accounts naming another installation or tenant never take a grant.
-5. **Fail closed:** if grants, roles, policies, installations or the seed of an installed blueprint that is the source
-   of a grant cannot be read, the plan is `Unreadable` and the pass sends `AssignedRoleNames = null` - identity adds
-   nothing and removes nothing - plus one warning event.
+5. **Fail closed - an unreadable input never grants, and never blocks a revoke:**
+   - If grants, roles, policies or installations cannot be read, the plan is `Unreadable` and the pass sends
+     `AssignedRoleNames = null` - identity adds nothing and removes nothing - plus one warning event.
+   - The seed of an installed blueprint is read only for **enabled** grants. A disabled grant (`Enabled = false`), a
+     deleted grant and a grant of an uninstalled blueprint are revoked from the provenance on the account
+     (`BlueprintGrantedRoleNames`) without any seed read, so a catalog outage never delays a revoke.
+   - An enabled grant whose seed cannot be read is `Ignored` (`SeedUnreadable`) and grants nothing. Its role names are
+     *held* (`PipelineRoleGrantPlan.HeldRolesFor`): the reconcile keeps such a role only where the account already holds
+     it from a blueprint grant, so the outage neither adds nor takes away a role; declared and baseline roles are
+     unaffected, every other grant of the tenant is judged as usual, and one warning event names the grant.
 6. **Never more than identity allows:** the bus path still passes identity's `DeclaredRolePolicy`.
 
 ### Reconcile
@@ -131,8 +138,9 @@ that run as the account - everyone who gets a granted role through the shared ac
   same configuration sections as the asset repository (`LocalFileSystemBlueprintCatalog` with its cache under the
   root, `PrivateOctoGitHubBlueprints`, `PublicOctoGitHubBlueprints`; `BlueprintCatalogConfigurationExtensions`), and
   the octo-mesh chart renders the blueprint catalog variables for both services from the same values
-  (`services.assetRepository.blueprintCatalog`, octo-helm-core AB#6550). A seed the controller cannot read makes the
-  tenant's plan `Unreadable`: fail closed, no role change, one warning event.
+  (`services.assetRepository.blueprintCatalog`, octo-helm-core AB#6550). A seed the controller cannot read makes its
+  enabled grants `SeedUnreadable` (nothing granted, roles already granted held, one warning event); a disabled grant is
+  still revoked.
 - **A running adapter sees a grant or a revoke at its next token refresh.** The Mesh Adapter caches the identity
   (roles) of its pipeline service account until the token expires minus 60 s (`ServiceAccountTokenService`), so a
   role the controller grants or revokes reaches pipeline reads at the latest after the token lifetime minus 60 s, at

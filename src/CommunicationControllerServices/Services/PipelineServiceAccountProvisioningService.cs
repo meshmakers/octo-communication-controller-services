@@ -796,7 +796,7 @@ internal class PipelineServiceAccountProvisioningService(
                     }
                     else
                     {
-                        grantedRoles = plan.RolesFor(grantTarget.Adapter.RtId.ToString());
+                        grantedRoles = GrantedRolesWithHeld(plan, grantTarget.Adapter.RtId.ToString(), existing);
                         appliedPlan = plan;
                         rolesToMaterialize = declared.Concat(grantedRoles).Distinct(StringComparer.Ordinal).ToArray();
                     }
@@ -926,12 +926,33 @@ internal class PipelineServiceAccountProvisioningService(
         }
 
         var plan = await roleGrantResolver.ResolveAsync(tenantId);
-        if (!plan.IsReadable && reportUnreadable)
+        if (reportUnreadable)
         {
-            await StoreGrantEventAsync(tenantId, RtEventLevelsEnum.Warning, UnreadablePlanMessage(plan));
+            if (!plan.IsReadable)
+            {
+                await StoreGrantEventAsync(tenantId, RtEventLevelsEnum.Warning, UnreadablePlanMessage(plan));
+            }
+
+            await ReportUnreadableSeedsAsync(tenantId, plan);
         }
 
         return plan;
+    }
+
+    /// <summary>
+    /// AB#6550: one warning per enabled grant whose installed seed could not be read: it grants nothing this pass, and
+    /// the roles the accounts already hold from it stay until the seed can be read again.
+    /// </summary>
+    private async Task ReportUnreadableSeedsAsync(string tenantId, PipelineRoleGrantPlan plan)
+    {
+        foreach (var grant in plan.Grants.Where(g => g.IgnoredReason == "SeedUnreadable"))
+        {
+            await StoreGrantEventAsync(tenantId, RtEventLevelsEnum.Warning,
+                $"Blueprint role grant '{GrantLabel(grant)}' of blueprint '{grant.Blueprint}' grants nothing this pass: the " +
+                "installed blueprint's seed could not be read from its catalog. The roles the pipeline service accounts " +
+                "already hold from it stay; disabling the grant (Enabled = false) or uninstalling the blueprint still " +
+                "revokes them.");
+        }
     }
 
     private static string UnreadablePlanMessage(PipelineRoleGrantPlan plan)
@@ -955,6 +976,8 @@ internal class PipelineServiceAccountProvisioningService(
             return;
         }
 
+        await ReportUnreadableSeedsAsync(tenantId, plan);
+
         foreach (var grant in plan.Grants.Where(g => g.State == PipelineRoleGrantEvaluator.ActiveState))
         {
             foreach (var refusal in grant.RefusedRoles)
@@ -975,6 +998,28 @@ internal class PipelineServiceAccountProvisioningService(
     }
 
     private static string GrantLabel(PipelineRoleGrantStatus grant) => grant.WellKnownName ?? grant.RtId;
+
+    /// <summary>
+    /// AB#6550: the blueprint-granted roles of this pass - the roles of the active grants, plus the roles the account
+    /// already holds from a blueprint grant (provenance) that an enabled grant with an unreadable seed still names. An
+    /// unreadable seed never adds a role and never removes one; a disabled, deleted or uninstalled grant holds nothing,
+    /// so its revoke works from the provenance alone.
+    /// </summary>
+    internal static IReadOnlyList<string> GrantedRolesWithHeld(PipelineRoleGrantPlan plan, string adapterRtId,
+        RtServiceAccountConfiguration? existing)
+    {
+        var granted = plan.RolesFor(adapterRtId);
+        var held = plan.HeldRolesFor(adapterRtId);
+        if (held.Count == 0)
+        {
+            return granted;
+        }
+
+        var previous = PipelineRoleGrantResolver.Strings(
+            existing?.GetAttributeValueOrDefault(nameof(RtServiceAccountConfiguration.BlueprintGrantedRoleNames)));
+        var kept = previous.Where(p => held.Contains(p, StringComparer.OrdinalIgnoreCase));
+        return granted.Concat(kept).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
+    }
 
     /// <summary>
     /// AB#6550: stores the roles this pass materialised because of a grant on the account (runtime state, survives a
