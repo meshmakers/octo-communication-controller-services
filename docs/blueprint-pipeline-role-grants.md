@@ -78,10 +78,14 @@ Example seed entity:
    - The seed of an installed blueprint is read only for **enabled** grants. A disabled grant (`Enabled = false`), a
      deleted grant and a grant of an uninstalled blueprint are revoked from the provenance on the account
      (`BlueprintGrantedRoleNames`) without any seed read, so a catalog outage never delays a revoke.
-   - An enabled grant whose seed cannot be read is `Ignored` (`SeedUnreadable`) and grants nothing. Its role names are
-     *held* (`PipelineRoleGrantPlan.HeldRolesFor`): the reconcile keeps such a role only where the account already holds
-     it from a blueprint grant, so the outage neither adds nor takes away a role; declared and baseline roles are
-     unaffected, every other grant of the tenant is judged as usual, and one warning event names the grant.
+   - An enabled grant whose seed cannot be read is `Ignored` (`SeedUnreadable`) and grants nothing. Its role names that
+     pass every role rule of rule 2 and 3 (own role of **this grant's** blueprint, no platform role, data reach - no
+     seed needed) are *held* (`PipelineRoleGrantPlan.HeldRolesFor`): the reconcile keeps such a role only where the
+     account already holds it from a blueprint grant (provenance), so the outage neither adds nor takes away a role.
+     A role of another blueprint named by an unreadable grant is never held, so it cannot keep that blueprint's role
+     alive after its own grant was disabled or uninstalled. Declared and baseline roles are unaffected, every other
+     grant of the tenant is judged as usual, and a warning event names the grant on every pass while its seed stays
+     unreadable.
 6. **Never more than identity allows:** the bus path still passes identity's `DeclaredRolePolicy`.
 
 ### Reconcile
@@ -150,10 +154,15 @@ that run as the account - everyone who gets a granted role through the shared ac
   the install. A follow-up story lets the controller tell the adapter to drop its cached identity.
 - A revoke (`Enabled = false`) waits for the next reconcile trigger, then for the adapter token refresh above.
 - The adapter list and role list of a grant are writable through GraphQL like any attribute; a tenant-side edit makes
-  the grant `Ignored` (`DiffersFromSeed`) and revokes its roles, it never widens it.
-- `BlueprintGrantedRoleNames` is provenance only: the reconcile never grants from it. A tenant-side write to it can
-  only change what health, rights analysis and the endpoint call "materialised", and the next pass that changes the
-  granted set rewrites it.
+  the grant `Ignored` (`DiffersFromSeed`) and revokes its roles while its seed is readable. **While the seed is
+  unreadable** the edit is not detected: an enabled grant then holds the own roles of its blueprint it names, so an
+  edit can keep (never add) such a role on an account that already holds it from a grant, until the seed is readable.
+- `BlueprintGrantedRoleNames` (provenance) is normally only what health, rights analysis and the endpoint call
+  "materialised", and the next pass that changes the granted set rewrites it. **While a seed is unreadable** the
+  reconcile re-sends the provenance roles that an enabled grant of that seed holds: a tenant-side write to the
+  provenance can then keep such a role on the account. This is bounded by the writers of `ServiceAccountConfiguration`
+  (CommunicationManagement, TenantManagement), who can already declare any non-platform role in `AssignedRoleNames`.
+- An unreadable seed writes its warning event on every reconcile pass and sweep until the seed is readable again.
 
 ### Tests
 

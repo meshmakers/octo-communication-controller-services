@@ -134,7 +134,8 @@ internal sealed class PipelineRoleGrantPlan
         _rolesByAdapter.TryGetValue(adapterRtId, out var roles) ? roles : [];
 
     /// <summary>
-    ///     The role names an enabled grant whose installed seed cannot be read this pass names for the adapter. The
+    ///     The own roles of its blueprint (rules 2 and 3) an enabled grant whose installed seed cannot be read this pass
+    ///     names for the adapter. The
     ///     reconcile never adds one of them; it only keeps one the account already holds from a blueprint grant
     ///     (provenance), so a catalog outage neither grants nor revokes. A disabled, deleted or uninstalled grant holds
     ///     nothing: its revoke needs no seed.
@@ -159,7 +160,8 @@ internal sealed class PipelineRoleGrantPlan
 ///         <item>The grant is enabled, carries a blueprint source, its blueprint is installed and is not a platform
 ///             (<c>System</c>, <c>System.*</c>) blueprint, and the entity equals what that blueprint's seed declares. A
 ///             disabled grant is judged without its seed (it grants nothing); an enabled grant whose seed cannot be read
-///             grants nothing and only holds the roles the accounts already have from it.</item>
+///             grants nothing and only holds those of its roles that pass rules 2 and 3, where the accounts already have them from a
+///             grant.</item>
 ///         <item>Each role name resolves to exactly one role entity (name and normalized name, without case) whose
 ///             normalized name is the upper-case form of its own name (identity resolves the name sent by normalized
 ///             name only); neither its name nor its well-known name is a platform role name, and its own blueprint
@@ -231,10 +233,22 @@ internal static class PipelineRoleGrantEvaluator
                 if (grant.SeedMatch == PipelineRoleGrantSeedMatch.SeedUnreadable)
                 {
                     // Neither grant nor revoke on a catalog outage: the reconcile keeps these names only where the
-                    // account already holds them from a blueprint grant.
+                    // account already holds them from a blueprint grant. Only a role that passes every role rule of
+                    // an active grant (own role of this grant's blueprint, no platform role, data reach) is held -
+                    // the seed is not needed for that - so an unreadable grant can never keep another blueprint's
+                    // role alive after its own grant was disabled or uninstalled.
+                    var held = new List<string>();
+                    foreach (var roleName in grant.RoleNames.Distinct(StringComparer.OrdinalIgnoreCase))
+                    {
+                        if (JudgeRole(roleName, blueprintName!, inputs, out var canonicalName) == null)
+                        {
+                            held.Add(canonicalName);
+                        }
+                    }
+
                     foreach (var adapterRtId in reached)
                     {
-                        AddAll(heldByAdapter, adapterRtId, grant.RoleNames.Select(r => r.Trim()).Where(r => r.Length > 0));
+                        AddAll(heldByAdapter, adapterRtId, held);
                     }
                 }
 

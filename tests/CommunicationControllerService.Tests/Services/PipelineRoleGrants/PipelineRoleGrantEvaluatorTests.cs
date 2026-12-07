@@ -295,6 +295,17 @@ internal class PipelineRoleGrantEvaluatorTests
         await Assert.That(plan.HeldRolesFor(AdapterB)).IsEmpty();
     }
 
+    [Test]
+    public async Task EnabledGrantWithUnreadableSeed_HoldsOnlyItsOwnBlueprintsRoles()
+    {
+        // The unreadable grant names a role of another blueprint and a platform role: neither is held.
+        var plan = PipelineRoleGrantEvaluator.Evaluate(Inputs(
+            [Grant(["AccountingReader", "TenantAdmin"], allAdapters: true, seed: PipelineRoleGrantSeedMatch.SeedUnreadable)],
+            roles: [Role("AccountingReader", source: OtherSource, rtId: "r-acc")]));
+
+        await Assert.That(plan.HeldRolesFor(AdapterA)).IsEmpty();
+    }
+
     // ---------------------------------------------------------------- abuse cases: data reach
 
     [Test]

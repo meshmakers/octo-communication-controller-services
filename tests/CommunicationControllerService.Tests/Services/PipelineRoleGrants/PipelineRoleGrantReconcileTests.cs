@@ -243,6 +243,41 @@ internal class PipelineRoleGrantReconcileTests
     }
 
     [Test]
+    public async Task CatalogUnreadable_GrantOfAnotherBlueprintNamingTheRole_DoesNotBlockItsRevoke()
+    {
+        // G1 of Shop granted ShopReader and is now disabled. G2 of another blueprint is enabled, its seed cannot be read
+        // and it names ShopReader too (a reused role or a tenant-side edit). ShopReader is not G2's own role, so G2 holds
+        // nothing and the revoke of G1 goes through.
+        var adapter = RtEntityCreator.CreateAdapter();
+        var account = ArrangeAccount(adapter,
+            sa => sa.BlueprintGrantedRoleNames = new AttributeStringValueList([ShopRole]));
+        var plan = PipelineRoleGrantEvaluator.Evaluate(new PipelineRoleGrantInputs(
+            [
+                new PipelineRoleGrantInput("6a0e00000000000000000b01", "shop-grant", "Shop-1.0.0", [ShopRole], false,
+                    [adapter.RtId.ToString()], false, PipelineRoleGrantSeedMatch.NotChecked),
+                new PipelineRoleGrantInput("6a0e00000000000000000b02", "other-grant", "Other-2.0.0", [ShopRole], false,
+                    [adapter.RtId.ToString()], true, PipelineRoleGrantSeedMatch.SeedUnreadable)
+            ],
+            new Dictionary<string, string> { ["Shop"] = "Shop-1.0.0", ["Other"] = "Other-2.0.0" },
+            [new PipelineRoleGrantRoleInput("6a0e0000000000000000c001", ShopRole, ShopRole.ToUpperInvariant(), ShopRole,
+                "Shop-1.0.0")],
+            new Dictionary<string, IReadOnlyCollection<string>>(),
+            [],
+            [new PipelineRoleGrantAdapterInput(adapter.RtId.ToString(), null)],
+            new Dictionary<string, IReadOnlyCollection<string>>()));
+        _grantResolver.ResolveAsync(TenantId).Returns(plan);
+
+        await _sut.ReconcileAdapterAsync(TenantId, adapter, ServiceAccountReconcileContext.System);
+
+        using var _ = Assert.Multiple();
+        await Assert.That(SentClient().AssignedRoleNames!).DoesNotContain(ShopRole);
+        await _communicationRepository.Received(1).SetBlueprintGrantedRoleNamesAsync(TenantId, account.RtId,
+            Arg.Is<IReadOnlyList<string>>(l => l.Count == 0));
+        await Assert.That(StoredEventMessages(RtEventLevelsEnum.Information).Single())
+            .Contains($"Role '{ShopRole}' revoked");
+    }
+
+    [Test]
     public async Task CatalogUnreadable_EnabledGrant_NeverAddsARoleTheAccountDoesNotHold()
     {
         var adapter = RtEntityCreator.CreateAdapter();
