@@ -1,5 +1,20 @@
 # Changelog
 
+## 4.27.0 - 2026-12-07
+
+_Required bump level: minor._
+
+### Added
+
+- Attribute 'BaseUrl' (String, ownership TenantOwned) added to type 'AiConfiguration-1' _(minor — optional attribute added)_
+
+AB#10626 (Feature AB#8585): an AiConfiguration points at Microsoft Foundry, OpenRouter, Azure OpenAI or a local
+Ollama/vLLM with the optional plain `BaseUrl` next to the write-only `ApiKey`, like WeClappConfiguration,
+FinApiConfiguration, GrafanaConfiguration and HelmRepositoryConfiguration. Empty = the provider's default endpoint;
+https only, http for loopback addresses only. `ProviderEndpoint` (4.20.0) stays readable as legacy and wins when it is
+set and readable. Service-managed: no catalog import, no migration, no FixAll; dependents in `[4.x,5.0)` keep their
+ranges.
+
 ## 4.26.0 - 2026-12-03
 
 _Required bump level: minor (acknowledged)._

@@ -42,8 +42,8 @@ internal class SystemCommunicationCkLanguage2Tests
         // attribute DeployableWorkload.DeployedChartVersion (no new engine feature, so the minimum engine version stays),
         // 4.24.0 (AB#9387) the optional trigger selection parameters of PipelineTrigger.DeployAll / UndeployAll,
         // 4.25.0 (AB#10362) the DeploymentState value Paused, 4.26.0 the role WorkloadDeployment on
-        // DeployableWorkload.SetChartVersion-1 and Deploy-1.
-        await Assert.That(root.ModelId.ToString()).IsEqualTo("System.Communication-4.26.0");
+        // DeployableWorkload.SetChartVersion-1 and Deploy-1, 4.27.0 the optional plain AiConfiguration.BaseUrl.
+        await Assert.That(root.ModelId.ToString()).IsEqualTo("System.Communication-4.27.0");
         await Assert.That(root.CkLanguage).IsEqualTo(2);
         // The compiler stamps minEngineVersion for a ckLanguage 2 model; the sources never set it. It is the maximum of
         // the model's own features and of its dependencies (CatalogModelResolver). System.Communication itself needs
@@ -172,24 +172,17 @@ internal class SystemCommunicationCkLanguage2Tests
     ///     An acknowledgement is valid for one release only - keeping it fails the compile gate with OCTO-CK204 against the
     ///     published baseline (4.17.0 to 4.21.0 carried none). 4.22.0 acknowledged exactly its two writeAccess blocks (row T8);
     ///     4.23.0 (AB#10273), 4.24.0 (AB#9387) and 4.25.0 (AB#10362), all purely additive, carry none. 4.26.0
-    ///     acknowledges exactly the two widened method role lists (row M12 looser), each with a reason that names the
-    ///     security impact. A new acknowledgement is a deliberate decision that updates this test.
+    ///     acknowledged exactly the two widened method role lists (row M12 looser). 4.27.0 (the optional
+    ///     AiConfiguration.BaseUrl) is purely additive and carries none. A new acknowledgement is a deliberate decision
+    ///     that updates this test.
     /// </summary>
     [Test]
-    public async Task The4_26_0Release_AcknowledgesExactlyTheTwoWidenedDeployMethods()
+    public async Task The4_27_0Release_CarriesNoAcknowledgement()
     {
         var root = await LoadEmbeddedSystemCommunicationAsync();
 
         var acknowledged = root.Compatibility?.Acknowledge ?? [];
-        await Assert.That(acknowledged.Select(a => a.Change).ToList()).IsEquivalentTo(new[]
-        {
-            "TypeMethod:DeployableWorkload-1/SetChartVersion-1#Modified:roles",
-            "TypeMethod:DeployableWorkload-1/Deploy-1#Modified:roles"
-        });
-        foreach (var entry in acknowledged)
-        {
-            await Assert.That(entry.Reason).StartsWith("Security: holders of the new built-in role WorkloadDeployment");
-        }
+        await Assert.That(acknowledged.Select(a => a.Change).ToList()).IsEmpty();
     }
 
     /// <summary>
@@ -255,25 +248,35 @@ internal class SystemCommunicationCkLanguage2Tests
     /// <summary>
     ///     AB#9308, 4.20.0: <c>AiConfiguration.ProviderEndpoint</c> is an optional Secret that seals the provider URL and the key
     ///     issued for it as one value, so existing AiConfigurations stay valid and the URL cannot be changed without the key
-    ///     being supplied in the same write. AiConfiguration declares exactly the listed attributes: a plain provider-URL
-    ///     attribute next to it would let a writer who cannot read the ApiKey point it at a host of their own, so a new
-    ///     attribute on this type is a deliberate decision that must update this list.
+    ///     being supplied in the same write. 4.27.0 (AB#10626) adds the plain optional <c>BaseUrl</c> next to the write-only
+    ///     ApiKey, like the other configuration types: the residual redirect risk (a writer changes the URL and the stored
+    ///     ApiKey is sent there) is an accepted decision until the platform-wide endpoint + Secret pairing. AiConfiguration
+    ///     declares exactly the listed attributes, so a new attribute on this type is a deliberate decision that must update
+    ///     this list.
     /// </summary>
     [Test]
-    public async Task AiConfiguration_DeclaresTheOptionalSecretProviderEndpoint_AndNothingElseNew()
+    public async Task AiConfiguration_DeclaresTheOptionalSecretProviderEndpoint_AndThePlainBaseUrl_AndNothingElseNew()
     {
         var root = await LoadEmbeddedSystemCommunicationAsync();
 
         var aiConfiguration = (root.Types ?? []).Single(t => t.TypeId.Name == "AiConfiguration");
         var names = (aiConfiguration.Attributes ?? []).Select(a => a.AttributeName).ToList();
         await Assert.That(names).IsEquivalentTo(new[]
-            { "ApiKey", "AiModel", "MaxTokens", "Temperature", "McpServerUrl", "ProviderEndpoint" });
+            { "ApiKey", "AiModel", "MaxTokens", "Temperature", "McpServerUrl", "BaseUrl", "ProviderEndpoint" });
         var providerEndpoint = (aiConfiguration.Attributes ?? []).Single(a => a.AttributeName == "ProviderEndpoint");
         await Assert.That(providerEndpoint.IsOptional).IsTrue();
 
         var definition = (root.Attributes ?? []).Single(a => a.AttributeId.Name == "ProviderEndpoint");
         await Assert.That(definition.ValueType).IsEqualTo(AttributeValueTypesDto.Secret);
         await Assert.That(definition.SecuritySensitive).IsTrue();
+
+        // BaseUrl: a plain optional String, TenantOwned (kept on a blueprint re-apply, carried by ExportRt), not a secret.
+        var baseUrl = (aiConfiguration.Attributes ?? []).Single(a => a.AttributeName == "BaseUrl");
+        await Assert.That(baseUrl.IsOptional).IsTrue();
+        var baseUrlDefinition = (root.Attributes ?? []).Single(a => a.AttributeId.Name == "BaseUrl");
+        await Assert.That(baseUrlDefinition.ValueType).IsEqualTo(AttributeValueTypesDto.String);
+        await Assert.That(baseUrlDefinition.Ownership).IsEqualTo(AttributeOwnershipDto.TenantOwned);
+        await Assert.That(baseUrlDefinition.SecuritySensitive == true).IsFalse();
     }
 
     /// <summary>
