@@ -1,0 +1,35 @@
+$schema: https://schemas.meshmakers.cloud/construction-kit-elements.schema.json
+# 4.27.0: the attributes of McpConfiguration, the tenant admin's ceiling for the MCP
+# server, identity and tools an AI query node may use. TenantOwned: a tenant admin sets them, a blueprint re-apply keeps
+# them and an export carries them. The identity is a reference by name to a ServiceAccountConfiguration, which holds
+# its credential; the optional AccessToken (a bearer token for MCP servers that need one, e.g. an API key) is the only
+# Secret: write-only, never exported, never seeded.
+attributes:
+  - id: McpConfigurationServerUrl
+    valueType: String
+    ownership: TenantOwned
+    description: 'Full URL of the MCP endpoint, used as is (nothing is appended), e.g. https://<host>/<tenant>/mcp for the OctoMesh MCP server or https://mcp.deepwiki.com/mcp. The credential of this configuration (service account token or AccessToken), if any, is sent to this URL.'
+  - id: McpServiceAccountConfigurationName
+    valueType: String
+    ownership: TenantOwned
+    description: 'Optional name (RtWellKnownName) of the ServiceAccountConfiguration whose OctoMesh token authenticates the MCP calls. Required for caller delegation: delegation runs through this service account on behalf of the caller. Set either this or AccessToken, not both. With neither the MCP server is called without an Authorization header (public servers).'
+  - id: McpAccessToken
+    valueType: Secret
+    ownership: Secret
+    description: 'Optional bearer token for MCP servers that need one (e.g. an API key), sent as "Authorization: Bearer <token>" to ServerUrl only. Leave empty for public servers or when a service account is set; setting both is a configuration error. Write-only: never exported, never seeded, never logged.'
+  - id: McpAllowCallerDelegation
+    valueType: Boolean
+    ownership: TenantOwned
+    defaultValues:
+      - false
+    description: 'Whether a node may call this MCP server on behalf of the calling user (identity: Caller / mcpDelegateToCaller: true). false (default): a delegating node makes no MCP call and the run says why.'
+  - id: McpAllowAllTools
+    valueType: Boolean
+    ownership: TenantOwned
+    defaultValues:
+      - false
+    description: 'true: every tool of this MCP server is allowed (AllowedToolNames is ignored). false (default): only the tools in AllowedToolNames are allowed.'
+  - id: McpAllowedToolNames
+    valueType: StringArray
+    ownership: TenantOwned
+    description: 'The tools a node may offer to the model when AllowAllTools is false (case-insensitive). Empty with AllowAllTools false = no tools. A node narrows this list with mcpToolNames; it can never widen it.'

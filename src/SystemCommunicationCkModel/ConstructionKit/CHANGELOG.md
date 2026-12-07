@@ -7,6 +7,10 @@ _Required bump level: minor._
 ### Added
 
 - Attribute 'BaseUrl' (String, ownership TenantOwned) added to type 'AiConfiguration-1' _(minor — optional attribute added)_
+- Type 'McpConfiguration-1' (derived from 'System/Configuration-1', no writeAccess block) added
+  with the attributes 'ServerUrl', 'ServiceAccountConfigurationName', 'AllowCallerDelegation', 'AllowAllTools' and
+  'AllowedToolNames' (ownership TenantOwned) and the optional 'AccessToken' (Secret, ownership Secret)
+  _(minor — type added)_
 
 AB#10626 (Feature AB#8585): an AiConfiguration points at Microsoft Foundry, OpenRouter, Azure OpenAI or a local
 Ollama/vLLM with the optional plain `BaseUrl` next to the write-only `ApiKey`, like WeClappConfiguration,
@@ -14,6 +18,14 @@ FinApiConfiguration, GrafanaConfiguration and HelmRepositoryConfiguration. Empty
 https only, http for loopback addresses only. `ProviderEndpoint` (4.20.0) stays readable as legacy and wins when it is
 set and readable. Service-managed: no catalog import, no migration, no FixAll; dependents in `[4.x,5.0)` keep their
 ranges.
+
+AB#10627 (Feature AB#8585): `McpConfiguration` is the tenant admin's ceiling for MCP tool use of AI query nodes: the
+full MCP endpoint URL (used as is, so public servers such as DeepWiki or Context7 work too), the identity (a
+ServiceAccountConfiguration reference or a bearer `AccessToken`, never both; neither = no Authorization header; and
+whether caller delegation is allowed) and the
+allowed tools (`AllowAllTools`, or the list `AllowedToolNames`; false with an empty list = no tools). LlmQuery@1
+references it with `mcpConfigurationNames` and can only narrow its tools. Like every other configuration type it has
+no writeAccess block: the default writers apply.
 
 ## 4.26.0 - 2026-12-03
 

@@ -3,6 +3,11 @@ $schema: https://schemas.meshmakers.cloud/construction-kit-meta.schema.json
 # the provider endpoint as a plain URL next to the write-only ApiKey, like the other configuration types. Additive, a
 # Minor against 4.26.0 (row A1). No access change, no acknowledgement (the two of 4.26.0 were valid for that release
 # only, OCTO-CK204), no migration: existing AiConfigurations load unchanged. ProviderEndpoint stays as legacy.
+# 4.27.0 (same unreleased release) also adds the type McpConfiguration (derived from Configuration) with
+# ServerUrl, ServiceAccountConfigurationName, AllowCallerDelegation, AllowAllTools and AllowedToolNames (TenantOwned)
+# and the optional Secret AccessToken:
+# the tenant admin's ceiling for MCP tool use of AI query nodes. Like the other configuration types no writeAccess block
+# (default writers). A new type is additive, so no acknowledgement. No migration.
 # 4.26.0 (AB#9894) widens DeployableWorkload.SetChartVersion-1 and Deploy-1 (inherited by Adapter,
 # Application and AdapterPool) to the new built-in role WorkloadDeployment in addition to CommunicationManagement (row M12
 # looser: Minor with two acknowledgements, valid for this release only; "security: method access widened"). The CD clients

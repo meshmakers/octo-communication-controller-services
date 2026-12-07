@@ -75,7 +75,9 @@ internal class SystemCommunicationCkLanguage2Tests
     private static readonly string[] NewFinalTypes =
     [
         // 4.21.0
-        "PostgreSqlConfiguration"
+        "PostgreSqlConfiguration",
+        // 4.27.0
+        "McpConfiguration"
     ];
 
     [Test]
@@ -277,6 +279,62 @@ internal class SystemCommunicationCkLanguage2Tests
         await Assert.That(baseUrlDefinition.ValueType).IsEqualTo(AttributeValueTypesDto.String);
         await Assert.That(baseUrlDefinition.Ownership).IsEqualTo(AttributeOwnershipDto.TenantOwned);
         await Assert.That(baseUrlDefinition.SecuritySensitive == true).IsFalse();
+    }
+
+    /// <summary>
+    ///     4.27.0: McpConfiguration is the tenant admin's ceiling for MCP tool use of AI query nodes. Only the server URL is
+    ///     mandatory; the identity, the delegation switch and the tool allow-list are optional, both switches default to
+    ///     false (no delegation, no tools unless listed) and every attribute is TenantOwned and no secret except the optional
+    ///     AccessToken, a write-only Secret (ownership Secret) like AiConfiguration.ApiKey; the service account's credential
+    ///     stays in the referenced ServiceAccountConfiguration. Like every other configuration type it declares no
+    ///     writeAccess block: the default writers apply.
+    /// </summary>
+    [Test]
+    public async Task McpConfiguration_DeclaresServerIdentityAndToolCeiling_FailingClosedByDefault()
+    {
+        var root = await LoadEmbeddedSystemCommunicationAsync();
+
+        var type = (root.Types ?? []).Single(t => t.TypeId.Name == "McpConfiguration");
+        await Assert.That(type.WriteAccess).IsNull();
+        await Assert.That(type.DerivedFromCkTypeId?.ToString()).Contains("Configuration");
+        var attributes = (type.Attributes ?? []).ToDictionary(a => a.AttributeName);
+        await Assert.That(attributes.Keys).IsEquivalentTo(new[]
+        {
+            "ServerUrl", "ServiceAccountConfigurationName", "AccessToken", "AllowCallerDelegation", "AllowAllTools",
+            "AllowedToolNames"
+        });
+        await Assert.That(attributes["ServerUrl"].IsOptional).IsFalse();
+        foreach (var optional in new[]
+                     { "ServiceAccountConfigurationName", "AccessToken", "AllowCallerDelegation", "AllowAllTools", "AllowedToolNames" })
+        {
+            await Assert.That(attributes[optional].IsOptional).IsTrue().Because(optional);
+        }
+
+        var definitions = (root.Attributes ?? []).ToDictionary(a => a.AttributeId.Name);
+        var expectedTypes = new Dictionary<string, AttributeValueTypesDto>
+        {
+            ["McpConfigurationServerUrl"] = AttributeValueTypesDto.String,
+            ["McpServiceAccountConfigurationName"] = AttributeValueTypesDto.String,
+            ["McpAllowCallerDelegation"] = AttributeValueTypesDto.Boolean,
+            ["McpAllowAllTools"] = AttributeValueTypesDto.Boolean,
+            ["McpAllowedToolNames"] = AttributeValueTypesDto.StringArray
+        };
+        foreach (var (id, valueType) in expectedTypes)
+        {
+            await Assert.That(definitions[id].ValueType).IsEqualTo(valueType).Because(id);
+            await Assert.That(definitions[id].Ownership).IsEqualTo(AttributeOwnershipDto.TenantOwned).Because(id);
+            await Assert.That(definitions[id].SecuritySensitive == true).IsFalse().Because(id);
+        }
+
+        await Assert.That(definitions["McpAccessToken"].ValueType).IsEqualTo(AttributeValueTypesDto.Secret);
+        await Assert.That(definitions["McpAccessToken"].Ownership).IsEqualTo(AttributeOwnershipDto.Secret);
+        await Assert.That(definitions["McpAccessToken"].DefaultValues ?? []).IsEmpty();
+
+        foreach (var flag in new[] { "McpAllowCallerDelegation", "McpAllowAllTools" })
+        {
+            await Assert.That((definitions[flag].DefaultValues ?? []).Select(v => v?.ToString()?.ToLowerInvariant() ?? string.Empty).ToList())
+                .IsEquivalentTo(new[] { "false" }).Because(flag);
+        }
     }
 
     /// <summary>
