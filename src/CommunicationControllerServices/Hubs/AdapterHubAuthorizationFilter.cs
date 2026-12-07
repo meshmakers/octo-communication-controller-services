@@ -92,8 +92,8 @@ internal class AdapterHubAuthorizationFilter : IHubFilter
 
         var refusal = verdict.Refusal;
         var reasonCode = HubAuthorizationMetrics.ToTagValue(verdict.Reason);
+        // AB#10592: Describe names kind, client_id, token tenant and roles (never the sub); the route follows.
         var caller = $"{HubConnectionPrincipal.Describe(user, context.Context.ConnectionId)}, " +
-                     $"token tenant '{TokenTenantOrNone(user)}', " +
                      $"route tenant '{(string.IsNullOrEmpty(routeTenantId) ? "<none>" : routeTenantId)}', " +
                      HubConnectionPrincipal.DescribeOrigin(context, user);
 
@@ -199,9 +199,4 @@ internal class AdapterHubAuthorizationFilter : IHubFilter
         return new Verdict(HubAuthorizationReason.Authorized, null);
     }
 
-    private static string TokenTenantOrNone(ClaimsPrincipal? user)
-    {
-        var tokenTenantId = user?.FindFirst(HubConnectionPrincipal.TenantIdClaimType)?.Value;
-        return string.IsNullOrEmpty(tokenTenantId) ? "<none>" : tokenTenantId;
-    }
 }

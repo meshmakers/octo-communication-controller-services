@@ -119,8 +119,8 @@ internal class AdapterPoolHubAuthorizationFilter : IHubFilter
         var refusal = verdict.Refusal;
         var reasonCode = HubAuthorizationMetrics.ToTagValue(verdict.Reason);
 
+        // AB#10592: Describe names kind, client_id, token tenant and roles (never the sub).
         var caller = $"{HubConnectionPrincipal.Describe(user, context.Context.ConnectionId)}, " +
-                     $"token tenant '{(string.IsNullOrEmpty(tokenTenantId) ? "<none>" : tokenTenantId)}', " +
                      HubConnectionPrincipal.DescribeOrigin(context, user);
 
         if (enforcing)

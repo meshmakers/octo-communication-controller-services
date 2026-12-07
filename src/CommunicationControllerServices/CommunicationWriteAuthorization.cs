@@ -206,17 +206,14 @@ internal sealed class CommunicationWriteRoleHandler(IOptionsMonitor<Communicatio
     /// </summary>
     internal static string Describe(ClaimsPrincipal user, object? resource)
     {
-        var kind = HubConnectionPrincipal.IsServiceToken(user) ? "service" : "user";
-        var clientId = HubConnectionPrincipal.Sanitize(user.FindFirst(HubConnectionPrincipal.ClientIdClaimType)?.Value);
-        var tenant = HubConnectionPrincipal.Sanitize(user.FindFirst(HubConnectionPrincipal.TenantIdClaimType)?.Value);
-        var roles = user.RoleValues();
-        var rolesText = roles.Length == 0 ? "<none>" : HubConnectionPrincipal.Sanitize(string.Join(',', roles));
+        // AB#10592: the caller part is shared with the hub lines (HubConnectionPrincipal.DescribeCaller) and uses the
+        // engine's RtLoggableCaller rule for client id, tenant and role names.
         var target = resource switch
         {
             HttpContext http => $"{http.Request.Method} {HubConnectionPrincipal.Sanitize(http.Request.Path.Value)}",
             _ => "no request context"
         };
 
-        return $"{kind} token, client_id '{clientId}', token tenant '{tenant}', roles '{rolesText}', {target}";
+        return $"{HubConnectionPrincipal.DescribeCaller(user)}, {target}";
     }
 }

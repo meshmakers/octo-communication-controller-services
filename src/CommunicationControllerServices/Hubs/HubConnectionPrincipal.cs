@@ -1,6 +1,8 @@
 using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
+using Meshmakers.Octo.Backend.CommunicationControllerServices.TenantApi.v1.Controllers;
+using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Services.Infrastructure;
 using Meshmakers.Octo.Services.Infrastructure.Authorization;
 using Microsoft.AspNetCore.Authentication;
@@ -104,24 +106,43 @@ internal static class HubConnectionPrincipal
     }
 
     /// <summary>
-    ///     Caller description for the inventory log: connection id, <c>client_id</c>, <c>sub</c> and
-    ///     the token's scopes.
+    ///     Caller description for the hub inventory and refusal log lines: connection id, then
+    ///     <see cref="DescribeCaller" /> (token kind, <c>client_id</c>, token tenant, roles) and the token's scopes.
+    ///     The route (hub path, route tenant) comes from <see cref="DescribeOrigin" /> and the filters. Never the
+    ///     <c>sub</c> (AB#10592): a service caller is named by its <c>client_id</c>, a person by the application client
+    ///     they signed in with; the tenant's own audit trail is the place for subjects.
     /// </summary>
     public static string Describe(ClaimsPrincipal? user, string connectionId)
     {
         if (user?.Identity is not { IsAuthenticated: true })
         {
-            return $"connection '{connectionId}', unauthenticated";
+            return $"connection '{RtLoggableCaller.Name(connectionId)}', unauthenticated";
         }
 
-        var clientId = user.FindFirst(ClientIdClaimType)?.Value ?? "<none>";
-        var subject = user.FindFirst(SubjectClaimType)?.Value
-                      ?? user.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? "<none>";
-        var scopes = string.Join(' ', user.FindAll(InfrastructureCommon.ClaimScope).Select(c => c.Value));
+        var scopes = user.FindAll(InfrastructureCommon.ClaimScope).Select(c => RtLoggableCaller.Name(c.Value))
+            .Take(MaxLoggedScopes).ToList();
 
-        return $"connection '{connectionId}', client_id '{clientId}', sub '{subject}', " +
-               $"scopes '{(string.IsNullOrWhiteSpace(scopes) ? "<none>" : scopes)}'";
+        return $"connection '{RtLoggableCaller.Name(connectionId)}', {DescribeCaller(user)}, " +
+               $"scopes '{(scopes.Count == 0 ? "<none>" : string.Join(' ', scopes))}'";
     }
+
+    /// <summary>
+    ///     The caller part of every log line of this service that names a caller (hub filters, operator identity,
+    ///     communication write guard): token kind (<c>service</c> without a subject, else <c>user</c>), <c>client_id</c>,
+    ///     token tenant and role names, each through the engine's shared rule <see cref="RtLoggableCaller" /> (one
+    ///     allow-list of characters, at most 128 characters, at most 20 role names). Never the <c>sub</c>, a token or a
+    ///     header (AB#10592).
+    /// </summary>
+    public static string DescribeCaller(ClaimsPrincipal user)
+    {
+        var kind = IsServiceToken(user) ? "service" : "user";
+        var clientId = RtLoggableCaller.Name(user.FindFirst(ClientIdClaimType)?.Value);
+        var tenant = RtLoggableCaller.Name(user.FindFirst(TenantIdClaimType)?.Value);
+        var roles = RtLoggableCaller.Roles(user.RoleValues());
+        return $"{kind} token, client_id '{clientId}', token tenant '{tenant}', roles '{roles}'";
+    }
+
+    private const int MaxLoggedScopes = 20;
 
     private static readonly string[] KnownAuthorizationSchemes = ["Basic", "Digest", "Negotiate", "NTLM", "Kerberos", "ApiKey"];
 

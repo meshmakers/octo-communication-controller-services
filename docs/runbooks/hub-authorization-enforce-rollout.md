@@ -134,9 +134,16 @@ the allow-list was used — every entry there must be intentional.
 **Logs — whom to fix.** Every `would_refuse` decision has a warning line on the controller:
 
 ```
-Adapter connection to /<tenant>/adapterHub <reason> and would be refused when AdapterHubAuthorization:Mode is Enforce: connection '…', client_id '…', sub '…', scopes '…', token tenant '…', route tenant '…' (reason code unauthenticated)
+Adapter connection to /<tenant>/adapterHub <reason> and would be refused when AdapterHubAuthorization:Mode is Enforce: connection '…', service token, client_id '…', token tenant '…', roles '…', scopes '…', route tenant '…', path '…', remote address '…', … (reason code tenant_mismatch)
 Operator connection to /operatorHub does not satisfy 'SystemCommunicationApiPolicy' and would be refused when OperatorHubAuthorization:Mode is Enforce: connection '…', unauthenticated (reason code unauthenticated)
 ```
+
+The caller part names the token kind (`service` without a subject, else `user`), `client_id`, token tenant and
+roles, never the `sub` (AB#10592): a person is named by the application client they signed in with. Client id,
+tenant and role names go through the engine's shared rule `RtLoggableCaller` (ASCII letters, digits and `. _ - : @ /`;
+every other character becomes `_`; at most 128 characters, at most 20 role names, then `+n more`). The operator hub
+lines name the identity the same way: `central operator identity (service token, client_id '…', token tenant '…',
+roles '…', route '/operatorHub')`.
 
 Dash0 logs: body contains `would be refused when` (structured attribute `HubAuthorizationReason`).
 Loki (`/octo-logs`): `{namespace="octo"} |= "would be refused when"`; group by route tenant to get

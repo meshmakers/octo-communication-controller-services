@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Fixed
+
+- **AB#10592** (security) — hub log lines never name the `sub`: `HubConnectionPrincipal.Describe` (adapter,
+  adapter pool and operator hub filters) names connection, token kind, `client_id`, token tenant, roles and scopes;
+  the route follows from the filters. `OperatorIdentity.Describe` names the identity kind, the same caller part and the
+  route `/operatorHub`. The caller part (`HubConnectionPrincipal.DescribeCaller`) is shared with the communication
+  write guard's line and renders client id, tenant and role names with the engine's `RtLoggableCaller` rule. Runbook
+  `docs/runbooks/hub-authorization-enforce-rollout.md` shows the new line.
+
 - AB#10584 Fix: the warnings of the communication write policy (`Refused a communication write call without a writer
   role` in Enforce, the LogOnly inventory line) and of the system diagnostics policy no longer name the caller's
   `sub`; they name kind, `client_id`, token tenant, roles and route, never the token.
