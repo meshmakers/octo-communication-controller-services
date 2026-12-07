@@ -62,6 +62,7 @@ internal class HubCallerDescriptionTests
         await Assert.That(text).DoesNotContain("\u2028");
         await Assert.That(text).DoesNotContain("\u202E");
         await Assert.That(text).DoesNotContain("client_id 'admin'");
+        await Assert.That(text).Contains("client_id 'none'");
         await Assert.That(text).Contains("roles 'R_tl, Reader__forged'");
     }
 
@@ -75,6 +76,18 @@ internal class HubCallerDescriptionTests
 
         await Assert.That(text.Length).IsLessThan(1200);
         await Assert.That(text).Contains("+280 more");
+        await Assert.That(text).Contains("client_id 'none'");
+    }
+
+    [Test]
+    public async Task AmbiguousOrCaseVariantClientId_IsNamedNone()
+    {
+        var twoValues = HubConnectionPrincipal.Describe(
+            Principal(("client_id", "real-client"), ("client_id", "injected-client")), Connection);
+        var caseVariant = HubConnectionPrincipal.Describe(Principal(("Client_Id", "spoofed")), Connection);
+
+        await Assert.That(twoValues).Contains("client_id 'none'");
+        await Assert.That(caseVariant).Contains("client_id 'none'");
     }
 
     [Test]

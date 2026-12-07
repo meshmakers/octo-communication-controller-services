@@ -142,8 +142,8 @@ lock anybody out there, and a pool created later starts under `Enforce` with a c
 
 ### Log lines (exact text)
 
-All are `Warning`. A token is never logged; caller details are the connection id, client id, subject, scopes, token
-tenant and the origin (path, remote address, forwarded chain, user agent).
+All are `Warning`. A token is never logged; caller details are the connection id, token kind, client id, token tenant,
+roles, scopes and the origin (never the subject) (path, remote address, forwarded chain, user agent).
 
 | Mode | Logger | Fixed part to search for |
 |---|---|---|
