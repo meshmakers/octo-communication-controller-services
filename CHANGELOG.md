@@ -17,9 +17,9 @@
 - AB#9941 Fix: the deploy-time schema validation names the node path when a node matches more than one branch of a
   `oneOf` (a `Fail@1` with both `message` and `messagePath`): one finding `<node path>: Value matches <n> alternatives
   of the schema keyword 'oneOf', exactly one is allowed` per such `oneOf` (none under `not` or `contains`, where a
-  match of several branches can be intended). Before, `oneOf` is an applicator whose error
-  the list output leaves out, so the definition was rejected with the generic `/: The definition does not match the
-  adapter's pipeline schema.` only. Every other finding is unchanged. Tests: the validation rejects a `Fail@1` without
+  match of several branches can be intended), listed before the other findings so the cap of 50 never drops it. Before,
+  `oneOf` is an applicator whose error the list output leaves out, so the definition was rejected with the
+  generic `/: The definition does not match the adapter's pipeline schema.` only. Every other finding is unchanged. Tests: the validation rejects a `Fail@1` without
   `message`/`messagePath`, with both, with a blank message or with an unknown property, each finding under the node's
   path (`/transformations/1...`), and accepts one with exactly one message source; the fixture
   `sdk-simulation-plug.json.gz` is regenerated from an SDK build with `Fail@1`.

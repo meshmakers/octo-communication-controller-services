@@ -572,6 +572,87 @@ internal class PipelineSchemaValidatorNodeTests
     }
 
     [Test]
+    public async Task OverMatchFinding_BehindMoreKeywordFindingsThanTheCap_IsStillListed()
+    {
+        var nodeCountAboveTheCap = PipelineDefinitionLimits.MaxFindings + 10;
+        var nodesWithoutMessage = string.Concat(Enumerable.Repeat("  - type: Fail@1\n", nodeCountAboveTheCap));
+        var errors = _validator.Validate($"""
+            transformations:
+            {nodesWithoutMessage}  - type: Fail@1
+                message: stop
+                messagePath: $.reason
+            """, ExclusiveMessageSchema);
+
+        var overMatchedNodePath = $"/transformations/{nodeCountAboveTheCap}";
+        await Assert.That(errors[^1]).StartsWith("... and ");
+        await Assert.That(errors).Contains(
+            $"{overMatchedNodePath}: Value matches 2 alternatives of the schema keyword 'oneOf', exactly one is allowed");
+    }
+
+    private const string OneOfUnderContainsSchema = """
+    {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "transformations": { "type": "array",
+          "contains": { "oneOf": [ { "required": ["message"] }, { "required": ["messagePath"] } ] },
+          "items": { "type": "object", "required": ["type"] } }
+      }
+    }
+    """;
+
+    [Test]
+    public async Task OneOfUnderContains_OneItemMatchingMoreThanOneAlternative_IsNoFinding()
+    {
+        var errors = _validator.Validate("""
+            transformations:
+              - type: Fail@1
+                message: stop
+                messagePath: $.reason
+              - type: Fail@1
+                message: stop
+              - message: no type
+            """, OneOfUnderContainsSchema);
+
+        await Assert.That(errors).IsNotEmpty();
+        await Assert.That(errors.Any(error => error.StartsWith("/transformations/2"))).IsTrue();
+        await Assert.That(errors.Any(error => error.Contains("alternatives"))).IsFalse();
+    }
+
+    private const string OneOfInAFailedBranchSchema = """
+    {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "transformations": { "type": "array", "items": { "$ref": "#/$defs/TransformationNode" } }
+      },
+      "$defs": {
+        "TransformationNode": { "anyOf": [
+          { "type": "object", "required": ["type", "code"],
+            "oneOf": [ { "required": ["message"] }, { "required": ["messagePath"] } ] },
+          { "type": "object", "required": ["type", "message"] }
+        ] }
+      }
+    }
+    """;
+
+    [Test]
+    public async Task OneOfInAFailedBranchOfAPassedUnion_MatchingMoreThanOneAlternative_IsNoFinding()
+    {
+        var errors = _validator.Validate("""
+            transformations:
+              - type: Fail@1
+                message: stop
+                messagePath: $.reason
+              - messagePath: $.reason
+            """, OneOfInAFailedBranchSchema);
+
+        await Assert.That(errors).IsNotEmpty();
+        await Assert.That(errors.All(error => error.StartsWith("/transformations/1"))).IsTrue();
+        await Assert.That(errors.Any(error => error.Contains("alternatives"))).IsFalse();
+    }
+
+    [Test]
     [Arguments("message: stop")]
     [Arguments("messagePath: $.reason")]
     public async Task NodeMatchingExactlyOneAlternativeOfItsOneOf_IsAccepted(string messageSource)

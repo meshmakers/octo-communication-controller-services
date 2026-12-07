@@ -216,7 +216,7 @@ internal class PipelineSchemaValidator : IPipelineSchemaValidator
             }
         }
 
-        findings.AddRange(OverMatchedOneOfFindings(details.Details ?? [], passedBranches));
+        findings.InsertRange(0, OverMatchedOneOfFindings(details.Details ?? [], passedBranches));
         return findings.Count > 0 ? findings : [NoDetailFinding];
     }
 
@@ -224,7 +224,8 @@ internal class PipelineSchemaValidator : IPipelineSchemaValidator
     ///     A <c>oneOf</c> that more than one branch satisfied fails, but without <c>IncludeApplicatorErrors</c> the list
     ///     output carries no error for it (<c>oneOf</c> is an applicator), so the definition would get only
     ///     <see cref="NoDetailFinding" />. One finding per such <c>oneOf</c> and instance names the instance and the number
-    ///     of branches that matched (a <c>message</c> and a <c>messagePath</c> of a Fail@1 together).
+    ///     of branches that matched (a <c>message</c> and a <c>messagePath</c> of a Fail@1 together). These findings come
+    ///     first, so the cap on listed findings never drops them.
     /// </summary>
     private static IEnumerable<string> OverMatchedOneOfFindings(IEnumerable<EvaluationResults> units,
         List<(JsonPointer Union, JsonPointer Instance)> passedBranches)
