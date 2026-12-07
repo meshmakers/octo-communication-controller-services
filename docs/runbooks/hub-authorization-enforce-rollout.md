@@ -139,7 +139,7 @@ Operator connection to /operatorHub does not satisfy 'SystemCommunicationApiPoli
 ```
 
 The caller part names the token kind (`service` without a subject, else `user`), `client_id`, token tenant and
-roles, never the `sub` (AB#10592): a person is named by the application client they signed in with. Client id,
+roles, never the `sub`: a person is named by the application client they signed in with. Client id,
 tenant and role names go through the engine's shared rule `RtLoggableCaller` (ASCII letters, digits and `. _ - : @ /`;
 every other character becomes `_`; at most 128 characters, at most 20 role names, then `+n more`). The operator hub
 lines name the identity the same way: `central operator identity (service token, client_id '…', token tenant '…',

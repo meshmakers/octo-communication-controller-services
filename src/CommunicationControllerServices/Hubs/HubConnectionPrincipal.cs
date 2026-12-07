@@ -109,7 +109,7 @@ internal static class HubConnectionPrincipal
     ///     Caller description for the hub inventory and refusal log lines: connection id, then
     ///     <see cref="DescribeCaller" /> (token kind, <c>client_id</c>, token tenant, roles) and the token's scopes.
     ///     The route (hub path, route tenant) comes from <see cref="DescribeOrigin" /> and the filters. Never the
-    ///     <c>sub</c> (AB#10592): a service caller is named by its <c>client_id</c>, a person by the application client
+    ///     <c>sub</c>: a service caller is named by its <c>client_id</c>, a person by the application client
     ///     they signed in with; the tenant's own audit trail is the place for subjects.
     /// </summary>
     public static string Describe(ClaimsPrincipal? user, string connectionId)
@@ -131,12 +131,14 @@ internal static class HubConnectionPrincipal
     ///     communication write guard): token kind (<c>service</c> without a subject, else <c>user</c>), <c>client_id</c>,
     ///     token tenant and role names, each through the engine's shared rule <see cref="RtLoggableCaller" /> (one
     ///     allow-list of characters, at most 128 characters, at most 20 role names). Never the <c>sub</c>, a token or a
-    ///     header (AB#10592).
+    ///     header.
     /// </summary>
     public static string DescribeCaller(ClaimsPrincipal user)
     {
         var kind = IsServiceToken(user) ? "service" : "user";
-        var clientId = RtLoggableCaller.Name(user.FindFirst(ClientIdClaimType)?.Value);
+        // The same strict reader as every other service: only the exact client_id claim of authenticated identities,
+        // one value, the allow-list; otherwise none.
+        var clientId = RtLoggableCaller.ClientIdFrom(user) ?? RtLoggableCaller.None;
         var tenant = RtLoggableCaller.Name(user.FindFirst(TenantIdClaimType)?.Value);
         var roles = RtLoggableCaller.Roles(user.RoleValues());
         return $"{kind} token, client_id '{clientId}', token tenant '{tenant}', roles '{roles}'";

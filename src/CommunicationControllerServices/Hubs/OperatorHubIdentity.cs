@@ -47,7 +47,7 @@ public sealed record OperatorIdentity(OperatorIdentityKind Kind, string? ClientI
 
     /// <summary>
     ///     The caller of the connection as <see cref="HubConnectionPrincipal.DescribeCaller" /> names it (token kind,
-    ///     <c>client_id</c>, token tenant, roles; never the <c>sub</c>, AB#10592), or <c>null</c> for an unauthenticated
+    ///     <c>client_id</c>, token tenant, roles; never the <c>sub</c>), or <c>null</c> for an unauthenticated
     ///     connection. Set by <see cref="OperatorHubIdentityGuard.Resolve" />.
     /// </summary>
     public string? Caller { get; init; }
@@ -57,7 +57,7 @@ public sealed record OperatorIdentity(OperatorIdentityKind Kind, string? ClientI
 
     /// <summary>
     ///     Text for log lines and error events: the identity kind, the caller (token kind, <c>client_id</c>, token
-    ///     tenant, roles) and the route. Never a token and never the <c>sub</c> (AB#10592).
+    ///     tenant, roles) and the route. Never a token and never the <c>sub</c>.
     /// </summary>
     public string Describe()
     {
@@ -136,7 +136,7 @@ public sealed class OperatorHubIdentityGuard
             return new OperatorIdentity(OperatorIdentityKind.None, null, "unauthenticated");
         }
 
-        // AB#10592: every line naming this identity names the caller by kind, client_id, tenant and roles, never the sub.
+        // Every line naming this identity names the caller by kind, client_id, tenant and roles, never the sub.
         return ResolveAuthenticated(user) with { Caller = HubConnectionPrincipal.DescribeCaller(user) };
     }
 

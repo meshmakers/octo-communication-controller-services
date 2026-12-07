@@ -206,7 +206,7 @@ internal sealed class CommunicationWriteRoleHandler(IOptionsMonitor<Communicatio
     /// </summary>
     internal static string Describe(ClaimsPrincipal user, object? resource)
     {
-        // AB#10592: the caller part is shared with the hub lines (HubConnectionPrincipal.DescribeCaller) and uses the
+        // The caller part is shared with the hub lines (HubConnectionPrincipal.DescribeCaller) and uses the
         // engine's RtLoggableCaller rule for client id, tenant and role names.
         var target = resource switch
         {

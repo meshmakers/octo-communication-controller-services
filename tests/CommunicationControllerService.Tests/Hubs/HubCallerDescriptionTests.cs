@@ -8,7 +8,7 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 namespace Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Hubs;
 
 /// <summary>
-///     AB#10592 — every log line of the communication controller that names a hub caller (adapter, adapter pool and
+///     Every log line of the communication controller that names a hub caller (adapter, adapter pool and
 ///     operator hub filters, the operator identity) names token kind, <c>client_id</c>, token tenant and roles, and the
 ///     route; never the <c>sub</c>. Client id, tenant and role names go through the engine's shared rule
 ///     (<c>RtLoggableCaller</c>), so a role name or client id cannot start a second line, forge a field or flood the line.

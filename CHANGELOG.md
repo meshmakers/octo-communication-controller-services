@@ -2,8 +2,6 @@
 
 ## Unreleased
 
-### Fixed
-
 - **AB#10592** (security) — hub log lines never name the `sub`: `HubConnectionPrincipal.Describe` (adapter,
   adapter pool and operator hub filters) names connection, token kind, `client_id`, token tenant, roles and scopes;
   the route follows from the filters. `OperatorIdentity.Describe` names the identity kind, the same caller part and the
