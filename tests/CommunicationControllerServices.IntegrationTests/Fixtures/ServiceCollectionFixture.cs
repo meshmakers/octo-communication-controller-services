@@ -139,8 +139,8 @@ public abstract class ServiceCollectionFixture : ITestOutputHelperAccessor, IAsy
         Services.AddSingleton<IPipelineDebugService, PipelineDebugService>();
         Services.AddTransient<ITriggerManagementService, TriggerManagementService>();
 
-        Services.AddScopedMultipleInterfaces<DefaultConfigurationCreatorService, IDefaultConfigurationCreatorService,
-            IConfigurationService>();
+        // Same wiring as Program.cs: IConfigurationService is the per-tenant serialized service over the creator.
+        Services.AddCommunicationConfigurationService();
         Services.AddSingletonMultipleInterfaces<DeploymentSiteHubCache, IDeploymentSiteCache, IDeploymentSiteCachePublish>();
         Services.AddSingletonMultipleInterfaces<AdapterCache, IAdapterCache, IAdapterCachePublish>();
 
