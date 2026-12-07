@@ -111,7 +111,9 @@ refused role and per unmatched adapter reference.
 **Removed adapter.** Removing an adapter leaves its own pipeline service account and identity client behind. The tenant
 sweep (`RevokeGrantsOfRemovedAdaptersAsync`) finds every declarative account with blueprint-granted roles whose
 deterministic name (`pipeline-service-account-<adapterRtId>`) names no adapter of the tenant and that no adapter links:
-identity receives the account's declaration alone (no secret on the wire, so the client keeps its secret and nothing is
+the derived client `octo-pipeline-sa-<adapterRtId>` - never another one: a configuration whose stored `ClientId` differs
+is skipped with a warning event, so a planted or hand-edited configuration cannot reset another client's roles -
+receives the account's declaration alone (no secret on the wire, so the client keeps its secret and nothing is
 re-keyed), the provenance is cleared and every role gets a revoke event ("of removed adapter '<rtId>'", blueprint from
 `BlueprintGrantSources`). No grant and no seed is read. Deleting the orphaned account and client stays an operator step
 (pre-existing adapter lifecycle).

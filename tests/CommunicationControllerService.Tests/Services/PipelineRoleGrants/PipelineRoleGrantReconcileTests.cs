@@ -630,4 +630,33 @@ internal class PipelineRoleGrantReconcileTests
             .IsNull();
         await Assert.That(PipelineServiceAccountProvisioningService.OwnerRtIdOfAdapterAccount(null)).IsNull();
     }
+
+    [Test]
+    public async Task Sweep_PlantedConfigurationNamingAnotherClient_ChangesNoClientAndWarns()
+    {
+        // A configuration with the adapter-account name of a removed (or never existing) adapter that names another,
+        // live client: the sweep must not send that client a role set.
+        var removedAdapterRtId = OctoObjectId.GenerateNewId();
+        var planted = OrphanAccount(removedAdapterRtId);
+        planted.ClientId = "octo-pipeline-sa-6a0e000000000000000a0001";
+        planted.AssignedRoleNames = new AttributeStringValueList([CommonConstants.CommunicationManagementRole]);
+        _communicationRepository.GetAdaptersAsync(TenantId).Returns([]);
+        _communicationRepository.GetServiceAccountsAsync(TenantId).Returns([planted]);
+        _grantResolver.ResolveAsync(TenantId).Returns(PipelineRoleGrantPlan.Empty);
+
+        await _sut.EnsureTenantProvisionedAsync(TenantId);
+
+        using var _ = Assert.Multiple();
+        var sentClients = _commandClient.ReceivedCalls()
+            .Where(c => c.GetMethodInfo().Name == nameof(ICommandClient<CreateIdentityDataCommandRequest>.GetResponse))
+            .SelectMany(c => ((CreateIdentityDataCommandRequest)c.GetArguments()[0]!).Clients ?? [])
+            .Select(c => c.ClientId)
+            .ToList();
+        await Assert.That(sentClients).IsEmpty();
+        await _communicationRepository.DidNotReceiveWithAnyArgs()
+            .SetBlueprintGrantedRoleNamesAsync(default!, default!, default!, default!);
+        await Assert.That(StoredEventMessages(RtEventLevelsEnum.Warning).Single())
+            .Contains("names the client 'octo-pipeline-sa-6a0e000000000000000a0001'");
+        await Assert.That(StoredEventMessages(RtEventLevelsEnum.Information)).IsEmpty();
+    }
 }

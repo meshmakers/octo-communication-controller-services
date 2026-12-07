@@ -1122,8 +1122,10 @@ internal class PipelineServiceAccountProvisioningService(
 
     /// <summary>
     /// AB#6550 (O3): the own account of an adapter that no longer exists keeps its client and configuration (adapter
-    /// removal does not delete them), so the roles a blueprint grant gave it are taken away here: identity receives the
-    /// account's declaration alone (no secret, so the client's current one stays and nothing is re-keyed), the
+    /// removal does not delete them), so the roles a blueprint grant gave it are taken away here: the derived client
+    /// <c>octo-pipeline-sa-&lt;adapterRtId&gt;</c> (never another client: a configuration whose stored ClientId differs is
+    /// skipped with a warning event) receives the account's declaration alone (no secret, so the client's current one
+    /// stays and nothing is re-keyed), the
     /// provenance is cleared and every role gets a revoke event with the blueprint from the provenance. No seed is read.
     /// Only a declarative account that holds blueprint-granted roles and is linked to no adapter is touched; a failure
     /// is logged and retried by the next sweep.
@@ -1161,8 +1163,22 @@ internal class PipelineServiceAccountProvisioningService(
                     continue; // still linked: the adapter path reconciles it
                 }
 
-                var clientId = ReadAttribute(configuration, nameof(RtServiceAccountConfiguration.ClientId)) ??
-                               $"{ClientIdPrefix}{ownerRtId}";
+                // Only the derived client of the removed adapter is ever changed: a configuration that carries the
+                // adapter-account name but names another client (a planted or hand-edited entity) could otherwise
+                // reset that client's roles. It is skipped with a warning event.
+                var clientId = $"{ClientIdPrefix}{ownerRtId}";
+                var storedClientId = ReadAttribute(configuration, nameof(RtServiceAccountConfiguration.ClientId));
+                if (!string.IsNullOrWhiteSpace(storedClientId) &&
+                    !string.Equals(storedClientId, clientId, StringComparison.Ordinal))
+                {
+                    await StoreGrantEventAsync(tenantId, RtEventLevelsEnum.Warning,
+                        $"Pipeline service account '{configuration.RtWellKnownName}' of removed adapter '{ownerRtId}' names " +
+                        $"the client '{storedClientId}' instead of '{clientId}'; its blueprint-granted roles were not revoked " +
+                        "and no client was changed. Check or delete the configuration.",
+                        configuration.ToRtEntityId());
+                    continue;
+                }
+
                 await SendIdentityClientAsync(tenantId, $"Pipeline service account of removed adapter {ownerRtId}",
                     clientId, secret: null, EffectiveRoleNames(configuration.AssignedRoleNames),
                     configuration.AllowDelegation ?? true, mayActAsClientIds: null);

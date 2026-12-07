@@ -22,7 +22,8 @@
   Revoke events name the blueprint id and version from the new runtime-state attribute
   `ServiceAccountConfiguration.BlueprintGrantSources` (`<role>=<blueprint>`), also after an uninstall erased the grant.
   The tenant sweep takes the granted roles away from the account of a removed adapter (provenance only, no seed read,
-  no secret on the wire). Platform role names and the string-array reading come from the engine's shared
+  no secret on the wire; only the derived client `octo-pipeline-sa-<adapterRtId>`, a configuration naming another
+  client is skipped with a warning event). Platform role names and the string-array reading come from the engine's shared
   `BlueprintPlatformRoleNames` / `BlueprintSeedElementIds.ReadStrings`, the same the asset repository's seed guard uses.
   `docs/pipeline-service-account-identity.md` marks the `AddClientToRole` step obsolete for blueprints that declare a
   grant. Integration test `PipelineRoleGrantEndToEndTests` (install, reconcile, identity roles, uninstall).
