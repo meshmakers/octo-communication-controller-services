@@ -1,5 +1,5 @@
 $schema: https://schemas.meshmakers.cloud/construction-kit-meta.schema.json
-# 4.28.0 (AB#10626, Feature AB#8585) adds the optional String attribute AiConfiguration.BaseUrl (ownership TenantOwned):
+# 4.28.0 adds the optional String attribute AiConfiguration.BaseUrl (ownership TenantOwned):
 # the provider endpoint as a plain URL next to the write-only ApiKey, like the other configuration types. Additive, a
 # Minor against 4.26.0 (row A1). No access change, no acknowledgement (the two of 4.26.0 were valid for that release
 # only, OCTO-CK204), no migration: existing AiConfigurations load unchanged. ProviderEndpoint stays as legacy.

@@ -4,11 +4,15 @@ $schema: https://schemas.meshmakers.cloud/construction-kit-elements.schema.json
 # them and an export carries them. The identity is a reference by name to a ServiceAccountConfiguration, which holds
 # its credential; the optional AccessToken (a bearer token for MCP servers that need one, e.g. an API key) is the only
 # Secret: write-only, never exported, never seeded.
+# ServerUrl is a plain TenantOwned String, like AiConfiguration.BaseUrl: the accepted residual risk is that a writer who
+# may update the configuration but cannot read the AccessToken (or the service account's credential) changes the URL,
+# and the next call sends the credential there. Consumers (LlmQuery@1) accept https only, plain http only on a loopback
+# address, with or without a credential, and refuse the configuration before any call otherwise.
 attributes:
   - id: McpConfigurationServerUrl
     valueType: String
     ownership: TenantOwned
-    description: 'Full URL of the MCP endpoint, used as is (nothing is appended), e.g. https://<host>/<tenant>/mcp for the OctoMesh MCP server or https://mcp.deepwiki.com/mcp. The credential of this configuration (service account token or AccessToken), if any, is sent to this URL.'
+    description: 'Full URL of the MCP endpoint, used as is (nothing is appended), e.g. https://<host>/<tenant>/mcp for the OctoMesh MCP server or https://mcp.deepwiki.com/mcp. https only; http is accepted for loopback addresses only. The credential of this configuration (service account token or AccessToken), if any, is sent to this URL.'
   - id: McpServiceAccountConfigurationName
     valueType: String
     ownership: TenantOwned

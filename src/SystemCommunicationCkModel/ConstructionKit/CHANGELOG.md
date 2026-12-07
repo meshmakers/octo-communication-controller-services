@@ -20,6 +20,8 @@ is skipped).
 
 - Description of 'AiConfiguration-1' attribute 'Temperature' names the range (0 = deterministic; Anthropic accepts
   0–1, OpenAI-compatible endpoints 0–2) _(patch — description only)_
+- Description of 'AiConfiguration-1' attribute 'ProviderEndpoint' starts with "Legacy, kept for compatibility; prefer
+  BaseUrl + ApiKey" _(patch — description only)_
 
 AB#10626 (Feature AB#8585): an AiConfiguration points at Microsoft Foundry, OpenRouter, Azure OpenAI or a local
 Ollama/vLLM with the optional plain `BaseUrl` next to the write-only `ApiKey`, like WeClappConfiguration,

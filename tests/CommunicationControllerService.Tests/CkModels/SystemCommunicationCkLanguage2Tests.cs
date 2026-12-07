@@ -31,7 +31,7 @@ internal class SystemCommunicationCkLanguage2Tests
     }
 
     [Test]
-    public async Task EmbeddedModel_IsSystemCommunication_4_26_0_OnCkLanguage2_WithTheWriteAccessMinEngineVersion()
+    public async Task EmbeddedModel_IsSystemCommunication_4_28_0_OnCkLanguage2_WithTheWriteAccessMinEngineVersion()
     {
         var root = await LoadEmbeddedSystemCommunicationAsync();
 
@@ -42,7 +42,8 @@ internal class SystemCommunicationCkLanguage2Tests
         // attribute DeployableWorkload.DeployedChartVersion (no new engine feature, so the minimum engine version stays),
         // 4.24.0 (AB#9387) the optional trigger selection parameters of PipelineTrigger.DeployAll / UndeployAll,
         // 4.25.0 (AB#10362) the DeploymentState value Paused, 4.26.0 the role WorkloadDeployment on
-        // DeployableWorkload.SetChartVersion-1 and Deploy-1, 4.28.0 the optional plain AiConfiguration.BaseUrl.
+        // DeployableWorkload.SetChartVersion-1 and Deploy-1, 4.28.0 the optional plain AiConfiguration.BaseUrl and the
+        // type McpConfiguration.
         await Assert.That(root.ModelId.ToString()).IsEqualTo("System.Communication-4.28.0");
         await Assert.That(root.CkLanguage).IsEqualTo(2);
         // The compiler stamps minEngineVersion for a ckLanguage 2 model; the sources never set it. It is the maximum of
@@ -175,11 +176,11 @@ internal class SystemCommunicationCkLanguage2Tests
     ///     published baseline (4.17.0 to 4.21.0 carried none). 4.22.0 acknowledged exactly its two writeAccess blocks (row T8);
     ///     4.23.0 (AB#10273), 4.24.0 (AB#9387) and 4.25.0 (AB#10362), all purely additive, carry none. 4.26.0
     ///     acknowledged exactly the two widened method role lists (row M12 looser). 4.28.0 (the optional
-    ///     AiConfiguration.BaseUrl) is purely additive and carries none. A new acknowledgement is a deliberate decision
+    ///     AiConfiguration.BaseUrl and the type McpConfiguration) is purely additive and carries none. A new acknowledgement is a deliberate decision
     ///     that updates this test.
     /// </summary>
     [Test]
-    public async Task The4_27_0Release_CarriesNoAcknowledgement()
+    public async Task The4_28_0Release_CarriesNoAcknowledgement()
     {
         var root = await LoadEmbeddedSystemCommunicationAsync();
 
@@ -250,7 +251,7 @@ internal class SystemCommunicationCkLanguage2Tests
     /// <summary>
     ///     AB#9308, 4.20.0: <c>AiConfiguration.ProviderEndpoint</c> is an optional Secret that seals the provider URL and the key
     ///     issued for it as one value, so existing AiConfigurations stay valid and the URL cannot be changed without the key
-    ///     being supplied in the same write. 4.28.0 (AB#10626) adds the plain optional <c>BaseUrl</c> next to the write-only
+    ///     being supplied in the same write. 4.28.0 adds the plain optional <c>BaseUrl</c> next to the write-only
     ///     ApiKey, like the other configuration types: the residual redirect risk (a writer changes the URL and the stored
     ///     ApiKey is sent there) is an accepted decision until the platform-wide endpoint + Secret pairing. AiConfiguration
     ///     declares exactly the listed attributes, so a new attribute on this type is a deliberate decision that must update
@@ -296,7 +297,7 @@ internal class SystemCommunicationCkLanguage2Tests
 
         var type = (root.Types ?? []).Single(t => t.TypeId.Name == "McpConfiguration");
         await Assert.That(type.WriteAccess).IsNull();
-        await Assert.That(type.DerivedFromCkTypeId?.ToString()).Contains("Configuration");
+        await Assert.That(type.DerivedFromCkTypeId?.ToRtCkId().FullName).IsEqualTo("System/Configuration-1");
         var attributes = (type.Attributes ?? []).ToDictionary(a => a.AttributeName);
         await Assert.That(attributes.Keys).IsEquivalentTo(new[]
         {
