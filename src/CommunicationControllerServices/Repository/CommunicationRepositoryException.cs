@@ -536,5 +536,23 @@ internal class CommunicationRepositoryException : Exception
             $"[{tenantId}] Failed to get granting roles for data permissions", exception);
     }
 
+    internal static Exception CommonFailedGettingRoles(string tenantId, Exception exception)
+    {
+        return new CommunicationRepositoryException($"[{tenantId}] Failed to get roles", exception);
+    }
+
+    internal static Exception CommonFailedGettingPipelineRoleGrants(string tenantId, Exception exception)
+    {
+        return new CommunicationRepositoryException($"[{tenantId}] Failed to get pipeline role grants", exception);
+    }
+
+    internal static Exception CommonFailedSettingBlueprintGrantedRoles(string tenantId, OctoObjectId serviceAccountRtId,
+        Exception exception)
+    {
+        return new CommunicationRepositoryException(
+            $"[{tenantId}] Failed to store the blueprint-granted roles of service account '{serviceAccountRtId}'",
+            exception);
+    }
+
     #endregion
 }

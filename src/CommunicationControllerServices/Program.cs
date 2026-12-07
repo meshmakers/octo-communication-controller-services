@@ -14,6 +14,7 @@ using Meshmakers.Octo.Backend.CommunicationControllerServices.Options;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Repository;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Resources;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
+using Meshmakers.Octo.Backend.CommunicationControllerServices.Services.PipelineRoleGrants;
 using Meshmakers.Octo.Sdk.Common.Encryption;
 using Meshmakers.Octo.Communication.Contracts;
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
@@ -113,6 +114,10 @@ try
     // place a tenant database credential is produced for a pool member, and the only line AB#5255
     // has to change.
     builder.Services.AddSingleton<ITenantDatabaseCredentialResolver, TenantDatabaseCredentialResolver>();
+    // AB#6550: reads and judges the blueprint role grants (PipelineRoleGrant) for the service-account reconcile, the
+    // health and the roleGrants endpoint.
+    builder.Services.AddSingleton<IPipelineRoleGrantResolver, PipelineRoleGrantResolver>();
+    builder.Services.AddSingleton<IPipelineRoleGrantReportService, PipelineRoleGrantReportService>();
     builder.Services
         .AddSingleton<IPipelineServiceAccountProvisioningService, PipelineServiceAccountProvisioningService>();
     builder.Services
@@ -323,6 +328,10 @@ try
             // changed definitions to the adapters that run them, so a changed route authorization
             // takes effect without an undeploy/deploy of the data flow.
             c.AddBroadcastEventConsumer<BlueprintAppliedConsumer, BlueprintUpdated>();
+
+            // AB#6550: an uninstall erases the blueprint's role grants; the same consumer runs the service-account sweep,
+            // which takes the granted roles away again.
+            c.AddBroadcastEventConsumer<BlueprintAppliedConsumer, BlueprintUninstalled>();
 
             // AB#4918: durable co-wake queue. Cron companion schedules of pipelines on OnDemand
             // workloads land here; a wake tick fired while the controller restarts must survive,

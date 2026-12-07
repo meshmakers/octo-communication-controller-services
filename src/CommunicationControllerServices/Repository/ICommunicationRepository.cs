@@ -1156,5 +1156,26 @@ public interface ICommunicationRepository
     Task<IReadOnlyDictionary<OctoObjectId, IReadOnlyList<RtEntity>>> GetGrantingRolesForDataPermissionsAsync(
         string tenantId, IReadOnlyCollection<OctoObjectId> permissionRtIds);
 
+    /// <summary>
+    /// AB#6550: all <c>System.Identity/Role</c> entities of the tenant, read untyped (see
+    /// <see cref="SystemIdentityCkIds" />). The role-grant resolver needs every role to decide whether a granted role
+    /// name resolves to exactly one entity and which blueprint seeded it.
+    /// </summary>
+    Task<IReadOnlyCollection<RtEntity>> GetRolesAsync(string tenantId);
+
+    /// <summary>
+    /// AB#6550: all <c>System.Communication/PipelineRoleGrant</c> entities of the tenant (blueprint role grants for the
+    /// adapters' pipeline service accounts).
+    /// </summary>
+    Task<IReadOnlyCollection<RtPipelineRoleGrant>> GetPipelineRoleGrantsAsync(string tenantId);
+
+    /// <summary>
+    /// AB#6550: writes only the runtime-state attribute <c>BlueprintGrantedRoleNames</c> of a
+    /// <c>ServiceAccountConfiguration</c> - the provenance of the roles the last reconcile materialised because of a
+    /// blueprint grant. No other attribute (secret included) is touched.
+    /// </summary>
+    Task SetBlueprintGrantedRoleNamesAsync(string tenantId, OctoObjectId serviceAccountRtId,
+        IReadOnlyList<string> roleNames);
+
     #endregion
 }

@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using Duende.IdentityModel;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Options;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Repository;
+using Meshmakers.Octo.Backend.CommunicationControllerServices.Services.PipelineRoleGrants;
 using Meshmakers.Octo.Common.DistributionEventHub.Services;
 using Meshmakers.Octo.Communication.Contracts;
 using Meshmakers.Octo.ConstructionKit.Contracts;
@@ -13,6 +14,7 @@ using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.Runtime.Contracts.Secrets;
 using Meshmakers.Octo.Services.Contracts.DistributionEventHub.Commands;
 using Meshmakers.Octo.Services.Contracts.DistributionEventHub.Commands.Payloads;
+using Meshmakers.Octo.Services.Notifications.Generated.System.Notification.v2;
 using Microsoft.Extensions.Options;
 using NLog;
 
@@ -34,7 +36,8 @@ internal class PipelineServiceAccountProvisioningService(
     IOptions<CommunicationControllerOptions> options,
     IWorkloadEncryptionService encryptionService,
     TimeProvider? timeProvider = null,
-    IWorkloadTemplateResolver? templateResolver = null)
+    IWorkloadTemplateResolver? templateResolver = null,
+    IPipelineRoleGrantResolver? roleGrantResolver = null)
     : IPipelineServiceAccountProvisioningService
 {
     private static readonly Logger Logger = LogManager.GetCurrentClassLogger();
@@ -318,11 +321,15 @@ internal class PipelineServiceAccountProvisioningService(
         var alreadyProvisioned = 0;
         var failures = new List<string>();
 
+        // AB#6550: the blueprint role grants are judged once per sweep, for every adapter of it.
+        var grantPlan = await ResolveGrantPlanAsync(tenantId);
+        await ReportGrantPlanAsync(tenantId, grantPlan);
+
         foreach (var adapter in adapters)
         {
             // Per-adapter isolation: one adapter whose provisioning fails must not stop the others,
             // exactly like DefaultConfigurationInitializationService isolates one tenant from the rest.
-            var outcome = await EnsureAdapterProvisionedAsync(tenantId, adapter);
+            var outcome = await EnsureAdapterProvisionedCoreAsync(tenantId, adapter, grantPlan);
             switch (outcome)
             {
                 case PipelineServiceAccountProvisioningOutcome.Provisioned:
@@ -453,12 +460,23 @@ internal class PipelineServiceAccountProvisioningService(
     }
 
     /// <inheritdoc />
-    public async Task<PipelineServiceAccountProvisioningOutcome> EnsureAdapterProvisionedAsync(string tenantId,
+    public Task<PipelineServiceAccountProvisioningOutcome> EnsureAdapterProvisionedAsync(string tenantId,
         RtAdapter adapter)
+    {
+        return EnsureAdapterProvisionedCoreAsync(tenantId, adapter, grantPlan: null);
+    }
+
+    /// <summary>
+    /// <see cref="EnsureAdapterProvisionedAsync" /> with the AB#6550 grant plan of a tenant sweep (<c>null</c> = resolve
+    /// it for this adapter).
+    /// </summary>
+    private async Task<PipelineServiceAccountProvisioningOutcome> EnsureAdapterProvisionedCoreAsync(string tenantId,
+        RtAdapter adapter, PipelineRoleGrantPlan? grantPlan)
     {
         try
         {
-            var result = await ReconcileAdapterAsync(tenantId, adapter, ServiceAccountReconcileContext.System);
+            var result = await ReconcileAdapterCoreAsync(tenantId, adapter, ServiceAccountReconcileContext.System,
+                grantPlan);
             await NoteRecoveredAsync(tenantId, adapter);
             return result.Outcome;
         }
@@ -504,8 +522,18 @@ internal class PipelineServiceAccountProvisioningService(
     }
 
     /// <inheritdoc />
-    public async Task<ServiceAccountReconcileResult> ReconcileAdapterAsync(string tenantId, RtAdapter adapter,
+    public Task<ServiceAccountReconcileResult> ReconcileAdapterAsync(string tenantId, RtAdapter adapter,
         ServiceAccountReconcileContext context)
+    {
+        return ReconcileAdapterCoreAsync(tenantId, adapter, context, grantPlan: null);
+    }
+
+    /// <summary>
+    /// <see cref="ReconcileAdapterAsync" /> with the AB#6550 grant plan of a tenant sweep; <c>null</c> resolves the plan
+    /// when the account is declarative and the pass may materialise roles.
+    /// </summary>
+    private async Task<ServiceAccountReconcileResult> ReconcileAdapterCoreAsync(string tenantId, RtAdapter adapter,
+        ServiceAccountReconcileContext context, PipelineRoleGrantPlan? grantPlan)
     {
         var wellKnownName = BuildWellKnownName(adapter.RtId);
         var clientId = BuildClientId(adapter.RtId);
@@ -528,7 +556,9 @@ internal class PipelineServiceAccountProvisioningService(
             // by the standalone branch of ReconcileConfigurationAsync.
             mayActAsClientIds: null, impersonationCapable: false,
             (entity, isNewEntity) => communicationRepository.SavePipelineServiceAccountAsync(tenantId,
-                adapter.ToRtEntityId(), entity, isNewEntity));
+                adapter.ToRtEntityId(), entity, isNewEntity),
+            // AB#6550: only an adapter's own account takes blueprint role grants.
+            grantTarget: new RoleGrantTarget(adapter, grantPlan));
 
         if (result.Outcome != PipelineServiceAccountProvisioningOutcome.AlreadyProvisioned)
         {
@@ -660,11 +690,16 @@ internal class PipelineServiceAccountProvisioningService(
     ///     AB#8982: an actor lookup failed this pass, so <paramref name="impersonationCapable" /> is not
     ///     authoritative.
     /// </param>
+    /// <param name="grantTarget">
+    ///     AB#6550: the adapter whose own account this is, with the grant plan of a sweep (or none, then it is
+    ///     resolved here). <c>null</c> for a standalone account: blueprint role grants never reach it.
+    /// </param>
     private async Task<ServiceAccountReconcileResult> ReconcileCoreAsync(string tenantId,
         RtServiceAccountConfiguration? existing, bool isLinked, string wellKnownName, string clientId,
         string clientDisplayName, ServiceAccountReconcileContext context, IList<string>? mayActAsClientIds,
         bool impersonationCapable, Func<RtServiceAccountConfiguration, bool, Task> saveAsync,
-        bool keepIdentitySecretWhileImpersonating = false, bool impersonationVerdictUnknown = false)
+        bool keepIdentitySecretWhileImpersonating = false, bool impersonationVerdictUnknown = false,
+        RoleGrantTarget? grantTarget = null)
     {
         // Read through GetAttributeValueOrDefault, never through the generated properties — kept
         // even though 3.33.0 made IssuerUri/ClientSecret/TenantId optional (their getters no
@@ -731,6 +766,10 @@ internal class PipelineServiceAccountProvisioningService(
 
         string[]? rolesToMaterialize = null;
         var roleChangesSkipped = false;
+        // AB#6550: the roles the blueprint grants give this account in this pass; null = grants do not apply (standalone
+        // or legacy account, a pass that changes no role, a grant plan that could not be read).
+        IReadOnlyList<string>? grantedRoles = null;
+        PipelineRoleGrantPlan? appliedPlan = null;
         if (declaredRoleNames != null || isNewEntity)
         {
             // AB#8563: the declaration plus the baseline (StreamDataReader) — added, never replacing
@@ -739,6 +778,29 @@ internal class PipelineServiceAccountProvisioningService(
             if (context.MaterializeRoles)
             {
                 rolesToMaterialize = declared;
+                if (grantTarget != null)
+                {
+                    // AB#9776 / invariant 3: an account that names another installation or tenant is not a target.
+                    var foreignIdentity = issuerUriToPersist != null || tenantIdToPersist != null;
+                    var plan = foreignIdentity
+                        ? PipelineRoleGrantPlan.Empty
+                        : grantTarget.Plan ?? await ResolveGrantPlanAsync(tenantId, reportUnreadable: true);
+                    if (!plan.IsReadable)
+                    {
+                        // Invariant 5, fail closed both ways: no role goes onto the wire this pass - nothing is added
+                        // and nothing is removed, the blueprint-granted roles the account holds stay as they are.
+                        rolesToMaterialize = null;
+                        Logger.Warn(
+                            "[{TenantId}] Reconcile of pipeline service account '{WellKnownName}' (client '{ClientId}') changed no role: the blueprint role grants could not be read",
+                            tenantId, wellKnownName, clientId);
+                    }
+                    else
+                    {
+                        grantedRoles = plan.RolesFor(grantTarget.Adapter.RtId.ToString());
+                        appliedPlan = plan;
+                        rolesToMaterialize = declared.Concat(grantedRoles).Distinct(StringComparer.Ordinal).ToArray();
+                    }
+                }
             }
             else
             {
@@ -810,7 +872,13 @@ internal class PipelineServiceAccountProvisioningService(
         {
             // Healthy and current: entity complete, linked to its owner, and its issuer/tenant are
             // either empty (the AB#5115 installation default) or a deliberate foreign target.
-            // Leave it completely untouched.
+            // Leave it completely untouched - apart from the AB#6550 grant provenance (runtime state).
+            if (grantedRoles != null)
+            {
+                await RecordGrantProvenanceAsync(tenantId, existing!, existing!.RtId, clientId, grantTarget!.Adapter,
+                    grantedRoles, appliedPlan!);
+            }
+
             return new ServiceAccountReconcileResult(PipelineServiceAccountProvisioningOutcome.AlreadyProvisioned,
                 clientId, wellKnownName, roleChangesSkipped);
         }
@@ -828,11 +896,154 @@ internal class PipelineServiceAccountProvisioningService(
 
         await saveAsync(entity, isNewEntity);
 
+        if (grantedRoles != null)
+        {
+            await RecordGrantProvenanceAsync(tenantId, existing, entity.RtId, clientId, grantTarget!.Adapter,
+                grantedRoles, appliedPlan!);
+        }
+
         return new ServiceAccountReconcileResult(
             isNewEntity
                 ? PipelineServiceAccountProvisioningOutcome.Provisioned
                 : PipelineServiceAccountProvisioningOutcome.Repaired,
             clientId, wellKnownName, roleChangesSkipped);
+    }
+
+    /// <summary>AB#6550: the adapter whose own account a reconcile converges, with the grant plan of a sweep.</summary>
+    private sealed record RoleGrantTarget(RtAdapter Adapter, PipelineRoleGrantPlan? Plan);
+
+    /// <summary>
+    /// AB#6550: the grant plan of the tenant. Without a resolver (unit tests of the reconcile alone) no grant exists.
+    /// </summary>
+    /// <param name="tenantId">Tenant identifier.</param>
+    /// <param name="reportUnreadable">Store a warning event when the plan cannot be read (single-adapter passes; a
+    ///     sweep reports through <see cref="ReportGrantPlanAsync" />).</param>
+    private async Task<PipelineRoleGrantPlan> ResolveGrantPlanAsync(string tenantId, bool reportUnreadable = false)
+    {
+        if (roleGrantResolver == null)
+        {
+            return PipelineRoleGrantPlan.Empty;
+        }
+
+        var plan = await roleGrantResolver.ResolveAsync(tenantId);
+        if (!plan.IsReadable && reportUnreadable)
+        {
+            await StoreGrantEventAsync(tenantId, RtEventLevelsEnum.Warning, UnreadablePlanMessage(plan));
+        }
+
+        return plan;
+    }
+
+    private static string UnreadablePlanMessage(PipelineRoleGrantPlan plan)
+    {
+        return "Blueprint role grants (PipelineRoleGrant) could not be evaluated, so the reconcile changed no role of " +
+               $"any adapter's pipeline service account this pass (nothing granted, nothing revoked): {plan.Failure} " +
+               "The next system-initiated reconcile (tenant load, workload deploy, blueprint operation) tries again.";
+    }
+
+    /// <summary>
+    /// AB#6550: one warning per sweep for what a grant could not do - an unreadable plan, a refused role (platform role,
+    /// another blueprint's role, a role not seeded yet, a role that opens data another source protects) and an
+    /// adapter reference that matches no adapter. Nothing is stored for a plan without findings, so a repeated sweep
+    /// of a correct tenant writes no event.
+    /// </summary>
+    private async Task ReportGrantPlanAsync(string tenantId, PipelineRoleGrantPlan plan)
+    {
+        if (!plan.IsReadable)
+        {
+            await StoreGrantEventAsync(tenantId, RtEventLevelsEnum.Warning, UnreadablePlanMessage(plan));
+            return;
+        }
+
+        foreach (var grant in plan.Grants.Where(g => g.State == PipelineRoleGrantEvaluator.ActiveState))
+        {
+            foreach (var refusal in grant.RefusedRoles)
+            {
+                await StoreGrantEventAsync(tenantId, RtEventLevelsEnum.Warning,
+                    $"Blueprint role grant '{GrantLabel(grant)}' of blueprint '{grant.Blueprint}' does not hand out role " +
+                    $"'{refusal.RoleName}' ({refusal.Reason}): {refusal.Message}");
+            }
+
+            if (grant.UnmatchedAdapterReferences.Count > 0)
+            {
+                await StoreGrantEventAsync(tenantId, RtEventLevelsEnum.Warning,
+                    $"Blueprint role grant '{GrantLabel(grant)}' of blueprint '{grant.Blueprint}' names adapter(s) " +
+                    $"{string.Join(", ", grant.UnmatchedAdapterReferences.Select(r => $"'{r}'"))} that match no adapter " +
+                    "of this tenant (by rtId or well-known name); nothing is granted for them.");
+            }
+        }
+    }
+
+    private static string GrantLabel(PipelineRoleGrantStatus grant) => grant.WellKnownName ?? grant.RtId;
+
+    /// <summary>
+    /// AB#6550: stores the roles this pass materialised because of a grant on the account (runtime state, survives a
+    /// restart) and writes one tenant event per role granted or revoked since the last pass. Nothing is written when the
+    /// set is unchanged - a re-apply or a second reconcile adds no event. The identity side audits the role edge itself
+    /// (<c>IClientRoleStore</c>).
+    /// </summary>
+    private async Task RecordGrantProvenanceAsync(string tenantId, RtServiceAccountConfiguration? existing,
+        OctoObjectId serviceAccountRtId, string clientId, RtAdapter adapter, IReadOnlyList<string> grantedRoles,
+        PipelineRoleGrantPlan plan)
+    {
+        var previous = PipelineRoleGrantResolver.Strings(
+            existing?.GetAttributeValueOrDefault(nameof(RtServiceAccountConfiguration.BlueprintGrantedRoleNames)));
+        var added = grantedRoles.Except(previous, StringComparer.Ordinal).ToList();
+        var removed = previous.Except(grantedRoles, StringComparer.Ordinal).ToList();
+        if (added.Count == 0 && removed.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            await communicationRepository.SetBlueprintGrantedRoleNamesAsync(tenantId, serviceAccountRtId,
+                grantedRoles.Order(StringComparer.Ordinal).ToList());
+        }
+        catch (Exception e)
+        {
+            // The roles are already on the identity client; a lost provenance only costs the event and the origin in
+            // the health. The next pass writes it again.
+            Logger.Warn(e,
+                "[{TenantId}] Could not store the blueprint-granted roles of pipeline service account client '{ClientId}'",
+                tenantId, clientId);
+            return;
+        }
+
+        var adapterName = adapter.Name ?? adapter.RtId.ToString();
+        foreach (var role in added)
+        {
+            var sources = plan.Grants
+                .Where(g => g.State == PipelineRoleGrantEvaluator.ActiveState &&
+                            g.GrantedRoles.Contains(role, StringComparer.Ordinal) &&
+                            g.ReachedAdapterRtIds.Contains(adapter.RtId.ToString(), StringComparer.Ordinal))
+                .Select(g => $"'{g.Blueprint}' (grant '{GrantLabel(g)}')")
+                .ToList();
+            await StoreGrantEventAsync(tenantId, RtEventLevelsEnum.Information,
+                $"Role '{role}' granted to pipeline service account client '{clientId}' of adapter '{adapterName}' " +
+                $"(source: blueprint grant, blueprint {string.Join(", ", sources)}).", adapter.ToRtEntityId());
+        }
+
+        foreach (var role in removed)
+        {
+            await StoreGrantEventAsync(tenantId, RtEventLevelsEnum.Information,
+                $"Role '{role}' revoked from pipeline service account client '{clientId}' of adapter '{adapterName}' " +
+                "(source: blueprint grant): no active blueprint grant names it any more (uninstalled, disabled, " +
+                "updated or refused). A role the account declares in AssignedRoleNames stays.", adapter.ToRtEntityId());
+        }
+    }
+
+    private async Task StoreGrantEventAsync(string tenantId, RtEventLevelsEnum level, string message,
+        RtEntityId? associated = null)
+    {
+        try
+        {
+            await eventService.StoreEventAsync(tenantId, level, message, associated);
+        }
+        catch (Exception e)
+        {
+            Logger.Warn(e, "[{TenantId}] Could not store a blueprint role grant event", tenantId);
+        }
     }
 
     /// <inheritdoc />

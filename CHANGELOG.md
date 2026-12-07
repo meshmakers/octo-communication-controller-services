@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **AB#6550** (security) — a blueprint grants its own roles to the adapters' pipeline service accounts: System.Communication
+  **4.27.0** adds `PipelineRoleGrant` (`GrantedRoleNames`, `GrantScope` ListedAdapters/AllAdapters, `AdapterReferences`,
+  tenant-owned `Enabled`) and the runtime-state provenance `ServiceAccountConfiguration.BlueprintGrantedRoleNames`. The
+  reconcile sends `declaration ∪ baseline ∪ granted roles` to a declarative adapter account, after checking every grant
+  against the installed blueprint's seed, the own-roles rule (no platform role, exactly one role entity seeded by the
+  same blueprint) and the role's data reach (only data that only this blueprint protects); standalone, legacy and
+  foreign-identity accounts never take a grant, an unreadable plan changes no role. Grant and revoke are tenant events.
+  `BlueprintUninstalled` and delete-only blueprint events now run the sweep. New `GET {tenantId}/v1/serviceAccount/roleGrants`;
+  health and rights analysis count granted roles as expected. Docs: `docs/blueprint-pipeline-role-grants.md`.
+
 - **AB#10592** (security) — hub log lines never name the `sub`: `HubConnectionPrincipal.Describe` (adapter,
   adapter pool and operator hub filters) names connection, token kind, `client_id`, token tenant, roles and scopes;
   the route follows from the filters. `OperatorIdentity.Describe` names the identity kind, the same caller part and the

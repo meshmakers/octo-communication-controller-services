@@ -4820,6 +4820,90 @@ internal class CommunicationRepository : ICommunicationRepository
         }
     }
 
+    /// <inheritdoc />
+    public async Task<IReadOnlyCollection<RtEntity>> GetRolesAsync(string tenantId)
+    {
+        var tenantRepository = await _systemContext.FindTenantRepositoryAsync(tenantId);
+
+        using var session = await tenantRepository.GetSessionAsync();
+        try
+        {
+            var resultSet = await tenantRepository.GetRtEntitiesByTypeAsync(session,
+                SystemIdentityCkIds.RtCkRoleTypeId, RtEntityQueryOptions.Create());
+
+            return resultSet.Items.ToList();
+        }
+        catch (Exception e)
+        {
+            throw CommunicationRepositoryException.CommonFailedGettingRoles(tenantId, e);
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyCollection<RtPipelineRoleGrant>> GetPipelineRoleGrantsAsync(string tenantId)
+    {
+        var tenantRepository = await _systemContext.FindTenantRepositoryAsync(tenantId);
+
+        using var session = await tenantRepository.GetSessionAsync();
+        try
+        {
+            var resultSet = await tenantRepository.GetRtEntitiesByTypeAsync<RtPipelineRoleGrant>(session,
+                RtEntityQueryOptions.Create());
+
+            return resultSet.Items.ToList();
+        }
+        catch (Exception e)
+        {
+            throw CommunicationRepositoryException.CommonFailedGettingPipelineRoleGrants(tenantId, e);
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task SetBlueprintGrantedRoleNamesAsync(string tenantId, OctoObjectId serviceAccountRtId,
+        IReadOnlyList<string> roleNames)
+    {
+        var tenantRepository = await _systemContext.FindTenantRepositoryAsync(tenantId);
+
+        using var session = await tenantRepository.GetSessionAsync();
+        try
+        {
+            session.StartTransaction();
+
+            // Partial update: only the provenance attribute is set on the entity, so nothing else (the secret
+            // included) is written.
+            var serviceAccount = new RtServiceAccountConfiguration
+            {
+                RtId = serviceAccountRtId,
+                CkTypeId = SystemCommunicationCkIds.RtCkServiceAccountConfigurationTypeId,
+                BlueprintGrantedRoleNames = new AttributeStringValueList(roleNames.ToList())
+            };
+
+            var entityUpdateInfoList = new List<EntityUpdateInfo<RtServiceAccountConfiguration>>
+            {
+                EntityUpdateInfo<RtServiceAccountConfiguration>.CreateUpdate(serviceAccount.ToRtEntityId(),
+                    serviceAccount)
+            };
+
+            OperationResult operationResult = new();
+            await tenantRepository.ApplyChangesAsync(session, entityUpdateInfoList, operationResult);
+            if (operationResult.HasErrors || operationResult.HasFatalErrors)
+            {
+                throw CommunicationRepositoryException.CommonOperationFailed(operationResult);
+            }
+
+            await session.CommitTransactionAsync();
+        }
+        catch (CommunicationRepositoryException)
+        {
+            throw;
+        }
+        catch (Exception e)
+        {
+            throw CommunicationRepositoryException.CommonFailedSettingBlueprintGrantedRoles(tenantId,
+                serviceAccountRtId, e);
+        }
+    }
+
     #endregion
 
     #region Last-error tracking helpers

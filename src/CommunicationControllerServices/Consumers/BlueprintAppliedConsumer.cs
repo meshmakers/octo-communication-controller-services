@@ -57,6 +57,14 @@ namespace Meshmakers.Octo.Backend.CommunicationControllerServices.Consumers;
 /// Information like every automatic enable). A refused event holds this consumer for up to the reconciler's lookup time
 /// (60 s by default) before the reconcile below runs; the wait is cancelled when the host stops.
 /// </para>
+///
+/// <para>
+/// AB#6550 — blueprint role grants (<c>PipelineRoleGrant</c>) change which roles the adapters' pipeline service
+/// accounts hold. An install or update that adds a grant, an update that removes one (a delete-only update included)
+/// and an uninstall (<c>BlueprintUninstalled</c>, which erases the grant and its role) therefore all run the tenant
+/// sweep, which materialises the union of declaration, baseline and grants and lets identity's declarative sync remove
+/// what no source names any more. No pod restart is needed.
+/// </para>
 /// </summary>
 internal class BlueprintAppliedConsumer(
     ILogger<BlueprintAppliedConsumer> logger,
@@ -65,8 +73,25 @@ internal class BlueprintAppliedConsumer(
     IBlueprintCapabilityReconciler capabilityReconciler,
     IStarterDeploymentService starterDeploymentService,
     IHostApplicationLifetime lifetime)
-    : IDistributedConsumer<BlueprintApplied>, IDistributedConsumer<BlueprintUpdated>
+    : IDistributedConsumer<BlueprintApplied>, IDistributedConsumer<BlueprintUpdated>,
+        IDistributedConsumer<BlueprintUninstalled>
 {
+    /// <summary>
+    ///     AB#6550: an uninstall erased the blueprint's entities - its role grants and roles among them. The sweep takes
+    ///     the granted roles away again; deployed pipelines are refreshed like after a delete-only update.
+    /// </summary>
+    public async Task ConsumeAsync(IDistributedContext<BlueprintUninstalled> context)
+    {
+        var message = context.Message;
+        if (string.IsNullOrWhiteSpace(message.TenantId))
+        {
+            return;
+        }
+
+        await ReconcileAsync(message.TenantId, message.BlueprintId, entitiesAdded: 0, entitiesUpdated: 0,
+            entitiesDeleted: 1);
+    }
+
     public async Task ConsumeAsync(IDistributedContext<BlueprintApplied> context)
     {
         var message = context.Message;
@@ -159,8 +184,8 @@ internal class BlueprintAppliedConsumer(
             "Blueprint '{BlueprintId}' applied to tenant '{TenantId}' ({EntitiesAdded} added, {EntitiesUpdated} updated, {EntitiesDeleted} deleted) — reconciling pipeline service accounts and deployed pipelines",
             blueprintId, tenantId, entitiesAdded, entitiesUpdated, entitiesDeleted);
 
-        // A delete cannot have created an adapter or a service account; skip the sweep then.
-        if (entitiesAdded > 0 || entitiesUpdated > 0)
+        // AB#6550: a delete cannot have created an adapter or a service account, but it can have removed a blueprint
+        // role grant (or its role) whose role the accounts still hold - so every change runs the sweep.
         {
             try
             {

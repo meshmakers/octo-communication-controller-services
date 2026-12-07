@@ -1,0 +1,131 @@
+---
+description: "Blueprint role grants (PipelineRoleGrant): which of a blueprint's own roles the adapters' pipeline service accounts receive, the rules, the reconcile, revoke, uninstall, roleGrants endpoint, health"
+applies_to: "**/Services/PipelineRoleGrants/**, **/Consumers/BlueprintAppliedConsumer.cs"
+---
+
+## Blueprint role grants for pipeline service accounts (AB#6550)
+
+A pipeline runs as the own service account of its adapter (`octo-pipeline-sa-<adapterRtId>`). An app blueprint that
+protects its data with data policies needs that account to hold one of its own roles, otherwise the pipeline reads
+0 rows under `Enforce` and reports success. A blueprint declares this in its seed with a
+`System.Communication/PipelineRoleGrant` (CK **4.27.0**, additive minor); the controller materialises it. No
+`AddClientToRole` step is needed. On declarative accounts the old manual step does not even survive: the identity
+sync removes every role edge outside the declaration on the next system reconcile (Thor, 2026-10-30).
+
+### The element
+
+| Attribute | Ownership | Meaning |
+|-----------|-----------|---------|
+| `GrantedRoleNames` | SeedOwned | Role names to hand out - only roles the same blueprint seeds. |
+| `GrantScope` | SeedOwned | `ListedAdapters` (0, default) or `AllAdapters` (1). |
+| `AdapterReferences` | SeedOwned | Adapter rtIds or well-known names of the tenant, for `ListedAdapters`. |
+| `Enabled` | TenantOwned | `false` revokes the grant without uninstalling; kept by updates and re-applies. |
+| `ServiceAccountConfiguration.BlueprintGrantedRoleNames` | RuntimeState | Written by the controller only: the roles the last reconcile materialised because of a grant (provenance for events, health and rights analysis). |
+
+A blueprint that declares a grant needs `System.Communication-[4.27,5.0)` in its dependencies. An `AllAdapters`
+grant is installed, re-applied or updated only by a caller of the target tenant with `UserManagement` (asset
+repository seed guard `BlueprintPipelineRoleGrantSeedGuard`, engine message 57; octo-asset-repo-services
+`docs/blueprint-seed-guard.md`).
+
+Example seed entity:
+
+```yaml
+- rtId: 6a0e00000000000000000b01
+  rtWellKnownName: shop-pipeline-reader-grant
+  ckTypeId: System.Communication/PipelineRoleGrant
+  attributes:
+    - id: System.Communication/GrantedRoleNames
+      value: [ShopReader]
+    - id: System.Communication/GrantScope
+      value: ListedAdapters
+    - id: System.Communication/AdapterReferences
+      value: [mesh-adapter]
+```
+
+### Invariant (checked on every pass, not only at install)
+
+`PipelineRoleGrantEvaluator` (pure, no I/O) decides; `PipelineRoleGrantResolver` reads its inputs.
+
+1. **Trusted grant:** enabled, carries `RtBlueprintSource`, its blueprint is installed and is not `System`/`System.*`,
+   and the entity equals what the **installed** blueprint's seed declares (`IBlueprintService.ReadSeedEntitiesAsync`,
+   compared by rtId, else well-known name: same roles, scope and adapter list; `Enabled` is not compared). A hand-made
+   grant, a grant of an uninstalled blueprint or a tenant-side edit of a seed-owned attribute is `Ignored`
+   (`NoBlueprintSource`, `PlatformBlueprint`, `BlueprintNotInstalled`, `NotInInstalledSeed`, `DiffersFromSeed`).
+2. **Own role, decided by entity:** each name resolves to exactly one `System.Identity/Role` (name or normalized
+   name, case-insensitive); it is not a platform role (`PlatformRoleNames`: TenantAdmin, UserManagement,
+   BlueprintManagement, CommunicationManagement, ... - by name and by well-known name), and its `RtBlueprintSource`
+   names the grant's blueprint. Refusals: `PlatformRole`, `RoleNotFound` (retried by the next pass), `AmbiguousRole`,
+   `ForeignRole`.
+3. **Data reach stays in the blueprint:** every data policy bound to a permission the role grants comes from the same
+   blueprint, names at least one target, targets no `System`/`System.*` type, and no policy of another source targets
+   the same type. Refusals: `ForeignPolicy`, `PolicyWithoutTargets`, `PlatformData`, `ForeignData`.
+4. **Inside the tenant:** only adapters of the tenant (all, or the listed ones; an unmatched reference is reported);
+   only the adapter's **own, declarative** account with its own issuer and tenant. Standalone (`Uses`-linked) accounts,
+   legacy accounts (no `AssignedRoleNames`) and accounts naming another installation or tenant never take a grant.
+5. **Fail closed:** if grants, roles, policies, installations or the seed of an installed blueprint that is the source
+   of a grant cannot be read, the plan is `Unreadable` and the pass sends `AssignedRoleNames = null` - identity adds
+   nothing and removes nothing - plus one warning event.
+6. **Never more than identity allows:** the bus path still passes identity's `DeclaredRolePolicy`.
+
+### Reconcile
+
+`PipelineServiceAccountProvisioningService.ReconcileCoreAsync` sends, for a declarative adapter account in a pass that
+may materialise roles (system context, or a user with `UserManagement`):
+`declaration ∪ baseline (StreamDataReader) ∪ granted roles`. Identity's declarative sync removes every role no source
+names any more, so revoke, update and uninstall need no extra bus field: a role the declaration also names stays.
+The tenant sweep resolves the plan once (`EnsureTenantProvisionedAsync`); a single-adapter pass (workload deploy,
+manual reconcile, retry) resolves it itself. A user-initiated pass without `UserManagement` changes no role (AB#5111
+gate, unchanged).
+
+After the identity command the reconcile compares the granted set with `BlueprintGrantedRoleNames`; only on a change
+it writes the attribute (`SetBlueprintGrantedRoleNamesAsync`, partial update, the secret is untouched) and stores one
+`Information` event per role granted ("source: blueprint grant", blueprint and grant named, client id, adapter) or
+revoked. An unchanged pass writes nothing and stores no event, so install, re-apply and a second reconcile are
+idempotent. The identity side audits the role edge itself (`IClientRoleStore`). A sweep stores one warning per
+refused role and per unmatched adapter reference.
+
+### Triggers
+
+- `BlueprintApplied` / `BlueprintUpdated` (`BlueprintAppliedConsumer`): the sweep runs for every event that changed an
+  entity, **delete-only updates included** (a removed grant must be revoked; before AB#6550 delete-only events skipped
+  the sweep).
+- `BlueprintUninstalled` (new, same consumer): the uninstall erased the grant and its role; the sweep takes the role
+  away, deployed pipelines are refreshed.
+- Tenant load, workload deploy (`EnsureAdapterProvisionedAsync`), the manual reconcile endpoints.
+- A revoke by `Enabled = false` (an entity update through the asset repository) has no event of its own: it takes
+  effect on the next of the triggers above, e.g. the manual reconcile of the adapter by a `UserManagement` holder.
+
+### `GET {tenantId}/v1/serviceAccount/roleGrants`
+
+Read-only (`TenantCommunicationApiReadOnlyPolicy`), `PipelineRoleGrantReportDto`: `IsReadable`/`Failure`, every grant
+(`State` Active/Disabled/Ignored, `IgnoredReason`, granted and refused roles with reason, reached adapters, unmatched
+references) and per adapter its account (`Mode` Declarative/Legacy/ForeignIdentity/NotProvisioned, the roles the
+grants give it now, the roles the last reconcile materialised, roles skipped because of the mode, and the pipelines
+that run as the account - everyone who gets a granted role through the shared account).
+
+### Health and rights analysis
+
+- Health `roles` check: expected = declaration ∪ baseline ∪ `BlueprintGrantedRoleNames`; a granted role is never
+  superfluous, its absence on the client is drift. `ServiceAccountHealthCheckDto.BlueprintGrantedRoles` and the
+  message name the origin. The legacy message says grants are not applied.
+- Rights analysis: `BlueprintGrantedRoles` (declarative accounts only) count as covering roles, never superfluous.
+
+### Known limitations
+
+- An `AllAdapters` grant cannot be installed at tenant creation or by a parent-tenant administrator (no caller of the
+  target tenant with `UserManagement`): install the blueprint in the tenant itself, or use `ListedAdapters`.
+- The install preview does not yet list the grants and the accounts they would reach, and the deploy-time warning for
+  a pipeline that cannot read a protected type is not part of this change (follow-up stories); the roleGrants endpoint
+  and the rights analysis show both after install.
+- A revoke (`Enabled = false`) waits for the next reconcile trigger.
+- `BlueprintGrantedRoleNames` is provenance only: the reconcile never grants from it. A tenant-side write to it can
+  only change what health, rights analysis and the endpoint call "materialised", and the next pass that changes the
+  granted set rewrites it.
+
+### Tests
+
+`Services/PipelineRoleGrants/PipelineRoleGrantEvaluatorTests` (A1-A8, A13 rules, scope, disable, determinism),
+`PipelineRoleGrantResolverTests` (seed match A13, unreadable seed or reads A10, scope values),
+`PipelineRoleGrantReconcileTests` (union, provenance and events, idempotence, revoke, sweep resolves once, A9-A12,
+standalone accounts), `Consumers/BlueprintAppliedConsumerTests` (delete-only and uninstall sweep),
+`Services/ServiceAccountHealthTests` (granted roles expected / missing).

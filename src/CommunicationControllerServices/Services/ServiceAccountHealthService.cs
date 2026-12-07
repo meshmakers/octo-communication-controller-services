@@ -361,7 +361,9 @@ internal class ServiceAccountHealthService(
 
                 default:
                     checks.Add(Healthy(ClientCheck));
-                    checks.Add(EvaluateRoles(declaredRoleNames, lookup.AssignedRoleNames, clientId));
+                    checks.Add(EvaluateRoles(declaredRoleNames, lookup.AssignedRoleNames, clientId,
+                        PipelineRoleGrants.PipelineRoleGrantResolver.Strings(configuration.GetAttributeValueOrDefault(
+                            nameof(RtServiceAccountConfiguration.BlueprintGrantedRoleNames)))));
                     checks.Add(EvaluateDelegation(allowDelegation, lookup.Client!.AllowedGrantTypes));
                     break;
             }
@@ -561,7 +563,7 @@ internal class ServiceAccountHealthService(
     /// list then means the role reads themselves failed (partial identity degradation) → Unknown.
     /// </summary>
     private static ServiceAccountHealthCheckDto EvaluateRoles(List<string>? declaredRoleNames,
-        IReadOnlyList<string>? actualRoleNames, string? clientId)
+        IReadOnlyList<string>? actualRoleNames, string? clientId, IReadOnlyList<string> blueprintGrantedRoleNames)
     {
         if (declaredRoleNames == null)
         {
@@ -576,7 +578,11 @@ internal class ServiceAccountHealthService(
 
         // AB#8563: the reconcile syncs to the declaration plus the baseline (StreamDataReader), so
         // the baseline is expected, not drift — and missing when the edge is absent.
-        var expectedRoleNames = PipelineServiceAccountProvisioningService.EffectiveRoleNames(declaredRoleNames);
+        // AB#6550: plus the roles the last reconcile materialised because of a blueprint grant (provenance on the
+        // account) - expected, not superfluous, and named with their origin.
+        var expectedRoleNames = PipelineServiceAccountProvisioningService.EffectiveRoleNames(declaredRoleNames)
+            .Concat(blueprintGrantedRoleNames).Distinct(StringComparer.Ordinal).ToArray();
+        IReadOnlyList<string>? grantedForDto = blueprintGrantedRoleNames.Count == 0 ? null : blueprintGrantedRoleNames;
 
         // Ordinal on purpose: role names are exact identifiers tenant-side (the reconcile
         // materialises them verbatim), so a case-folded "match" would hide a real mismatch.
@@ -592,14 +598,21 @@ internal class ServiceAccountHealthService(
 
         if (missing.Count == 0 && superfluous.Count == 0)
         {
-            return Healthy(RolesCheck);
+            return grantedForDto == null
+                ? Healthy(RolesCheck)
+                : new ServiceAccountHealthCheckDto(RolesCheck, ServiceAccountHealthStatus.Healthy, null,
+                    $"Roles {FormatRoles(grantedForDto)} come from a blueprint role grant (PipelineRoleGrant), see " +
+                    "GET serviceAccount/roleGrants.", BlueprintGrantedRoles: grantedForDto);
         }
 
         return new ServiceAccountHealthCheckDto(RolesCheck, ServiceAccountHealthStatus.Violation, "roles-drift",
             "The client's roles drift from the declaration " +
             $"(missing: {FormatRoles(missing)}; superfluous: {FormatRoles(superfluous)}). " +
+            (grantedForDto == null
+                ? ""
+                : $"Roles {FormatRoles(grantedForDto)} are expected because of a blueprint role grant. ") +
             "A reconcile by a caller holding UserManagement (or the next system-initiated one) syncs them.",
-            missing, superfluous);
+            missing, superfluous, grantedForDto);
     }
 
     /// <summary>
@@ -628,7 +641,8 @@ internal class ServiceAccountHealthService(
     {
         return new ServiceAccountHealthCheckDto(RolesCheck, ServiceAccountHealthStatus.NotApplicable, null,
             "The configuration declares no AssignedRoleNames (pre-3.32.0 legacy account) — its role edges are " +
-            "deliberately unmanaged. Set the attribute to opt into declarative role management.");
+            "deliberately unmanaged, and blueprint role grants (PipelineRoleGrant) are not applied to it. Set the " +
+            "attribute to opt into declarative role management.");
     }
 
     private static ServiceAccountHealthDto Build(RtServiceAccountConfiguration? configuration,
