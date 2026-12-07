@@ -6,8 +6,11 @@
   **4.27.0** adds `PipelineRoleGrant` (`GrantedRoleNames`, `GrantScope` ListedAdapters/AllAdapters, `AdapterReferences`,
   tenant-owned `Enabled`) and the runtime-state provenance `ServiceAccountConfiguration.BlueprintGrantedRoleNames`. The
   reconcile sends `declaration ∪ baseline ∪ granted roles` to a declarative adapter account, after checking every grant
-  against the installed blueprint's seed, the own-roles rule (no platform role, exactly one role entity seeded by the
-  same blueprint) and the role's data reach (only data that only this blueprint protects); standalone, legacy and
+  against the installed blueprint's seed (read with the engine's shared `BlueprintSeedElementIds`; a seed that sets an
+  attribute twice is never trusted), the own-roles rule (no platform role, exactly one role entity seeded by the same
+  blueprint whose normalized name is its upper-case name, as identity looks it up) and the role's data reach (only data
+  that only this blueprint protects, base and derived types expanded through the CK cache, unknown types refused);
+  standalone, legacy and
   foreign-identity accounts never take a grant, an unreadable plan changes no role. Grant and revoke are tenant events.
   `BlueprintUninstalled` and delete-only blueprint events now run the sweep. New `GET {tenantId}/v1/serviceAccount/roleGrants`;
   health and rights analysis count granted roles as expected. The controller binds the blueprint catalog sections

@@ -32,14 +32,23 @@ internal class PipelineRoleGrantEvaluatorTests
         IEnumerable<PipelineRoleGrantRoleInput>? roles = null,
         IEnumerable<PipelineRoleGrantPolicyInput>? policies = null,
         Dictionary<string, IReadOnlyCollection<string>>? permissions = null,
-        Dictionary<string, string>? installed = null) =>
-        new(grants.ToList(),
+        Dictionary<string, string>? installed = null,
+        Dictionary<string, IReadOnlyCollection<string>>? relatedTypes = null)
+    {
+        var policyList =
+            (policies ?? [new PipelineRoleGrantPolicyInput("pol-1", AppSource, [ShopOrderType], [ShopPermission])])
+            .ToList();
+        // Default CK cache: every target is a known type without base or derived types.
+        relatedTypes ??= policyList.SelectMany(p => p.TargetCkTypeIds).Select(PipelineRoleGrantEvaluator.TypeKey)
+            .Distinct().ToDictionary(k => k, k => (IReadOnlyCollection<string>)[k]);
+        return new PipelineRoleGrantInputs(grants.ToList(),
             installed ?? new Dictionary<string, string> { [App] = AppSource, ["Accounting"] = OtherSource },
             (roles ?? [Role("ShopReader")]).ToList(),
             permissions ?? new Dictionary<string, IReadOnlyCollection<string>> { [ShopRoleRtId] = [ShopPermission] },
-            (policies ?? [new PipelineRoleGrantPolicyInput("pol-1", AppSource, [ShopOrderType], [ShopPermission])])
-            .ToList(),
-            [new PipelineRoleGrantAdapterInput(AdapterA, "mesh-adapter"), new PipelineRoleGrantAdapterInput(AdapterB, null)]);
+            policyList,
+            [new PipelineRoleGrantAdapterInput(AdapterA, "mesh-adapter"), new PipelineRoleGrantAdapterInput(AdapterB, null)],
+            relatedTypes);
+    }
 
     // ---------------------------------------------------------------- scope
 
@@ -168,6 +177,39 @@ internal class PipelineRoleGrantEvaluatorTests
     }
 
     [Test]
+    public async Task A3_PlatformRoleNameBehindAnOwnNormalizedName_IsRefused()
+    {
+        // The grant names 'ShopReader'; the matching entity is called 'UserManagement' but carries the normalized
+        // name 'SHOPREADER'. Sending its name would make identity (lookup by normalized name) grant UserManagement.
+        var plan = PipelineRoleGrantEvaluator.Evaluate(Inputs([Grant(["ShopReader"], allAdapters: true)],
+            roles: [new PipelineRoleGrantRoleInput(ShopRoleRtId, "UserManagement", "SHOPREADER", null, AppSource)]));
+
+        await Assert.That(plan.RolesFor(AdapterA)).IsEmpty();
+        await Assert.That(plan.Grants.Single().RefusedRoles.Single().Reason).IsEqualTo("InconsistentRole");
+    }
+
+    [Test]
+    public async Task A3_OwnNameBehindAPlatformNormalizedName_IsRefused()
+    {
+        // The other direction: name 'ShopReader', normalized name 'USERMANAGEMENT'.
+        var plan = PipelineRoleGrantEvaluator.Evaluate(Inputs([Grant(["ShopReader"], allAdapters: true)],
+            roles: [new PipelineRoleGrantRoleInput(ShopRoleRtId, "ShopReader", "USERMANAGEMENT", null, AppSource)]));
+
+        await Assert.That(plan.RolesFor(AdapterA)).IsEmpty();
+        await Assert.That(plan.Grants.Single().RefusedRoles.Single().Reason).IsEqualTo("InconsistentRole");
+    }
+
+    [Test]
+    public async Task A3_RoleWithoutNormalizedName_IsRefused()
+    {
+        var plan = PipelineRoleGrantEvaluator.Evaluate(Inputs([Grant(["ShopReader"], allAdapters: true)],
+            roles: [new PipelineRoleGrantRoleInput(ShopRoleRtId, "ShopReader", null, null, AppSource)]));
+
+        await Assert.That(plan.RolesFor(AdapterA)).IsEmpty();
+        await Assert.That(plan.Grants.Single().RefusedRoles.Single().Reason).IsEqualTo("InconsistentRole");
+    }
+
+    [Test]
     public async Task RoleNotSeededYet_IsReportedAndRetriedByTheNextPass()
     {
         var plan = PipelineRoleGrantEvaluator.Evaluate(Inputs([Grant(["ShopReader"], allAdapters: true)], roles: []));
@@ -215,6 +257,7 @@ internal class PipelineRoleGrantEvaluatorTests
     [Arguments(PipelineRoleGrantSeedMatch.NotInSeed, "NotInInstalledSeed")]
     [Arguments(PipelineRoleGrantSeedMatch.DiffersFromSeed, "DiffersFromSeed")]
     [Arguments(PipelineRoleGrantSeedMatch.SeedUnreadable, "SeedUnreadable")]
+    [Arguments(PipelineRoleGrantSeedMatch.AmbiguousSeed, "AmbiguousSeed")]
     public async Task A13_GrantThatIsNotTheInstalledSeed_IsIgnored(PipelineRoleGrantSeedMatch seed, string reason)
     {
         // A forged or widened grant (written over GraphQL or ImportRt with a copied blueprint source).
@@ -239,6 +282,95 @@ internal class PipelineRoleGrantEvaluatorTests
 
         await Assert.That(plan.RolesFor(AdapterA)).IsEmpty();
         await Assert.That(plan.Grants.Single().RefusedRoles.Single().Reason).IsEqualTo("ForeignData");
+    }
+
+    [Test]
+    public async Task A6_ForeignPolicyOnABaseTypeOfTheTarget_IsRefused()
+    {
+        // The shop's policy opens Shop/Order; the accounting app protects Shop/Document, the base type of Order. A
+        // policy on a base type protects every derived row, so the shop role would open the accounting app's data.
+        var plan = PipelineRoleGrantEvaluator.Evaluate(Inputs([Grant(["ShopReader"], allAdapters: true)],
+            policies:
+            [
+                new PipelineRoleGrantPolicyInput("pol-1", AppSource, [ShopOrderType], [ShopPermission]),
+                new PipelineRoleGrantPolicyInput("pol-acc", OtherSource, ["Shop/Document"], ["p-acc"])
+            ],
+            relatedTypes: new Dictionary<string, IReadOnlyCollection<string>>
+            {
+                ["Shop/Order"] = ["Shop/Order", "Shop/Document"],
+                ["Shop/Document"] = ["Shop/Document", "Shop/Order"]
+            }));
+
+        await Assert.That(plan.RolesFor(AdapterA)).IsEmpty();
+        await Assert.That(plan.Grants.Single().RefusedRoles.Single().Reason).IsEqualTo("ForeignData");
+    }
+
+    [Test]
+    public async Task A6_ForeignPolicyOnADerivedTypeOfTheTarget_IsRefused()
+    {
+        // The shop's policy opens Shop/Order; the accounting app protects Accounting/InvoicedOrder, derived from Order.
+        // Read on Order reaches the InvoicedOrder rows, which the accounting app protects.
+        var plan = PipelineRoleGrantEvaluator.Evaluate(Inputs([Grant(["ShopReader"], allAdapters: true)],
+            policies:
+            [
+                new PipelineRoleGrantPolicyInput("pol-1", AppSource, [ShopOrderType], [ShopPermission]),
+                new PipelineRoleGrantPolicyInput("pol-acc", OtherSource, ["Accounting-1.0.0/InvoicedOrder-1"], ["p-acc"])
+            ],
+            relatedTypes: new Dictionary<string, IReadOnlyCollection<string>>
+            {
+                ["Shop/Order"] = ["Shop/Order", "Accounting/InvoicedOrder"],
+                ["Accounting/InvoicedOrder"] = ["Accounting/InvoicedOrder", "Shop/Order"]
+            }));
+
+        await Assert.That(plan.RolesFor(AdapterA)).IsEmpty();
+        await Assert.That(plan.Grants.Single().RefusedRoles.Single().Reason).IsEqualTo("ForeignData");
+    }
+
+    [Test]
+    public async Task A6_ForeignPolicyOnAnUnrelatedType_DoesNotBlockTheRole()
+    {
+        var plan = PipelineRoleGrantEvaluator.Evaluate(Inputs([Grant(["ShopReader"], allAdapters: true)],
+            policies:
+            [
+                new PipelineRoleGrantPolicyInput("pol-1", AppSource, [ShopOrderType], [ShopPermission]),
+                new PipelineRoleGrantPolicyInput("pol-acc", OtherSource, ["Accounting/BankTransaction"], ["p-acc"])
+            ]));
+
+        await Assert.That(plan.RolesFor(AdapterA)).IsEquivalentTo(["ShopReader"]);
+    }
+
+    [Test]
+    public async Task A6_SameTypeWrittenInAnotherVersionForm_IsStillForeignData()
+    {
+        var plan = PipelineRoleGrantEvaluator.Evaluate(Inputs([Grant(["ShopReader"], allAdapters: true)],
+            policies:
+            [
+                new PipelineRoleGrantPolicyInput("pol-1", AppSource, ["Shop-1.0.0/Order-1"], [ShopPermission]),
+                new PipelineRoleGrantPolicyInput("pol-acc", OtherSource, ["Shop/Order"], ["p-acc"])
+            ]));
+
+        await Assert.That(plan.Grants.Single().RefusedRoles.Single().Reason).IsEqualTo("ForeignData");
+    }
+
+    [Test]
+    public async Task A6_TargetTheConstructionKitDoesNotKnow_IsRefused()
+    {
+        // Without the type in the CK cache its base and derived types cannot be checked: fail closed.
+        var plan = PipelineRoleGrantEvaluator.Evaluate(Inputs([Grant(["ShopReader"], allAdapters: true)],
+            relatedTypes: new Dictionary<string, IReadOnlyCollection<string>>()));
+
+        await Assert.That(plan.RolesFor(AdapterA)).IsEmpty();
+        await Assert.That(plan.Grants.Single().RefusedRoles.Single().Reason).IsEqualTo("UnknownDataType");
+    }
+
+    [Test]
+    [Arguments("Shop-1.0.0/Order-1", "Shop/Order")]
+    [Arguments("Shop/Order", "Shop/Order")]
+    [Arguments("Shop-1.0.0/Order-2", "Shop/Order-2")]
+    [Arguments("My.App-10.1.0/Thing", "My.App/Thing")]
+    public async Task TypeKey_IgnoresTheModelVersionAndElementVersionOne(string ckTypeId, string expected)
+    {
+        await Assert.That(PipelineRoleGrantEvaluator.TypeKey(ckTypeId)).IsEqualTo(expected);
     }
 
     [Test]

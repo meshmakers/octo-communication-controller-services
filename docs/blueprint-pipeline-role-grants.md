@@ -50,15 +50,25 @@ Example seed entity:
    and the entity equals what the **installed** blueprint's seed declares (`IBlueprintService.ReadSeedEntitiesAsync`,
    compared by rtId, else well-known name: same roles, scope and adapter list; `Enabled` is not compared). A hand-made
    grant, a grant of an uninstalled blueprint or a tenant-side edit of a seed-owned attribute is `Ignored`
-   (`NoBlueprintSource`, `PlatformBlueprint`, `BlueprintNotInstalled`, `NotInInstalledSeed`, `DiffersFromSeed`).
+   (`NoBlueprintSource`, `PlatformBlueprint`, `BlueprintNotInstalled`, `NotInInstalledSeed`, `DiffersFromSeed`). The
+   seed's type and attribute ids are read with the engine's `BlueprintSeedElementIds` - the same definition the asset
+   repository's seed guard uses - and a seed entity that sets one of its attributes twice (qualified and unqualified,
+   or under two versions) is never trusted (`AmbiguousSeed`).
 2. **Own role, decided by entity:** each name resolves to exactly one `System.Identity/Role` (name or normalized
-   name, case-insensitive); it is not a platform role (`PlatformRoleNames`: TenantAdmin, UserManagement,
-   BlueprintManagement, CommunicationManagement, ... - by name and by well-known name), and its `RtBlueprintSource`
-   names the grant's blueprint. Refusals: `PlatformRole`, `RoleNotFound` (retried by the next pass), `AmbiguousRole`,
+   name, case-insensitive). Identity resolves the name the controller sends by `NormalizedName` only, so the entity's
+   `NormalizedName` must be the upper-case form of its own `Name` (a role named `UserManagement` with the normalized
+   name `SHOPREADER` would otherwise be granted as `UserManagement`). The role is not a platform role
+   (`PlatformRoleNames`: TenantAdmin, UserManagement, BlueprintManagement, CommunicationManagement, ... - by the
+   grant's name, the entity's name and its well-known name), and its `RtBlueprintSource` names the grant's blueprint.
+   Refusals: `PlatformRole`, `RoleNotFound` (retried by the next pass), `AmbiguousRole`, `InconsistentRole`,
    `ForeignRole`.
 3. **Data reach stays in the blueprint:** every data policy bound to a permission the role grants comes from the same
    blueprint, names at least one target, targets no `System`/`System.*` type, and no policy of another source targets
-   the same type. Refusals: `ForeignPolicy`, `PolicyWithoutTargets`, `PlatformData`, `ForeignData`.
+   the same type, one of its base types or one of its derived types (a policy on a base type protects every derived
+   row). The resolver expands each target through the tenant's CK cache (`PipelineRoleGrantResolver.RelatedTypes`:
+   self, base types, derived types; ids compared without model version, element version 1 elided); a target the CK
+   cache does not know is refused. Refusals: `ForeignPolicy`, `PolicyWithoutTargets`, `PlatformData`,
+   `UnknownDataType`, `ForeignData`.
 4. **Inside the tenant:** only adapters of the tenant (all, or the listed ones; an unmatched reference is reported);
    only the adapter's **own, declarative** account with its own issuer and tenant. Standalone (`Uses`-linked) accounts,
    legacy accounts (no `AssignedRoleNames`) and accounts naming another installation or tenant never take a grant.
@@ -139,8 +149,10 @@ that run as the account - everyone who gets a granted role through the shared ac
 
 ### Tests
 
-`Services/PipelineRoleGrants/PipelineRoleGrantEvaluatorTests` (A1-A8, A13 rules, scope, disable, determinism),
-`PipelineRoleGrantResolverTests` (seed match A13, unreadable seed or reads A10, scope values),
+`Services/PipelineRoleGrants/PipelineRoleGrantEvaluatorTests` (A1-A8, A13 rules incl. normalized-name look-alikes and
+A6 on base and derived types, scope, disable, determinism), `PipelineRoleGrantResolverTests` (seed match A13 incl.
+duplicate attributes, A6 through the CK cache in both directions and unknown types, unreadable seed or reads A10,
+scope values),
 `PipelineRoleGrantReconcileTests` (union, provenance and events, idempotence, revoke, sweep resolves once, A9-A12,
 standalone accounts), `Consumers/BlueprintAppliedConsumerTests` (delete-only and uninstall sweep),
 `Services/ServiceAccountHealthTests` (granted roles expected / missing).

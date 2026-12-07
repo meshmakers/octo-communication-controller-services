@@ -75,7 +75,8 @@ internal class PipelineRoleGrantReconcileTests
                 r, "Shop-1.0.0")).ToList(),
             new Dictionary<string, IReadOnlyCollection<string>>(),
             [],
-            [new PipelineRoleGrantAdapterInput(adapter.RtId.ToString(), null)]);
+            [new PipelineRoleGrantAdapterInput(adapter.RtId.ToString(), null)],
+            new Dictionary<string, IReadOnlyCollection<string>>());
         return PipelineRoleGrantEvaluator.Evaluate(inputs);
     }
 

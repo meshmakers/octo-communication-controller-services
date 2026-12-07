@@ -1,3 +1,5 @@
+using Meshmakers.Octo.Runtime.Contracts.DataPermissions;
+
 namespace Meshmakers.Octo.Backend.CommunicationControllerServices.Services.PipelineRoleGrants;
 
 /// <summary>How the resolver judged a grant entity against the seed of its installed blueprint.</summary>
@@ -11,6 +13,9 @@ internal enum PipelineRoleGrantSeedMatch
 
     /// <summary>The seed holds the entity, but roles, scope or adapters differ (a tenant-side edit).</summary>
     DiffersFromSeed,
+
+    /// <summary>The seed entity sets one of its attributes more than once (qualified and unqualified, or two versions).</summary>
+    AmbiguousSeed,
 
     /// <summary>The seed could not be read; the grant is not trusted this pass.</summary>
     SeedUnreadable,
@@ -49,13 +54,26 @@ internal sealed record PipelineRoleGrantPolicyInput(
 internal sealed record PipelineRoleGrantAdapterInput(string RtId, string? WellKnownName);
 
 /// <summary>Everything the evaluator needs, read from the tenant by the role-grant resolver.</summary>
+/// <param name="Grants">Every grant entity of the tenant with its seed verdict.</param>
+/// <param name="InstalledBlueprintsByName">Installed blueprints: name to full id.</param>
+/// <param name="Roles">Every role of the tenant.</param>
+/// <param name="PermissionRtIdsByRoleRtId">Per role rtId the data permissions it grants.</param>
+/// <param name="Policies">Every data policy of the tenant with the permissions it binds.</param>
+/// <param name="Adapters">Every adapter of the tenant.</param>
+/// <param name="RelatedCkTypeIdsByTarget">
+///     Per data policy target (key: <see cref="PipelineRoleGrantEvaluator.TypeKey" />) the keys of the type itself, all
+///     its base types and all its derived types, read from the tenant's CK cache. A policy on a base type protects the
+///     rows of every derived type, so two policies overlap when one target is in the other's set. A target without an
+///     entry is a type the CK cache does not know: a role whose data reach includes it is refused (fail closed).
+/// </param>
 internal sealed record PipelineRoleGrantInputs(
     IReadOnlyList<PipelineRoleGrantInput> Grants,
     IReadOnlyDictionary<string, string> InstalledBlueprintsByName,
     IReadOnlyList<PipelineRoleGrantRoleInput> Roles,
     IReadOnlyDictionary<string, IReadOnlyCollection<string>> PermissionRtIdsByRoleRtId,
     IReadOnlyList<PipelineRoleGrantPolicyInput> Policies,
-    IReadOnlyList<PipelineRoleGrantAdapterInput> Adapters);
+    IReadOnlyList<PipelineRoleGrantAdapterInput> Adapters,
+    IReadOnlyDictionary<string, IReadOnlyCollection<string>> RelatedCkTypeIdsByTarget);
 
 /// <summary>A role of a grant that is not materialised, with the reason code.</summary>
 internal sealed record PipelineRoleGrantRoleRefusal(string RoleName, string Reason, string Message);
@@ -124,12 +142,15 @@ internal sealed class PipelineRoleGrantPlan
 ///     <list type="number">
 ///         <item>The grant is enabled, carries a blueprint source, its blueprint is installed and is not a platform
 ///             (<c>System</c>, <c>System.*</c>) blueprint, and the entity equals what that blueprint's seed declares.</item>
-///         <item>Each role name resolves to exactly one role entity (name and normalized name, without case); it is not a
-///             platform role name and its own blueprint source names the same blueprint as the grant.</item>
+///         <item>Each role name resolves to exactly one role entity (name and normalized name, without case) whose
+///             normalized name is the upper-case form of its own name (identity resolves the name sent by normalized
+///             name only); neither its name nor its well-known name is a platform role name, and its own blueprint
+///             source names the same blueprint as the grant.</item>
 ///         <item>Every data policy bound to a data permission the role grants comes from the same blueprint, names at
-///             least one target type, targets no type of a <c>System</c> or <c>System.*</c> model, and every policy of the
-///             tenant that targets one of those types comes from that blueprint too - the role opens only data that only
-///             this blueprint protects.</item>
+///             least one target type, targets no type of a <c>System</c> or <c>System.*</c> model, every target is a type
+///             the tenant's CK cache knows, and every policy of the tenant that targets one of those types, one of their
+///             base types or one of their derived types comes from that blueprint too - the role opens only data that
+///             only this blueprint protects.</item>
 ///         <item>The grant reaches adapters of this tenant only: all of them, or the listed ones by rtId or well-known
 ///             name; a reference that matches no adapter is reported.</item>
 ///     </list>
@@ -243,6 +264,7 @@ internal static class PipelineRoleGrantEvaluator
             PipelineRoleGrantSeedMatch.NotInSeed => "NotInInstalledSeed",
             PipelineRoleGrantSeedMatch.DiffersFromSeed => "DiffersFromSeed",
             PipelineRoleGrantSeedMatch.SeedUnreadable => "SeedUnreadable",
+            PipelineRoleGrantSeedMatch.AmbiguousSeed => "AmbiguousSeed",
             _ => "NotChecked"
         };
     }
@@ -280,8 +302,21 @@ internal static class PipelineRoleGrantEvaluator
         }
 
         var role = matches[0];
-        canonicalName = string.IsNullOrWhiteSpace(role.Name) ? name : role.Name.Trim();
-        if (role.WellKnownName != null && PlatformRoleNames.Contains(role.WellKnownName))
+
+        // Identity resolves the name the controller sends by NormalizedName only. The entity must therefore carry the
+        // normalized form of its own name, or the name sent would reach another role than the one judged here (a role
+        // named 'UserManagement' with the normalized name 'SHOPREADER' would otherwise be granted as 'UserManagement').
+        if (string.IsNullOrWhiteSpace(role.Name) ||
+            !string.Equals(role.NormalizedName, role.Name.ToUpperInvariant(), StringComparison.Ordinal))
+        {
+            return new PipelineRoleGrantRoleRefusal(name, "InconsistentRole",
+                $"Role '{name}' has the name '{role.Name}' but the normalized name '{role.NormalizedName}'; identity " +
+                "resolves roles by normalized name, so the grant cannot tell which role it would hand out.");
+        }
+
+        canonicalName = role.Name.Trim();
+        if (PlatformRoleNames.Contains(role.Name.Trim()) ||
+            (role.WellKnownName != null && PlatformRoleNames.Contains(role.WellKnownName)))
         {
             return new PipelineRoleGrantRoleRefusal(name, "PlatformRole",
                 $"'{name}' is a platform role; a blueprint grant can never hand it out.");
@@ -330,13 +365,23 @@ internal static class PipelineRoleGrantEvaluator
                         $"Role '{name}' opens platform data ({target}).");
                 }
 
+                var targetKey = TypeKey(target);
+                if (!inputs.RelatedCkTypeIdsByTarget.TryGetValue(targetKey, out var related) || related.Count == 0)
+                {
+                    return new PipelineRoleGrantRoleRefusal(name, "UnknownDataType",
+                        $"Role '{name}' opens {target}, a type the tenant's construction kit does not know; its " +
+                        "base and derived types cannot be checked.");
+                }
+
+                var relatedKeys = new HashSet<string>(related, StringComparer.Ordinal) { targetKey };
                 var foreign = inputs.Policies.FirstOrDefault(p =>
-                    p.TargetCkTypeIds.Contains(target, StringComparer.Ordinal) &&
-                    !string.Equals(BlueprintName(p.BlueprintSource), blueprintName, StringComparison.Ordinal));
+                    !string.Equals(BlueprintName(p.BlueprintSource), blueprintName, StringComparison.Ordinal) &&
+                    p.TargetCkTypeIds.Any(t => relatedKeys.Contains(TypeKey(t))));
                 if (foreign != null)
                 {
                     return new PipelineRoleGrantRoleRefusal(name, "ForeignData",
-                        $"Role '{name}' opens {target}, which data policy {foreign.RtId} of another source also protects.");
+                        $"Role '{name}' opens {target}, which data policy {foreign.RtId} of another source also " +
+                        "protects (on the type itself, a base type or a derived type).");
                 }
             }
         }
@@ -398,6 +443,23 @@ internal static class PipelineRoleGrantEvaluator
         var slash = ckTypeId.IndexOf('/');
         var model = slash < 0 ? ckTypeId : ckTypeId[..slash];
         return BlueprintName(model) ?? model;
+    }
+
+    /// <summary>
+    ///     The comparison key of a CK type id: the model name without its version and the element in the platform's
+    ///     canonical form (element version elided when 1), so <c>Shop-1.0.0/Order-1</c>, <c>Shop/Order-1</c> and
+    ///     <c>Shop/Order</c> are one key. A value that is no CK type id is kept as written.
+    /// </summary>
+    internal static string TypeKey(string ckTypeId)
+    {
+        var value = ckTypeId.Trim();
+        var slash = value.IndexOf('/');
+        if (slash <= 0)
+        {
+            return value;
+        }
+
+        return RtDataPermissionCkTypeHelper.CanonicalCkTypeId($"{ModelOf(value)}{value[slash..]}");
     }
 
     /// <summary>Whether a model or blueprint name belongs to the platform (<c>System</c>, <c>System.*</c>).</summary>

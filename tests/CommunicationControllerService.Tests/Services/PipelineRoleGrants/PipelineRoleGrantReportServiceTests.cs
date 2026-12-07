@@ -41,7 +41,8 @@ internal class PipelineRoleGrantReportServiceTests
                 "Shop-1.0.0")],
             new Dictionary<string, IReadOnlyCollection<string>>(),
             [],
-            adapters.Select(a => new PipelineRoleGrantAdapterInput(a.RtId.ToString(), null)).ToList()));
+            adapters.Select(a => new PipelineRoleGrantAdapterInput(a.RtId.ToString(), null)).ToList(),
+            new Dictionary<string, IReadOnlyCollection<string>>()));
 
     private void ArrangeAccount(RtAdapter adapter, Action<RtServiceAccountConfiguration>? mutate)
     {

@@ -30,7 +30,8 @@ public sealed record PipelineRoleGrantReportDto(
 /// </param>
 /// <param name="IgnoredReason">
 ///     <c>NoBlueprintSource</c>, <c>PlatformBlueprint</c>, <c>BlueprintNotInstalled</c>, <c>NotInInstalledSeed</c>,
-///     <c>DiffersFromSeed</c> (a tenant-side edit), <c>SeedUnreadable</c>; <c>null</c> otherwise.
+///     <c>DiffersFromSeed</c> (a tenant-side edit), <c>AmbiguousSeed</c> (the seed sets an attribute twice),
+///     <c>SeedUnreadable</c>; <c>null</c> otherwise.
 /// </param>
 /// <param name="GrantedRoles">Roles of the grant that are handed out.</param>
 /// <param name="RefusedRoles">Roles of the grant that are not handed out, with the reason code and message.</param>
@@ -53,7 +54,9 @@ public sealed record PipelineRoleGrantDto(
 /// <param name="RoleName">The role name as the grant declares it.</param>
 /// <param name="Reason">
 ///     <c>EmptyName</c>, <c>PlatformRole</c>, <c>RoleNotFound</c> (retried on the next pass), <c>AmbiguousRole</c>,
-///     <c>ForeignRole</c>, <c>ForeignPolicy</c>, <c>PolicyWithoutTargets</c>, <c>PlatformData</c>, <c>ForeignData</c>.
+///     <c>InconsistentRole</c> (normalized name is not the upper-case name), <c>ForeignRole</c>, <c>ForeignPolicy</c>,
+///     <c>PolicyWithoutTargets</c>, <c>PlatformData</c>, <c>UnknownDataType</c>, <c>ForeignData</c> (also on a base or
+///     derived type).
 /// </param>
 /// <param name="Message">Human-readable explanation.</param>
 public sealed record PipelineRoleGrantRefusalDto(string RoleName, string Reason, string Message);

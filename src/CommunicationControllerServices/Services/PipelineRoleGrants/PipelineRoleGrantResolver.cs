@@ -2,8 +2,10 @@ using System.Collections;
 using System.Text.Json;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Repository;
 using Meshmakers.Octo.ConstructionKit.Contracts;
+using Meshmakers.Octo.ConstructionKit.Contracts.Services;
 using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.System.Communication.v4;
 using Meshmakers.Octo.Runtime.Contracts.Blueprints;
+using Meshmakers.Octo.Runtime.Contracts.DataPermissions;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.Runtime.Contracts.TransportContainer.DTOs;
 using NLog;
@@ -18,7 +20,8 @@ namespace Meshmakers.Octo.Backend.CommunicationControllerServices.Services.Pipel
 /// </remarks>
 internal sealed class PipelineRoleGrantResolver(
     ICommunicationRepository communicationRepository,
-    IServiceScopeFactory scopeFactory) : IPipelineRoleGrantResolver
+    IServiceScopeFactory scopeFactory,
+    ICkCacheService ckCacheService) : IPipelineRoleGrantResolver
 {
     private static readonly Logger Logger = LogManager.GetCurrentClassLogger();
 
@@ -135,6 +138,9 @@ internal sealed class PipelineRoleGrantResolver(
             var adapters = (await communicationRepository.GetAdaptersAsync(tenantId))
                 .Select(a => new PipelineRoleGrantAdapterInput(a.RtId.ToString(), a.RtWellKnownName)).ToList();
 
+            var relatedTypes = RelatedTypes(ckCacheService, tenantId,
+                policies.SelectMany(p => p.TargetCkTypeIds));
+
             return PipelineRoleGrantEvaluator.Evaluate(new PipelineRoleGrantInputs(
                 grants,
                 installedByName.ToDictionary(kvp => kvp.Key, kvp => kvp.Value.FullName, StringComparer.Ordinal),
@@ -142,7 +148,8 @@ internal sealed class PipelineRoleGrantResolver(
                 permissionsByRole.ToDictionary(kvp => kvp.Key, kvp => (IReadOnlyCollection<string>)kvp.Value,
                     StringComparer.Ordinal),
                 policies,
-                adapters));
+                adapters,
+                relatedTypes));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -154,6 +161,51 @@ internal sealed class PipelineRoleGrantResolver(
                 tenantId);
             return PipelineRoleGrantPlan.Unreadable($"The pipeline role grants could not be read: {e.Message}");
         }
+    }
+
+    /// <summary>
+    ///     Per policy target (key: <see cref="PipelineRoleGrantEvaluator.TypeKey" />) the keys of the type, its base types
+    ///     and its derived types from the tenant's CK cache. A target the cache does not know gets no entry, so the
+    ///     evaluator refuses every role whose data reach includes it (fail closed).
+    /// </summary>
+    internal static IReadOnlyDictionary<string, IReadOnlyCollection<string>> RelatedTypes(
+        ICkCacheService ckCacheService, string tenantId, IEnumerable<string> targets)
+    {
+        var result = new Dictionary<string, IReadOnlyCollection<string>>(StringComparer.Ordinal);
+        foreach (var key in targets.Select(PipelineRoleGrantEvaluator.TypeKey).Distinct(StringComparer.Ordinal))
+        {
+            RtCkId<CkTypeId> rtCkTypeId;
+            try
+            {
+                rtCkTypeId = new RtCkId<CkTypeId>(key);
+            }
+            catch (ArgumentException)
+            {
+                continue;
+            }
+
+            if (rtCkTypeId.IsEmpty || !ckCacheService.TryGetRtCkType(tenantId, rtCkTypeId, out var graph) ||
+                graph == null)
+            {
+                continue;
+            }
+
+            var related = new HashSet<string>(StringComparer.Ordinal) { key };
+            foreach (var name in RtDataPermissionCkTypeHelper.GetSelfAndBaseFullNames(ckCacheService, tenantId,
+                         rtCkTypeId))
+            {
+                related.Add(PipelineRoleGrantEvaluator.TypeKey(name));
+            }
+
+            foreach (var id in graph.GetBaseTypes(true).Concat(graph.GetAllDerivedTypes(true)))
+            {
+                related.Add(PipelineRoleGrantEvaluator.TypeKey(id.ToRtCkId().SemanticVersionedFullName));
+            }
+
+            result[key] = related;
+        }
+
+        return result;
     }
 
     /// <summary>Reads one grant entity; the seed verdict is set by the caller.</summary>
@@ -175,12 +227,14 @@ internal sealed class PipelineRoleGrantResolver(
     /// <summary>
     ///     Compares a tenant grant with the seed of its installed blueprint: the seed must hold an entity of the grant type
     ///     with the same rtId (or, failing that, the same well-known name) and the same roles, scope and adapter list.
-    ///     <c>Enabled</c> is tenant-owned and not compared.
+    ///     <c>Enabled</c> is tenant-owned and not compared. Types and attributes are recognised by the engine's shared
+    ///     <see cref="BlueprintSeedElementIds" />, the same definition the asset repository's seed guard uses; a seed
+    ///     entity that sets one of its attributes twice cannot be read unambiguously and is never trusted.
     /// </summary>
     internal static PipelineRoleGrantSeedMatch MatchSeed(PipelineRoleGrantInput grant,
         IReadOnlyList<RtEntityTcDto> seed)
     {
-        var candidates = seed.Where(e => IsElement(e.CkTypeId.ToString(), GrantModelName, GrantTypeName)).ToList();
+        var candidates = seed.Where(e => BlueprintSeedElementIds.IsType(e, GrantModelName, GrantTypeName)).ToList();
         var seedEntity = candidates.FirstOrDefault(e => e.RtId.ToString() == grant.RtId) ??
                          (grant.WellKnownName == null
                              ? null
@@ -189,6 +243,11 @@ internal sealed class PipelineRoleGrantResolver(
         if (seedEntity == null)
         {
             return PipelineRoleGrantSeedMatch.NotInSeed;
+        }
+
+        if (BlueprintSeedElementIds.FindDuplicateAttributes(seedEntity, GrantModelName).Count > 0)
+        {
+            return PipelineRoleGrantSeedMatch.AmbiguousSeed;
         }
 
         var seedRoles = Strings(SeedAttribute(seedEntity, nameof(RtPipelineRoleGrant.GrantedRoleNames)));
@@ -241,44 +300,12 @@ internal sealed class PipelineRoleGrantResolver(
 
     private static object? SeedAttribute(RtEntityTcDto entity, string attributeName)
     {
-        return entity.Attributes
-            .FirstOrDefault(a => IsElement(a.Id.ToString(), GrantModelName, attributeName) ||
-                                 string.Equals(a.Id.ToString(), attributeName, StringComparison.Ordinal))?.Value;
+        // Duplicates were refused before; at most one attribute matches here.
+        return BlueprintSeedElementIds.FindAttributes(entity, GrantModelName, attributeName).FirstOrDefault()?.Value;
     }
 
     private static bool SameSet(IReadOnlyList<string> left, IReadOnlyList<string> right)
     {
         return new HashSet<string>(left, StringComparer.Ordinal).SetEquals(right);
-    }
-
-    /// <summary>
-    ///     Whether a CK id (<c>Model/Element</c>, <c>Model-1.2.3/Element-1</c>) names <paramref name="element" /> of
-    ///     <paramref name="model" />, ignoring versions.
-    /// </summary>
-    internal static bool IsElement(string ckId, string model, string element)
-    {
-        var slash = ckId.IndexOf('/');
-        if (slash < 0)
-        {
-            return false;
-        }
-
-        var modelPart = StripVersion(ckId[..slash], dotted: true);
-        var elementPart = StripVersion(ckId[(slash + 1)..], dotted: false);
-        return string.Equals(modelPart, model, StringComparison.Ordinal) &&
-               string.Equals(elementPart, element, StringComparison.Ordinal);
-    }
-
-    private static string StripVersion(string value, bool dotted)
-    {
-        var dash = value.LastIndexOf('-');
-        if (dash <= 0)
-        {
-            return value;
-        }
-
-        var suffix = value[(dash + 1)..];
-        var isVersion = suffix.Length > 0 && suffix.All(c => char.IsDigit(c) || (dotted && c == '.'));
-        return isVersion ? value[..dash] : value;
     }
 }

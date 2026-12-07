@@ -3,6 +3,8 @@ using Meshmakers.Octo.Backend.CommunicationControllerServices.Services.PipelineR
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Contracts.BlueprintCatalogs;
 using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
+using Meshmakers.Octo.ConstructionKit.Contracts.DependencyGraph;
+using Meshmakers.Octo.ConstructionKit.Contracts.Services;
 using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.System.Communication.v4;
 using Meshmakers.Octo.Runtime.Contracts.Blueprints;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
@@ -30,6 +32,7 @@ internal class PipelineRoleGrantResolverTests
     private readonly ICommunicationRepository _repository = Substitute.For<ICommunicationRepository>();
     private readonly ITenantBlueprintInstallations _installations = Substitute.For<ITenantBlueprintInstallations>();
     private readonly IBlueprintService _blueprintService = Substitute.For<IBlueprintService>();
+    private readonly ICkCacheService _ckCache = Substitute.For<ICkCacheService>();
     private readonly PipelineRoleGrantResolver _sut;
 
     public PipelineRoleGrantResolverTests()
@@ -38,7 +41,7 @@ internal class PipelineRoleGrantResolverTests
         services.AddSingleton(_installations);
         services.AddSingleton(_blueprintService);
         _sut = new PipelineRoleGrantResolver(_repository,
-            services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>());
+            services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(), _ckCache);
 
         _installations.GetInstalledAsync(TenantId, Arg.Any<CancellationToken>()).Returns(
         [
@@ -172,6 +175,39 @@ internal class PipelineRoleGrantResolverTests
     }
 
     [Test]
+    public async Task A13_SeedThatSetsAGrantAttributeTwice_IsIgnoredAsAmbiguousSeed()
+    {
+        // One GrantScope says ListedAdapters, a second one (another version of the same attribute) says AllAdapters.
+        // Which one the import kept is not defined, so the grant is never trusted.
+        _repository.GetPipelineRoleGrantsAsync(TenantId).Returns([TenantGrant([RoleName])]);
+        var seed = SeedGrant([RoleName], scope: "ListedAdapters");
+        seed.Attributes.Add(new RtAttributeTcDto
+            { Id = new RtCkId<CkAttributeId>("System.Communication-4.27.0/GrantScope"), Value = "AllAdapters" });
+        ArrangeSeed(seed);
+
+        var plan = await _sut.ResolveAsync(TenantId);
+
+        using var _ = Assert.Multiple();
+        await Assert.That(plan.Grants.Single().IgnoredReason).IsEqualTo("AmbiguousSeed");
+        await Assert.That(plan.RolesFor(AdapterRtId.ToString())).IsEmpty();
+    }
+
+    [Test]
+    public async Task SeedWithVersionedAttributeIds_MatchesTheTenantGrant()
+    {
+        // The guard and this comparison read the same ids (BlueprintSeedElementIds): a versioned id is the same attribute.
+        _repository.GetPipelineRoleGrantsAsync(TenantId).Returns([TenantGrant([RoleName])]);
+        var seed = SeedGrant([RoleName]);
+        var roles = seed.Attributes.Single(a => a.Id.ToString().EndsWith("GrantedRoleNames", StringComparison.Ordinal));
+        roles.Id = new RtCkId<CkAttributeId>("System.Communication-4.27.0/GrantedRoleNames");
+        ArrangeSeed(seed);
+
+        var plan = await _sut.ResolveAsync(TenantId);
+
+        await Assert.That(plan.Grants.Single().State).IsEqualTo(PipelineRoleGrantEvaluator.ActiveState);
+    }
+
+    [Test]
     public async Task DisabledGrant_MatchesTheSeed_ButGrantsNothing()
     {
         // Enabled is tenant-owned: a revoke is not a difference to the seed.
@@ -209,6 +245,125 @@ internal class PipelineRoleGrantResolverTests
         var plan = await _sut.ResolveAsync(TenantId);
 
         await Assert.That(plan.IsReadable).IsFalse();
+    }
+
+    // ---------------------------------------------------------------- A6 through the CK cache
+
+    private static CkTypeGraph TypeGraph(string ckTypeId, string? baseTypeId = null, params string[] derivedTypeIds)
+    {
+        var id = new CkId<CkTypeId>(ckTypeId);
+        var baseId = baseTypeId == null ? null : new CkId<CkTypeId>(baseTypeId);
+        return new CkTypeGraph(id, false, false, false,
+            baseId == null ? [] : [new CkGraphTypeInheritance(id, baseId, 1)],
+            baseId, null,
+            derivedTypeIds.Select(d => new CkGraphTypeInheritance(new CkId<CkTypeId>(d), id, 1)).ToList(),
+            [], new Dictionary<CkId<CkAttributeId>, CkTypeAttributeGraph>(), [],
+            new CkGraphDirectedAssociations([]), string.Empty, false);
+    }
+
+    private void ArrangeCkType(string rtCkTypeId, CkTypeGraph graph)
+    {
+        _ckCache.TryGetRtCkType(TenantId, new RtCkId<CkTypeId>(rtCkTypeId), out Arg.Any<CkTypeGraph?>())
+            .Returns(call =>
+            {
+                call[2] = graph;
+                return true;
+            });
+    }
+
+    /// <summary>
+    ///     The shop's own policy opens Shop/Order through the granted role; <paramref name="foreignTarget" /> is protected
+    ///     by a policy of another blueprint.
+    /// </summary>
+    private void ArrangeDataReach(string foreignTarget)
+    {
+        var role = new RtEntity { RtId = OctoObjectId.GenerateNewId(), RtWellKnownName = RoleName };
+        role.SetAttributeValue("Name", AttributeValueTypesDto.String, RoleName);
+        role.SetAttributeValue("NormalizedName", AttributeValueTypesDto.String, RoleName.ToUpperInvariant());
+        role.SetAttributeValue(PipelineRoleGrantResolver.BlueprintSourceAttribute, AttributeValueTypesDto.String,
+            Installed.FullName);
+        _repository.GetRolesAsync(TenantId).Returns([role]);
+
+        var ownPolicy = Policy(Installed.FullName, "Shop-1.0.0/Order-1");
+        var foreignPolicy = Policy("Accounting-3.0.0", foreignTarget);
+        var ownPermission = new RtEntity { RtId = OctoObjectId.GenerateNewId() };
+        var foreignPermission = new RtEntity { RtId = OctoObjectId.GenerateNewId() };
+        _repository.GetDataPoliciesAsync(TenantId).Returns([ownPolicy, foreignPolicy]);
+        _repository.GetDataPermissionsForPoliciesAsync(TenantId, Arg.Any<IReadOnlyCollection<OctoObjectId>>())
+            .Returns(new Dictionary<OctoObjectId, IReadOnlyList<RtEntity>>
+            {
+                [ownPolicy.RtId] = [ownPermission], [foreignPolicy.RtId] = [foreignPermission]
+            });
+        _repository.GetGrantingRolesForDataPermissionsAsync(TenantId, Arg.Any<IReadOnlyCollection<OctoObjectId>>())
+            .Returns(new Dictionary<OctoObjectId, IReadOnlyList<RtEntity>> { [ownPermission.RtId] = [role] });
+
+        _repository.GetPipelineRoleGrantsAsync(TenantId).Returns([TenantGrant([RoleName])]);
+        ArrangeSeed(SeedGrant([RoleName]));
+    }
+
+    private static RtEntity Policy(string source, string target)
+    {
+        var policy = new RtEntity { RtId = OctoObjectId.GenerateNewId() };
+        policy.SetAttributeValue(PipelineRoleGrantResolver.BlueprintSourceAttribute, AttributeValueTypesDto.String,
+            source);
+        policy.SetAttributeValue("TargetCkTypeIds", AttributeValueTypesDto.StringArray, new List<string> { target });
+        return policy;
+    }
+
+    [Test]
+    public async Task A6_ForeignPolicyOnABaseType_IsRefusedThroughTheCkCache()
+    {
+        // Shop/Order derives from Basic/Document; the accounting app protects Basic/Document (and so every Order row).
+        ArrangeDataReach("Basic-2.0.0/Document-1");
+        ArrangeCkType("Shop/Order", TypeGraph("Shop-1.0.0/Order-1", "Basic-2.0.0/Document-1"));
+        ArrangeCkType("Basic/Document", TypeGraph("Basic-2.0.0/Document-1", null, "Shop-1.0.0/Order-1"));
+
+        var plan = await _sut.ResolveAsync(TenantId);
+
+        using var _ = Assert.Multiple();
+        await Assert.That(plan.RolesFor(AdapterRtId.ToString())).IsEmpty();
+        await Assert.That(plan.Grants.Single().RefusedRoles.Single().Reason).IsEqualTo("ForeignData");
+    }
+
+    [Test]
+    public async Task A6_ForeignPolicyOnADerivedType_IsRefusedThroughTheCkCache()
+    {
+        // Accounting/InvoicedOrder derives from Shop/Order; read on Order reaches the rows the accounting app protects.
+        ArrangeDataReach("Accounting-3.0.0/InvoicedOrder-1");
+        ArrangeCkType("Shop/Order", TypeGraph("Shop-1.0.0/Order-1", null, "Accounting-3.0.0/InvoicedOrder-1"));
+        ArrangeCkType("Accounting/InvoicedOrder",
+            TypeGraph("Accounting-3.0.0/InvoicedOrder-1", "Shop-1.0.0/Order-1"));
+
+        var plan = await _sut.ResolveAsync(TenantId);
+
+        using var _ = Assert.Multiple();
+        await Assert.That(plan.RolesFor(AdapterRtId.ToString())).IsEmpty();
+        await Assert.That(plan.Grants.Single().RefusedRoles.Single().Reason).IsEqualTo("ForeignData");
+    }
+
+    [Test]
+    public async Task A6_ForeignPolicyOnAnUnrelatedType_LeavesTheGrantActive()
+    {
+        ArrangeDataReach("Accounting-3.0.0/BankTransaction-1");
+        ArrangeCkType("Shop/Order", TypeGraph("Shop-1.0.0/Order-1"));
+        ArrangeCkType("Accounting/BankTransaction", TypeGraph("Accounting-3.0.0/BankTransaction-1"));
+
+        var plan = await _sut.ResolveAsync(TenantId);
+
+        await Assert.That(plan.RolesFor(AdapterRtId.ToString())).IsEquivalentTo([RoleName]);
+    }
+
+    [Test]
+    public async Task A6_TargetUnknownToTheCkCache_IsRefused()
+    {
+        // No CK type arranged: the cache does not know Shop/Order, so its base and derived types cannot be checked.
+        ArrangeDataReach("Accounting-3.0.0/BankTransaction-1");
+
+        var plan = await _sut.ResolveAsync(TenantId);
+
+        using var _ = Assert.Multiple();
+        await Assert.That(plan.RolesFor(AdapterRtId.ToString())).IsEmpty();
+        await Assert.That(plan.Grants.Single().RefusedRoles.Single().Reason).IsEqualTo("UnknownDataType");
     }
 
     [Test]
