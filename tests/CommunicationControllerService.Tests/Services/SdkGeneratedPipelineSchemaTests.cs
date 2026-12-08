@@ -104,4 +104,48 @@ internal class SdkGeneratedPipelineSchemaTests
         await Assert.That(errors.Contains(PipelineSchemaValidator.RecursiveUnionRefusal)).IsFalse();
         await Assert.That(errors.Any(e => e.Contains("could not be evaluated"))).IsFalse();
     }
+
+    private static string FailPipeline(string failNodeProperties) => $"""
+        transformations:
+          - type: SetPrimitiveValue@1
+            targetPath: $.sent
+            value: 0
+            valueType: Int
+          - type: Fail@1
+        {failNodeProperties}
+        """;
+
+    [Test]
+    [Arguments("    message: no gap requests sent")]
+    [Arguments("    messagePath: $.reason\n    code: GAP_SEND_FAILED\n    conditionPath: $.failed")]
+    public async Task SdkGeneratedSchema_FailNodeWithOneMessageSource_IsAccepted(string failNodeProperties)
+    {
+        var errors = new PipelineSchemaValidator().Validate(FailPipeline(failNodeProperties), SdkSchema());
+
+        await Assert.That(errors).IsEmpty();
+    }
+
+    [Test]
+    [Arguments("    code: GAP_SEND_FAILED")]
+    [Arguments("    message: no gap requests sent\n    messagePath: $.reason")]
+    [Arguments("    message: \"  \"")]
+    public async Task SdkGeneratedSchema_FailNodeWithoutExactlyOneMessageSource_IsRejectedWithItsNodePath(
+        string failNodeProperties)
+    {
+        var errors = new PipelineSchemaValidator().Validate(FailPipeline(failNodeProperties), SdkSchema());
+
+        await Assert.That(errors).IsNotEmpty();
+        await Assert.That(errors.Where(e => !e.StartsWith("/transformations/1")).ToList()).IsEmpty();
+        await Assert.That(errors.Any(e => e.Contains("could not be evaluated"))).IsFalse();
+    }
+
+    [Test]
+    public async Task SdkGeneratedSchema_FailNodeWithAnUnknownProperty_IsRejectedWithItsPath()
+    {
+        var errors = new PipelineSchemaValidator().Validate(
+            FailPipeline("    message: no gap requests sent\n    severity: high"), SdkSchema());
+
+        await Assert.That(errors.Any(e => e.StartsWith("/transformations/1/severity:"))).IsTrue();
+        await Assert.That(errors.All(e => e.StartsWith("/transformations/1"))).IsTrue();
+    }
 }

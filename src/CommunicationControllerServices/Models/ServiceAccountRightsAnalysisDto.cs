@@ -113,6 +113,11 @@ public sealed record RightsAnalysisWarningDto(
 ///     reported here instead.
 /// </param>
 /// <param name="Message">Human-readable summary of the whole analysis.</param>
+/// <param name="BlueprintGrantedRoles">
+///     AB#6550: roles the account holds because of a blueprint role grant (<c>PipelineRoleGrant</c>), as the last
+///     reconcile recorded them. They count like declared roles: a type they cover is not missing, and they are never
+///     superfluous. <c>null</c> for a legacy account (grants do not apply), empty when no grant reaches the account.
+/// </param>
 public sealed record ServiceAccountRightsAnalysisDto(
     string? ConfigurationRtId,
     string? ConfigurationWellKnownName,
@@ -124,4 +129,5 @@ public sealed record ServiceAccountRightsAnalysisDto(
     IReadOnlyList<string> MissingRoles,
     IReadOnlyList<string> SuperfluousRoles,
     IReadOnlyList<string> BaselineRoles,
-    string Message);
+    string Message,
+    IReadOnlyList<string>? BlueprintGrantedRoles = null);

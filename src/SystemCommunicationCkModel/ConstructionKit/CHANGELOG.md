@@ -1,5 +1,25 @@
 # Changelog
 
+## 4.27.0 - 2026-12-07
+
+_Required bump level: minor._
+
+### Added
+
+- Type 'PipelineRoleGrant-1' added _(minor)_
+- Enum 'PipelineRoleGrantScope-1' added (ListedAdapters = 0, AllAdapters = 1) _(minor)_
+- Attributes 'GrantedRoleNames-1', 'GrantScope-1', 'AdapterReferences-1' (SeedOwned) added _(minor)_
+- Attribute 'BlueprintGrantedRoleNames-1' (RuntimeState) added, optional on 'ServiceAccountConfiguration-1' _(minor)_
+- Attribute 'BlueprintGrantSources-1' (RuntimeState) added, optional on 'ServiceAccountConfiguration-1' _(minor)_
+
+AB#6550 (Feature AB#5701): a blueprint declares with a `PipelineRoleGrant` which of its own roles the pipeline service
+accounts of adapters need. The communication controller materialises them on declarative adapter accounts after it
+checked the grant against the installed blueprint's seed, the own-roles rule and the data reach of every role; an
+`AllAdapters` grant is installed only by a caller of the tenant with `UserManagement` (asset repository seed guard).
+`Enabled` is tenant-owned (revoke without uninstall). Service-managed: embedded in the controller and imported by the
+downgrade guard; a blueprint that declares a grant needs `System.Communication-[4.27,5.0)`. The acknowledgements of
+4.26.0 are dropped (valid for one release only).
+
 ## 4.26.0 - 2026-12-03
 
 _Required bump level: minor (acknowledged)._

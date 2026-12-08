@@ -268,6 +268,12 @@ internal partial class ServiceAccountRightsAnalysisService(
         //         get the recommendation without a delta — the per-type GrantingRoles say what to
         //         declare once the account is opted into declarative role management.
         var declaredRoles = configuration?.AssignedRoleNames?.ToList();
+        // AB#6550: roles a blueprint grant gave the account (provenance written by the reconcile) - only for declarative
+        // accounts, grants are not applied to legacy ones.
+        IReadOnlyList<string>? blueprintGrantedRoles = declaredRoles == null
+            ? null
+            : PipelineRoleGrants.PipelineRoleGrantResolver.Strings(configuration!.GetAttributeValueOrDefault(
+                nameof(RtServiceAccountConfiguration.BlueprintGrantedRoleNames)));
         var missingRoles = new SortedSet<string>(StringComparer.Ordinal);
         var superfluousRoles = new List<string>();
         var baselineRoles = new List<string>();
@@ -282,6 +288,7 @@ internal partial class ServiceAccountRightsAnalysisService(
             var declared = new HashSet<string>(
                 PipelineServiceAccountProvisioningService.EffectiveRoleNames(declaredRoles), StringComparer.Ordinal);
             declared.UnionWith(identityGrantedRoles);
+            declared.UnionWith(blueprintGrantedRoles!);
             foreach (var (_, grantingRoles) in fullScopeRolesByType)
             {
                 if (grantingRoles.Overlaps(declared))
@@ -331,7 +338,8 @@ internal partial class ServiceAccountRightsAnalysisService(
             superfluousRoles,
             baselineRoles,
             BuildMessage(configuration, analyzedPipelines.Count, protectedTypes, dynamicUsages.Count,
-                warnings.Count, declaredRoles, missingRoles, superfluousRoles, blindTypes));
+                warnings.Count, declaredRoles, missingRoles, superfluousRoles, blindTypes),
+            blueprintGrantedRoles);
     }
 
     /// <summary>

@@ -295,6 +295,53 @@ internal class ServiceAccountHealthTests
     }
 
     [Test]
+    public async Task GetConfigurationHealth_BlueprintGrantedRole_IsExpectedAndNamedWithItsOrigin()
+    {
+        // AB#6550: a role the reconcile materialised because of a blueprint grant is not superfluous.
+        var sut = CreateSut();
+        var configuration = CreateHealthyConfiguration();
+        configuration.AssignedRoleNames = new AttributeStringValueList(["RoleA"]);
+        configuration.BlueprintGrantedRoleNames = new AttributeStringValueList(["ShopReader"]);
+        _identityReader.GetClientAsync(TenantId, "client-id", true)
+            .Returns(new IdentityClientLookup(IdentityClientLookupStatus.Found,
+                new ClientDto
+                {
+                    ClientId = "client-id",
+                    AllowedGrantTypes = ["client_credentials", LocalConstants.OnBehalfOfGrantType]
+                },
+                ["RoleA", "ShopReader", CommonConstants.StreamDataReaderRole], null));
+
+        var dto = await sut.GetConfigurationHealthAsync(TenantId, configuration);
+
+        using var _ = Assert.Multiple();
+        var roles = Check(dto, "roles");
+        await Assert.That(roles.Status).IsEqualTo("Healthy");
+        await Assert.That(roles.BlueprintGrantedRoles!).IsEquivalentTo(new[] { "ShopReader" });
+        await Assert.That(roles.Message!).Contains("blueprint role grant");
+    }
+
+    [Test]
+    public async Task GetConfigurationHealth_BlueprintGrantedRoleMissingOnTheClient_IsDrift()
+    {
+        var sut = CreateSut();
+        var configuration = CreateHealthyConfiguration();
+        configuration.AssignedRoleNames = new AttributeStringValueList(["RoleA"]);
+        configuration.BlueprintGrantedRoleNames = new AttributeStringValueList(["ShopReader"]);
+        _identityReader.GetClientAsync(TenantId, "client-id", true)
+            .Returns(new IdentityClientLookup(IdentityClientLookupStatus.Found,
+                new ClientDto
+                {
+                    ClientId = "client-id",
+                    AllowedGrantTypes = ["client_credentials", LocalConstants.OnBehalfOfGrantType]
+                },
+                ["RoleA", CommonConstants.StreamDataReaderRole], null));
+
+        var dto = await sut.GetConfigurationHealthAsync(TenantId, configuration);
+
+        await Assert.That(Check(dto, "roles").MissingRoles!).IsEquivalentTo(new[] { "ShopReader" });
+    }
+
+    [Test]
     public async Task GetConfigurationHealth_BaselineEdgeMissing_ReportsStreamDataReaderMissing()
     {
         // AB#8563: an account the reconcile has not reached since the baseline was introduced.

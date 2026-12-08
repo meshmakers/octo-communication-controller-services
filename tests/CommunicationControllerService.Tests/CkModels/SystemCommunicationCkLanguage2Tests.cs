@@ -31,7 +31,7 @@ internal class SystemCommunicationCkLanguage2Tests
     }
 
     [Test]
-    public async Task EmbeddedModel_IsSystemCommunication_4_26_0_OnCkLanguage2_WithTheWriteAccessMinEngineVersion()
+    public async Task EmbeddedModel_IsSystemCommunication_4_27_0_OnCkLanguage2_WithTheWriteAccessMinEngineVersion()
     {
         var root = await LoadEmbeddedSystemCommunicationAsync();
 
@@ -42,8 +42,9 @@ internal class SystemCommunicationCkLanguage2Tests
         // attribute DeployableWorkload.DeployedChartVersion (no new engine feature, so the minimum engine version stays),
         // 4.24.0 (AB#9387) the optional trigger selection parameters of PipelineTrigger.DeployAll / UndeployAll,
         // 4.25.0 (AB#10362) the DeploymentState value Paused, 4.26.0 the role WorkloadDeployment on
-        // DeployableWorkload.SetChartVersion-1 and Deploy-1.
-        await Assert.That(root.ModelId.ToString()).IsEqualTo("System.Communication-4.26.0");
+        // DeployableWorkload.SetChartVersion-1 and Deploy-1, 4.27.0 the type PipelineRoleGrant (blueprint role grants for
+        // pipeline service accounts).
+        await Assert.That(root.ModelId.ToString()).IsEqualTo("System.Communication-4.27.0");
         await Assert.That(root.CkLanguage).IsEqualTo(2);
         // The compiler stamps minEngineVersion for a ckLanguage 2 model; the sources never set it. It is the maximum of
         // the model's own features and of its dependencies (CatalogModelResolver). System.Communication itself needs
@@ -75,7 +76,9 @@ internal class SystemCommunicationCkLanguage2Tests
     private static readonly string[] NewFinalTypes =
     [
         // 4.21.0
-        "PostgreSqlConfiguration"
+        "PostgreSqlConfiguration",
+        // 4.27.0
+        "PipelineRoleGrant"
     ];
 
     [Test]
@@ -172,24 +175,16 @@ internal class SystemCommunicationCkLanguage2Tests
     ///     An acknowledgement is valid for one release only - keeping it fails the compile gate with OCTO-CK204 against the
     ///     published baseline (4.17.0 to 4.21.0 carried none). 4.22.0 acknowledged exactly its two writeAccess blocks (row T8);
     ///     4.23.0 (AB#10273), 4.24.0 (AB#9387) and 4.25.0 (AB#10362), all purely additive, carry none. 4.26.0
-    ///     acknowledges exactly the two widened method role lists (row M12 looser), each with a reason that names the
-    ///     security impact. A new acknowledgement is a deliberate decision that updates this test.
+    ///     acknowledged exactly the two widened method role lists (row M12 looser). 4.27.0, purely additive (the type
+    ///     PipelineRoleGrant), carries none. A new acknowledgement is a deliberate decision that updates this test.
     /// </summary>
     [Test]
-    public async Task The4_26_0Release_AcknowledgesExactlyTheTwoWidenedDeployMethods()
+    public async Task The4_27_0Release_CarriesNoAcknowledgement()
     {
         var root = await LoadEmbeddedSystemCommunicationAsync();
 
         var acknowledged = root.Compatibility?.Acknowledge ?? [];
-        await Assert.That(acknowledged.Select(a => a.Change).ToList()).IsEquivalentTo(new[]
-        {
-            "TypeMethod:DeployableWorkload-1/SetChartVersion-1#Modified:roles",
-            "TypeMethod:DeployableWorkload-1/Deploy-1#Modified:roles"
-        });
-        foreach (var entry in acknowledged)
-        {
-            await Assert.That(entry.Reason).StartsWith("Security: holders of the new built-in role WorkloadDeployment");
-        }
+        await Assert.That(acknowledged).IsEmpty();
     }
 
     /// <summary>
