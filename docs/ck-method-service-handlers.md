@@ -145,8 +145,10 @@ Code: `src/CommunicationControllerServices/Methods/Service/`. User guide: `octo-
   dispatch and without applicator summaries (`IncludeApplicatorErrors = false`: no "some properties did not match" on
   every level above a failing keyword, which also keeps 500 invalid nodes within the allocation budget) and without a
   failing keyword below a union that passed (the failed branch of an `anyOf` / `oneOf` another branch satisfied, e.g.
-  `countPath` of a Take@1 that sets `count`, is no finding even when another node is invalid); an invalid definition
-  always gets at least one finding. A finding never quotes a value of the definition: only the keywords in
+  `countPath` of a Take@1 that sets `count`, is no finding even when another node is invalid). A `oneOf` that more than
+  one branch satisfied (a Fail@1 with both `message` and `messagePath`) has no error in that output, so it gets a finding
+  of its own at its instance location: `Value matches <n> alternatives of the schema keyword 'oneOf', exactly one is
+  allowed`, listed before the other findings so the cap of 50 never drops it (AB#9941). An invalid definition always gets at least one finding. A finding never quotes a value of the definition: only the keywords in
   `KeywordsWithAValueFreeMessage` (`type`, `enum`, `const`, `required`, `dependentRequired`, the length, item and
   property counts, `pattern`, `uniqueItems`, `contains`, a `false` schema) show JsonSchema.Net's message; every other
   keyword (`minimum`, `multipleOf`, `format`, `propertyNames`, which quotes property names, and any keyword a library

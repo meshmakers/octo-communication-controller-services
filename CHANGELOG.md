@@ -21,12 +21,23 @@
   base disable unchanged (409 blocker and 400 "already disabled" stay). Same fix as the AI service's (AB#10246); the
   reporting service has the same pattern (AB#10559). `docs/tenant-enable-disable.md`.
 
+- AB#9941 Fix: the deploy-time schema validation names the node path when a node matches more than one branch of a
+  `oneOf` (a `Fail@1` with both `message` and `messagePath`): one finding `<node path>: Value matches <n> alternatives
+  of the schema keyword 'oneOf', exactly one is allowed` per such `oneOf` (none under `not` or `contains`, where a
+  match of several branches can be intended), listed before the other findings so the cap of 50 never drops it. Before,
+  `oneOf` is an applicator whose error the list output leaves out, so the definition was rejected with the
+  generic `/: The definition does not match the adapter's pipeline schema.` only. Every other finding is unchanged. Tests: the validation rejects a `Fail@1` without
+  `message`/`messagePath`, with both, with a blank message or with an unknown property, each finding under the node's
+  path (`/transformations/1...`), and accepts one with exactly one message source; the fixture
+  `sdk-simulation-plug.json.gz` is regenerated from an SDK build with `Fail@1`.
+
 - AB#10364 Fix: a tenant that starts after the activator's 2 min warmup window (start retry, setup retry after a
   failed setup, Enable, attach) is in the hostname index within seconds instead of after the next regular refresh
   (`ActivatorHostnameRefreshIntervalMinutes`, default 5 min), so its hibernated OnDemand workloads can be woken. Every
   tenant start, once the tenant is in the adapter cache, asks the index for a refresh through a coalescing signal; the
   refresh runs in the index's own loop, with the same timeout and never next to another one. With the activator disabled
   nothing is indexed, as before (`docs/startup-and-readiness.md`).
+
 - AB#10478 Fix: `PipelineMethodHeartbeatService.StopAsync` no longer throws `ObjectDisposedException` when the host
   disposed the service first (a test host torn down from two sides, which failed full test runs now and then in host
   teardown, e.g. `CommunicationRestDeprecationTests`): `DisposeAsync` only cancels the heartbeat's token source instead
