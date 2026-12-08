@@ -161,11 +161,31 @@ internal class BlueprintAppliedConsumerTests
     }
 
     [Test]
-    public async Task BlueprintThatOnlyDeleted_DoesNotSweep()
+    public async Task BlueprintThatOnlyDeleted_Sweeps_SoARemovedRoleGrantIsRevoked()
     {
-        // A delete cannot have created an adapter or a service account — skipping the sweep keeps the bus
-        // consumer cheap for uninstalls (the pipeline refresh still runs, AB#6631).
+        // AB#6550: a delete cannot have created an adapter or a service account, but it can have removed a blueprint
+        // role grant whose role the accounts still hold.
         await CreateSut().ConsumeAsync(Context(added: 0, updated: 0, deleted: 5));
+
+        await _provisioning.Received(1).EnsureTenantProvisionedAsync(TenantId);
+    }
+
+    [Test]
+    public async Task BlueprintUninstalled_SweepsAndRefreshes_SoTheGrantedRolesAreTakenAway()
+    {
+        await CreateSut().ConsumeAsync(ContextFor(new BlueprintUninstalled(TenantId, "Shop-1.0.0", [], Guid.NewGuid(),
+            DateTime.UtcNow)));
+
+        using var _ = Assert.Multiple();
+        await _provisioning.Received(1).EnsureTenantProvisionedAsync(TenantId);
+        await _adapterService.Received(1).RefreshDeployedPipelinesAsync(TenantId);
+    }
+
+    [Test]
+    public async Task BlueprintUninstalled_WithoutTenant_DoesNothing()
+    {
+        await CreateSut().ConsumeAsync(ContextFor(new BlueprintUninstalled("", "Shop-1.0.0", [], Guid.NewGuid(),
+            DateTime.UtcNow)));
 
         await _provisioning.DidNotReceiveWithAnyArgs().EnsureTenantProvisionedAsync(default!);
     }
@@ -211,11 +231,11 @@ internal class BlueprintAppliedConsumerTests
     [Test]
     public async Task BlueprintUpdateThatOnlyDeleted_RefreshesSoRemovedRoutesStopAnswering()
     {
-        // A removed pipeline must be dropped from the adapter; the service account sweep is not needed.
+        // A removed pipeline must be dropped from the adapter; since AB#6550 the sweep runs too (a removed role grant).
         await CreateSut().ConsumeAsync(UpdatedContext(added: 0, updated: 0, deleted: 2));
 
         await _adapterService.Received(1).RefreshDeployedPipelinesAsync(TenantId);
-        await _provisioning.DidNotReceiveWithAnyArgs().EnsureTenantProvisionedAsync(default!);
+        await _provisioning.Received(1).EnsureTenantProvisionedAsync(TenantId);
     }
 
     [Test]

@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- **AB#6550** (security) — a blueprint grants its own roles to the adapters' pipeline service accounts: System.Communication
+  **4.27.0** adds `PipelineRoleGrant` (`GrantedRoleNames`, `GrantScope` ListedAdapters/AllAdapters, `AdapterReferences`,
+  tenant-owned `Enabled`) and the runtime-state provenance `ServiceAccountConfiguration.BlueprintGrantedRoleNames`. The
+  reconcile sends `declaration ∪ baseline ∪ granted roles` to a declarative adapter account, after checking every grant
+  against the installed blueprint's seed (read with the engine's shared `BlueprintSeedElementIds`; a seed that sets an
+  attribute twice is never trusted), the own-roles rule (no platform role, exactly one role entity seeded by the same
+  blueprint whose normalized name is its upper-case name, as identity looks it up) and the role's data reach (only data
+  that only this blueprint protects, base and derived types expanded through the CK cache, unknown types refused);
+  an unreadable seed never grants and never blocks a revoke (a disabled grant is judged without its seed; an
+  enabled grant with an unreadable seed only keeps the roles the accounts already hold from it);
+  standalone, legacy and
+  foreign-identity accounts never take a grant, an unreadable plan changes no role. Grant and revoke are tenant events.
+  `BlueprintUninstalled` and delete-only blueprint events now run the sweep. New `GET {tenantId}/v1/serviceAccount/roleGrants`;
+  health and rights analysis count granted roles as expected. The controller binds the blueprint catalog sections
+  (`LocalFileSystemBlueprintCatalog`, `PrivateOctoGitHubBlueprints`, `PublicOctoGitHubBlueprints`) like the asset
+  repository, so it reads installed seeds from the same catalogs. Sample `samples/Blueprints/PipelineRoleGrantDemo`.
+  Docs: `docs/blueprint-pipeline-role-grants.md`.
+  Revoke events name the blueprint id and version from the new runtime-state attribute
+  `ServiceAccountConfiguration.BlueprintGrantSources` (`<role>=<blueprint>`), also after an uninstall erased the grant.
+  The tenant sweep takes the granted roles away from the account of a removed adapter (provenance only, no seed read,
+  no secret on the wire; only the derived client `octo-pipeline-sa-<adapterRtId>`, a configuration naming another
+  client is skipped with a warning event). Platform role names and the string-array reading come from the engine's shared
+  `BlueprintPlatformRoleNames` / `BlueprintSeedElementIds.ReadStrings`, the same the asset repository's seed guard uses.
+  `docs/pipeline-service-account-identity.md` marks the `AddClientToRole` step obsolete for blueprints that declare a
+  grant. Integration test `PipelineRoleGrantEndToEndTests` (install, reconcile, identity roles, uninstall).
+
 - **AB#10592** (security) — hub log lines never name the `sub`: `HubConnectionPrincipal.Describe` (adapter,
   adapter pool and operator hub filters) names connection, token kind, `client_id`, token tenant, roles and scopes;
   the route follows from the filters. `OperatorIdentity.Describe` names the identity kind, the same caller part and the

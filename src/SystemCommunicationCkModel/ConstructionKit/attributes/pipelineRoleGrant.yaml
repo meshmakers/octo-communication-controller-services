@@ -1,0 +1,29 @@
+$schema: https://schemas.meshmakers.cloud/construction-kit-elements.schema.json
+attributes:
+  # Blueprint role grants for pipeline service accounts. The three attributes below are
+  # SeedOwned: they are what the blueprint declared, and every blueprint update or re-apply
+  # writes them again. The controller compares the entity with the seed of the installed
+  # blueprint before it acts on it, so a tenant-side edit cannot widen a grant.
+  - id: GrantedRoleNames
+    valueType: StringArray
+    ownership: SeedOwned
+    description: 'Role names the grant hands to the pipeline service accounts it reaches. Only roles seeded by the same blueprint as the grant are materialised; platform roles, roles of other blueprints, ambiguous names and roles whose data permissions reach data another blueprint protects are refused and reported.'
+  - id: GrantScope
+    valueType: Enum
+    valueCkEnumId: ${this}/PipelineRoleGrantScope
+    ownership: SeedOwned
+    description: 'ListedAdapters (default) or AllAdapters, see the enum PipelineRoleGrantScope.'
+  - id: AdapterReferences
+    valueType: StringArray
+    ownership: SeedOwned
+    description: 'Adapters whose own pipeline service account the grant reaches when GrantScope is ListedAdapters: each entry is an adapter rtId or an adapter rtWellKnownName of the same tenant. An entry that matches no adapter is reported by the role-grant status, never silently ignored. Unused for AllAdapters.'
+  # Provenance on the service account: the roles the controller materialised because of a
+  # grant in its last pass. Written only by the controller, kept by a blueprint re-apply.
+  - id: BlueprintGrantedRoleNames
+    valueType: StringArray
+    ownership: RuntimeState
+    description: 'Written by the communication controller only: the roles the last reconcile materialised on this account because of a PipelineRoleGrant. Used to report grants and revokes as events and to tell blueprint-granted roles from declared ones in health and rights analysis. Not author configuration.'
+  - id: BlueprintGrantSources
+    valueType: StringArray
+    ownership: RuntimeState
+    description: 'Written by the communication controller only: for every role in BlueprintGrantedRoleNames the blueprint (id and version) whose grant gave it, one entry ''<role>=<blueprint>'' per pair. Lets a revoke event name the blueprint after the grant itself is gone (uninstall, removed adapter). Not author configuration.'

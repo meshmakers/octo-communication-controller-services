@@ -239,6 +239,13 @@ the tenant's `RtRole.NormalizedName`; a role that does not exist yet is **skippe
 identity-side rather than failing the whole identity-data setup, and picked up by the next
 provisioning pass.
 
+> **Obsolete for blueprints that declare a grant (AB#6550).** A blueprint whose seed contains a
+> `System.Communication/PipelineRoleGrant` for its own role gets that role onto the adapters' pipeline
+> service accounts by the reconcile itself - no `AddClientToRole` step, and the role is taken away again
+> on uninstall, disable or adapter removal. Run the command above only for a role no blueprint grants
+> (a role of the tenant, another blueprint's role, a hand-made role). See
+> [blueprint-pipeline-role-grants.md](blueprint-pipeline-role-grants.md).
+
 Phase 2 tests: `Services/PipelineServiceAccountProvisioningServiceTests` (secret entropy / URL-safety /
 randomness, both grant types + scope + role on the created client, entity and edge written with the
 plaintext, second run rotates nothing and writes nothing, unlinked entity is re-linked without

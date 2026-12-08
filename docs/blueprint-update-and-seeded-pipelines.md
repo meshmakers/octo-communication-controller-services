@@ -12,7 +12,9 @@ update, so the live route kept the authorization of the OLD definition: `EnergyC
 `/manualMeteringEntry` open to any valid token of the tenant although the pipeline said
 `requiredRoles: [EnergyCommunityManagement]`. An undeploy and deploy of the data flow fixed it by hand.
 
-`BlueprintAppliedConsumer` (broadcast consumer, registered for `BlueprintApplied` **and** `BlueprintUpdated`) therefore
+`BlueprintAppliedConsumer` (broadcast consumer, registered for `BlueprintApplied`, `BlueprintUpdated` and, since AB#6550,
+`BlueprintUninstalled`; every event that changed an entity, delete-only ones included, runs the service-account sweep
+so a removed blueprint role grant is revoked, see `docs/blueprint-pipeline-role-grants.md`) therefore
 calls `IAdapterService.RefreshDeployedPipelinesAsync(tenantId)` after the service-account sweep (own `try`, a failed
 sweep does not hold it back). For every adapter with a live connection it rebuilds the configuration of the pipelines
 the adapter **already runs** from the repository and, if any differs from what was last pushed, pushes the result

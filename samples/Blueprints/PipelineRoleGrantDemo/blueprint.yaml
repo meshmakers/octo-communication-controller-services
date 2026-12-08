@@ -1,0 +1,19 @@
+$schema: https://schemas.meshmakers.cloud/blueprint-meta.schema.json
+blueprintId: PipelineRoleGrantDemo-1.0.0
+description: |
+  Test fixture of AB#6550 (blueprint role grants for pipeline service accounts). It seeds its own role
+  RoleGrantDemoReader, a data permission and an ENFORCING data policy over Basic/Employee that only this role
+  holds, three employees, a pipeline on the Mesh Adapter that reads them, and a PipelineRoleGrant that hands the role
+  to the Mesh Adapter's own pipeline service account (ListedAdapters, by well-known name). After install the pipeline
+  reads all three employees without an AddClientToRole step; after uninstall the role is gone from the account again.
+  Install only on development or test tenants.
+
+# Needs Communication enabled on the tenant (the service-managed System.Communication.Release or .MainLatest
+# blueprint seeds the Mesh Adapter 670000000000000000000002, well-known name MeshAdapter, that the pipeline runs on).
+
+ckModelDependencies:
+  - Basic-[2.7,3.0)
+  - System.Communication-[4.27,5.0)
+  - System.Identity-[2.14,4.0)
+
+seedDataPath: seed-data/entities.yaml

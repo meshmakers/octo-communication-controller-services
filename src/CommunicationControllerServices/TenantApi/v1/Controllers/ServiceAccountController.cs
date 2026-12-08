@@ -196,6 +196,47 @@ public class ServiceAccountController : ControllerBase
     }
 
     /// <summary>
+    /// Read-only list of the blueprint role grants of the tenant (AB#6550): every <c>PipelineRoleGrant</c> with its
+    /// verdict (active, disabled by the tenant, ignored and why; the roles it hands out and the ones it refuses, with the
+    /// reason; the adapters it reaches and references that match none), and per adapter the roles its own pipeline
+    /// service account receives, the roles the last reconcile materialised and the pipelines that run as the account.
+    /// </summary>
+    /// <remarks>
+    /// Side-effect free. A tenant administrator revokes a grant without uninstalling its blueprint by setting the grant's
+    /// tenant-owned <c>Enabled</c> attribute to <c>false</c>; the next system-initiated reconcile (tenant load, workload
+    /// deploy, blueprint operation) takes the role away. When the grants cannot be judged the answer says so
+    /// (<c>IsReadable</c> false) and the reconcile changes no role.
+    /// </remarks>
+    /// <param name="reportService">The report builder.</param>
+    [HttpGet("roleGrants")]
+    [Authorize(Constants.TenantCommunicationApiReadOnlyPolicy)]
+    [ProducesResponseType(typeof(PipelineRoleGrantReportDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ErrorResponse), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ErrorResponse), StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> GetRoleGrants(
+        [FromServices] Services.PipelineRoleGrants.IPipelineRoleGrantReportService reportService)
+    {
+        var tenantId = HttpContext.GetTenantId();
+        if (string.IsNullOrEmpty(tenantId))
+        {
+            return NotFound(new ErrorResponse { ErrorMessage = "TenantId is null or empty" });
+        }
+
+        try
+        {
+            return Ok(await reportService.BuildAsync(tenantId));
+        }
+        catch (Exception e)
+        {
+            // Only repository-level failures land here (adapters, pipelines); an unreadable grant set is part of the
+            // answer. The message never contains a secret.
+            _logger.LogError(e, "Listing the pipeline role grants of tenant '{TenantId}' failed", tenantId);
+            return BadRequest(new ErrorResponse
+                { ErrorMessage = $"Listing the pipeline role grants failed: {e.Message}" });
+        }
+    }
+
+    /// <summary>
     /// Read-only identity-health aggregate of a <c>ServiceAccountConfiguration</c> (AB#5112): one
     /// answer covering everything the AB#5111 reconcile converges — configuration completeness,
     /// identity-client existence, role drift against the declaration, the on-behalf-of grant,

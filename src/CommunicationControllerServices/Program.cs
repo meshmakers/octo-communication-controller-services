@@ -14,6 +14,7 @@ using Meshmakers.Octo.Backend.CommunicationControllerServices.Options;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Repository;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Resources;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
+using Meshmakers.Octo.Backend.CommunicationControllerServices.Services.PipelineRoleGrants;
 using Meshmakers.Octo.Sdk.Common.Encryption;
 using Meshmakers.Octo.Communication.Contracts;
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
@@ -113,6 +114,10 @@ try
     // place a tenant database credential is produced for a pool member, and the only line AB#5255
     // has to change.
     builder.Services.AddSingleton<ITenantDatabaseCredentialResolver, TenantDatabaseCredentialResolver>();
+    // AB#6550: reads and judges the blueprint role grants (PipelineRoleGrant) for the service-account reconcile, the
+    // health and the roleGrants endpoint.
+    builder.Services.AddSingleton<IPipelineRoleGrantResolver, PipelineRoleGrantResolver>();
+    builder.Services.AddSingleton<IPipelineRoleGrantReportService, PipelineRoleGrantReportService>();
     builder.Services
         .AddSingleton<IPipelineServiceAccountProvisioningService, PipelineServiceAccountProvisioningService>();
     builder.Services
@@ -324,6 +329,10 @@ try
             // takes effect without an undeploy/deploy of the data flow.
             c.AddBroadcastEventConsumer<BlueprintAppliedConsumer, BlueprintUpdated>();
 
+            // AB#6550: an uninstall erases the blueprint's role grants; the same consumer runs the service-account sweep,
+            // which takes the granted roles away again.
+            c.AddBroadcastEventConsumer<BlueprintAppliedConsumer, BlueprintUninstalled>();
+
             // AB#4918: durable co-wake queue. Cron companion schedules of pipelines on OnDemand
             // workloads land here; a wake tick fired while the controller restarts must survive,
             // so this is a routed (durable, named) endpoint — not a temporary command queue.
@@ -363,6 +372,8 @@ try
         // but no installation row is recorded, so Studio can't list the tenant's blueprints and
         // the per-startup auto-update can't detect "already applied at this version".
         .AddMongoBlueprintSupport();
+    // AB#6550: the role grant resolver reads installed seeds from the same catalogs the asset repository installs from.
+    builder.Services.AddBlueprintCatalogConfiguration(builder.Configuration);
 
     builder.Services.AddCkModelSystemCommunicationV4();
     // Auto-import System.Communication at its embedded version into every tenant on resolve (engine
