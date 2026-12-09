@@ -169,8 +169,9 @@ internal class SystemCommunicationCkLanguage2Tests
         var sensitive = (root.Attributes ?? []).Where(a => a.SecuritySensitive == true)
             .Select(a => a.AttributeId.Name).ToList();
         // AB#9308: ProviderEndpoint (AiConfiguration, 4.20.0) carries the marker from its first published version on,
-        // so a later tightening is not a MAJOR (row T7a).
-        await Assert.That(sensitive).IsEquivalentTo(new[] { "SecretDefaultValue", "ProviderEndpoint" });
+        // so a later tightening is not a MAJOR (row T7a). McpAccessToken (McpConfiguration, 4.28.0) likewise from its
+        // first version.
+        await Assert.That(sensitive).IsEquivalentTo(new[] { "SecretDefaultValue", "ProviderEndpoint", "McpAccessToken" });
     }
 
     /// <summary>
@@ -331,6 +332,8 @@ internal class SystemCommunicationCkLanguage2Tests
 
         await Assert.That(definitions["McpAccessToken"].ValueType).IsEqualTo(AttributeValueTypesDto.Secret);
         await Assert.That(definitions["McpAccessToken"].Ownership).IsEqualTo(AttributeOwnershipDto.Secret);
+        // Marked from its first published version, so a later tightening of its access is not a MAJOR (row T7a).
+        await Assert.That(definitions["McpAccessToken"].SecuritySensitive).IsTrue();
         await Assert.That(definitions["McpAccessToken"].DefaultValues ?? []).IsEmpty();
 
         foreach (var flag in new[] { "McpAllowCallerDelegation", "McpAllowAllTools" })

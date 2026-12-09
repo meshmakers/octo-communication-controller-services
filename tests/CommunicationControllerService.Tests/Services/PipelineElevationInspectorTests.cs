@@ -140,6 +140,103 @@ internal class PipelineElevationInspectorTests
         await Assert.That(PipelineElevationInspector.FindElevatedNodes(nodes, implicitElevation: false)).IsEmpty();
     }
 
+    /// <summary>
+    ///     Invariant: a pipeline whose node can obtain a service-account token is deployed only by a caller with
+    ///     UserManagement. A named McpConfiguration may carry a ServiceAccountConfigurationName the controller does not
+    ///     read at deploy, so any configured mcpConfigurationNames entry counts like an MCP service account; the key is
+    ///     matched in any case.
+    /// </summary>
+    [Test]
+    [Arguments("mcpConfigurationNames: [ct-context7]")]
+    [Arguments("mcpConfigurationNames: [\"\", ct-context7]")]
+    [Arguments("McpConfigurationNames: [ct-context7]")]
+    [Arguments("MCPCONFIGURATIONNAMES: [ct-context7]")]
+    [Arguments("mcpConfigurationNames: ct-context7")]
+    [Arguments("mcpConfigurationNames: [1]")]
+    [Arguments("mcpConfigurationNames: {name: ct-context7}")]
+    public async Task CallsMcpAsServiceAccount_LlmQueryWithANamedMcpConfiguration_IsServiceAccountElevation(
+        string setting)
+    {
+        var nodes = Parse(
+            $"""
+             transformations:
+               - type: LlmQuery@1
+                 {setting}
+             """);
+
+        await Assert.That(PipelineElevationInspector.CallsMcpAsServiceAccount(nodes[0])).IsTrue();
+        await Assert.That(PipelineElevationInspector.FindElevatedNodes(nodes).Select(n => n.Label))
+            .IsEquivalentTo(new[] { "LlmQuery@1[0] (ServiceAccount)" });
+    }
+
+    /// <summary>Absent, empty, null and blank entries name no configuration, so they give no token.</summary>
+    [Test]
+    [Arguments("mcpConfigurationNames: []")]
+    [Arguments("mcpConfigurationNames: [\"\", \"   \"]")]
+    [Arguments("mcpConfigurationNames: \"  \"")]
+    [Arguments("mcpConfigurationNames: ~")]
+    [Arguments("mcpConfigurationNames: [~]")]
+    public async Task CallsMcpAsServiceAccount_LlmQueryWithOnlyBlankMcpConfigurationNames_IsNotElevated(
+        string setting)
+    {
+        var nodes = Parse(
+            $"""
+             transformations:
+               - type: LlmQuery@1
+                 {setting}
+             """);
+
+        await Assert.That(PipelineElevationInspector.CallsMcpAsServiceAccount(nodes[0])).IsFalse();
+    }
+
+    /// <summary>
+    ///     Delegation to the caller is judged as on the legacy path: an explicit identity of Caller, or
+    ///     mcpDelegateToCaller: true. Anything less explicit keeps the elevation.
+    /// </summary>
+    [Test]
+    [Arguments("identity: Caller", false)]
+    [Arguments("identity: caller", false)]
+    [Arguments("identity: 0", false)]
+    [Arguments("mcpDelegateToCaller: true", false)]
+    [Arguments("identity: ServiceAccount", true)]
+    [Arguments("mcpDelegateToCaller: false", true)]
+    [Arguments("mcpDelegateToCaller: yes-please", true)]
+    public async Task CallsMcpAsServiceAccount_LlmQueryWithANamedMcpConfiguration_HonoursDelegationLikeTheLegacyPath(
+        string delegation, bool expected)
+    {
+        var withConfiguration = Parse(
+            $"""
+             transformations:
+               - type: LlmQuery@1
+                 mcpConfigurationNames: [ct-context7]
+                 {delegation}
+             """);
+        var legacy = Parse(
+            $"""
+             transformations:
+               - type: LlmQuery@1
+                 mcpServiceAccountConfigName: ai-sa
+                 {delegation}
+             """);
+
+        using var _ = Assert.Multiple();
+        await Assert.That(PipelineElevationInspector.CallsMcpAsServiceAccount(withConfiguration[0])).IsEqualTo(expected);
+        await Assert.That(PipelineElevationInspector.CallsMcpAsServiceAccount(legacy[0])).IsEqualTo(expected);
+    }
+
+    [Test]
+    public async Task FindElevatedNodes_WithTheSwitchOff_LeavesALlmQueryWithANamedMcpConfigurationAlone()
+    {
+        var nodes = Parse(
+            """
+            transformations:
+              - type: LlmQuery@1
+                mcpConfigurationNames: [ct-context7]
+            """);
+
+        await Assert.That(PipelineElevationInspector.FindElevatedNodes(nodes, implicitElevation: false)).IsEmpty();
+    }
+
     [Test]
     [Arguments("ApplyChanges@1", true)]
     [Arguments("applychanges@1", true)]

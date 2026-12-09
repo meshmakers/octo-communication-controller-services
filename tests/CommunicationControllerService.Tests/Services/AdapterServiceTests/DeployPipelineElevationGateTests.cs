@@ -386,11 +386,50 @@ internal class DeployPipelineElevationGateTests : AdapterServiceTestsBase
             mcpToolNames: [update_entity]
         """;
 
+    // A named McpConfiguration may bring a ServiceAccountConfigurationName, whose token the node then uses: the same
+    // ServiceAccount elevation as mcpServiceAccountConfigName, unless the node runs on the caller's identity.
+    private const string LlmQueryMcpConfigurationDefinition =
+        """
+        triggers:
+          - type: FromHttpRequest@2
+            method: Post
+            path: /llm
+        transformations:
+          - type: LlmQuery@1
+            mcpConfigurationNames: [ct-context7]
+            mcpToolNames: [update_entity]
+        """;
+
+    private const string LlmQueryMcpConfigurationMixedCaseDefinition =
+        """
+        triggers:
+          - type: FromHttpRequest@2
+            method: Post
+            path: /llm
+        transformations:
+          - type: LlmQuery@1
+            McpConfigurationNames: ["  ", ct-context7]
+        """;
+
+    private const string LlmQueryMcpConfigurationDelegatedDefinition =
+        """
+        triggers:
+          - type: FromHttpRequest@2
+            method: Post
+            path: /llm
+        transformations:
+          - type: LlmQuery@1
+            identity: Caller
+            mcpConfigurationNames: [ct-context7]
+        """;
+
     [Test]
     [Arguments("DeployPipeline@1", DeployPipelineDefinition)]
     [Arguments("McpToolCall@1", McpToolCallDefinition)]
     [Arguments("AnthropicAiQuery@1", AnthropicAiQueryMcpDefinition)]
     [Arguments("LlmQuery@1", LlmQueryMcpDefinition)]
+    [Arguments("LlmQuery@1", LlmQueryMcpConfigurationDefinition)]
+    [Arguments("LlmQuery@1", LlmQueryMcpConfigurationMixedCaseDefinition)]
     public async Task DeployPipelineAsync_ServiceAccountMcpNode_WithoutUserManagement_IsRejected(string nodeType,
         string definition)
     {
@@ -425,6 +464,32 @@ internal class DeployPipelineElevationGateTests : AdapterServiceTestsBase
         await Assert.That(ex!.Message).Contains("ImportFromExcel@1");
         await Assert.That(ex!.Message).Contains("System");
         await Assert.That(ex!.Message).Contains("UserManagement");
+    }
+
+    [Test]
+    public async Task DeployPipelineAsync_LlmQueryWithMcpConfigurationDelegatedToTheCaller_WithoutUserManagement_Deploys()
+    {
+        var (adapter, _, pipeline) = ArrangeDeployablePipeline(LlmQueryMcpConfigurationDelegatedDefinition);
+        using var caller = CommunicationMethodCaller.Begin(
+            new CkMethodPrincipal("system-builder-agent", ["CommunicationManagement"], ["octo_api"]), "token");
+
+        await AdapterService.DeployPipelineAsync(TenantId, adapter.ToRtEntityId(), pipeline.ToRtEntityId());
+
+        await AdapterHubCallbacks.Received(1)
+            .AdapterConfigurationUpdatedAsync(TenantId, Arg.Any<AdapterConfigurationDto>());
+    }
+
+    [Test]
+    public async Task DeployPipelineAsync_LlmQueryWithMcpConfiguration_WithUserManagement_Deploys()
+    {
+        var (adapter, _, pipeline) = ArrangeDeployablePipeline(LlmQueryMcpConfigurationDefinition);
+        using var caller = CommunicationMethodCaller.Begin(
+            new CkMethodPrincipal("method-user", ["CommunicationManagement", "UserManagement"], ["octo_api"]), "token");
+
+        await AdapterService.DeployPipelineAsync(TenantId, adapter.ToRtEntityId(), pipeline.ToRtEntityId());
+
+        await AdapterHubCallbacks.Received(1)
+            .AdapterConfigurationUpdatedAsync(TenantId, Arg.Any<AdapterConfigurationDto>());
     }
 
     [Test]

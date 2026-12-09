@@ -65,7 +65,7 @@ System.Communication 4.16.0 is the first `ckLanguage: 2` release of the model, a
   but never widen it. What the block does not cover: a node on `identity: System` and the nodes that always write on a
   system session (`ApplyChanges@1`, `ImportFromExcel@1`) run on system sessions; the deploy-time elevation gate requires
   `UserManagement` for them instead (`docs/pipeline-service-account-identity.md`). A node that calls the MCP service
-  with the service account's client token (`McpToolCall@1`; `AnthropicAiQuery@1` / `LlmQuery@1` with an MCP service
+  with the service account's client token (`McpToolCall@1`; `AnthropicAiQuery@1` / `LlmQuery@1` with `mcpConfigurationNames` or an MCP service
   account) is admitted as `Client` there and reaches the controller's CK methods on system sessions; the gate counts it
   as a `ServiceAccount` elevation, so it too needs `UserManagement` at deploy. The pipeline side depends on the mesh adapter opening pipeline sessions without a principal kind; a
   change there that sets `Client` for a pipeline's service account would switch the restriction off for pipelines.

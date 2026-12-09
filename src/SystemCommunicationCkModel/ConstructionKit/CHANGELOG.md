@@ -9,8 +9,8 @@ _Required bump level: minor._
 - Attribute 'BaseUrl' (String, ownership TenantOwned) added to type 'AiConfiguration-1' _(minor — optional attribute added)_
 - Type 'McpConfiguration-1' (derived from 'System/Configuration-1', no writeAccess block) added
   with the attributes 'ServerUrl', 'ServiceAccountConfigurationName', 'AllowCallerDelegation', 'AllowAllTools' and
-  'AllowedToolNames' (ownership TenantOwned) and the optional 'AccessToken' (Secret, ownership Secret)
-  _(minor — type added)_
+  'AllowedToolNames' (ownership TenantOwned) and the optional 'AccessToken' (Secret, ownership Secret,
+  securitySensitive from its first version, like 'ProviderEndpoint') _(minor — type added)_
 
 ### Changed
 

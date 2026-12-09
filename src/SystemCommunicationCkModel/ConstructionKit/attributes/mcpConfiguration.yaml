@@ -20,6 +20,7 @@ attributes:
   - id: McpAccessToken
     valueType: Secret
     ownership: Secret
+    securitySensitive: true
     description: 'Optional bearer token for MCP servers that need one (e.g. an API key), sent as "Authorization: Bearer <token>" to ServerUrl only. Leave empty for public servers or when a service account is set; setting both is a configuration error. Write-only: never exported, never seeded, never logged.'
   - id: McpAllowCallerDelegation
     valueType: Boolean
