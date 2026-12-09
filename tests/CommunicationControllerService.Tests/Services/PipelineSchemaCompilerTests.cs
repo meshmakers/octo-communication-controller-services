@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -448,5 +450,198 @@ internal class PipelineSchemaCompilerTests
             """);
 
         await Assert.That(PipelineSchemaCompiler.HasRecursiveUnions(root)).IsTrue();
+    }
+
+    private static readonly string[] UnanalysedKeywords = ["propertyDependencies", "contentSchema"];
+
+    private const string UnanalysedKeywordUse = "\"@K@\": @V@";
+
+    private static string WithUnanalysedKeyword(string position, string keyword)
+    {
+        var value = keyword == "propertyDependencies"
+            ? """{ "kind": { "a": { "required": ["x"] } } }"""
+            : """{ "type": "object" }""";
+        return position.Replace("@USE@", UnanalysedKeywordUse).Replace("@K@", keyword).Replace("@V@", value);
+    }
+
+    [Test]
+    [Arguments("""{ "type": "object", @USE@ }""")]
+    [Arguments("""{ "type": "object", "$defs": { "D": { "type": "object", @USE@ } } }""")]
+    [Arguments("""{ "type": "object", "definitions": { "D": { "type": "object", @USE@ } } }""")]
+    [Arguments("""{ "allOf": [ { "type": "object" }, { @USE@ } ] }""")]
+    [Arguments("""{ "anyOf": [ { "type": "string" }, { @USE@ } ] }""")]
+    [Arguments("""{ "oneOf": [ { "type": "string" }, { @USE@ } ] }""")]
+    [Arguments("""{ "if": { @USE@ }, "then": { "type": "object" } }""")]
+    [Arguments("""{ "if": { "type": "object" }, "then": { @USE@ }, "else": { "type": "array" } }""")]
+    [Arguments("""{ "if": { "type": "object" }, "else": { @USE@ } }""")]
+    [Arguments("""{ "type": "array", "items": { @USE@ } }""")]
+    [Arguments("""{ "properties": { "transformations": { "type": "array", "items": { "properties": { "n": { @USE@ } } } } } }""")]
+    [Arguments("""{ "patternProperties": { "^x": { @USE@ } } }""")]
+    [Arguments("""{ "dependentSchemas": { "a": { "not": { @USE@ } } } }""")]
+    [Arguments("""{ "$defs": { "D": { "allOf": [ { "$ref": "#/$defs/E" } ] }, "E": { "additionalProperties": { @USE@ } } } }""")]
+    [Arguments("""{ "type": "array", "contains": { @USE@ } }""")]
+    [Arguments("""{ "type": "array", "prefixItems": [ { "type": "string" }, { @USE@ } ] }""")]
+    [Arguments("""{ "type": "object", "unevaluatedProperties": { @USE@ } }""")]
+    [Arguments("""{ "type": "array", "unevaluatedItems": { @USE@ } }""")]
+    [Arguments("""{ "type": "object", "propertyNames": { @USE@ } }""")]
+    [Arguments("""{ "$schema": "http://json-schema.org/draft-07/schema#", "type": "array", "items": [ { "type": "string" } ], "additionalItems": { @USE@ } }""")]
+    [Arguments("""{ "$schema": "http://json-schema.org/draft-07/schema#", "type": "array", "items": [ { "type": "string" }, { @USE@ } ] }""")]
+    [Arguments("""{ "$schema": "http://json-schema.org/draft-07/schema#", "type": "object", "dependencies": { "a": ["b"], "c": { @USE@ } } }""")]
+    [Arguments("""{ "allOf": [ { "allOf": [ { "allOf": [ { "allOf": [ { "allOf": [ { "allOf": [ { "allOf": [ { "allOf": [ { "allOf": [ { "allOf": [ { "allOf": [ { "allOf": [ { "allOf": [ { "allOf": [ { "allOf": [ { "allOf": [ { "allOf": [ { "allOf": [ { @USE@ } ] } ] } ] } ] } ] } ] } ] } ] } ] } ] } ] } ] } ] } ] } ] } ] } ] } ] }""")]
+    public async Task Compile_AKeywordTheAnalysisDoesNotFollow_IsRefusedAtAnySchemaPosition(string position)
+    {
+        foreach (var keyword in UnanalysedKeywords)
+        {
+            var schema = WithUnanalysedKeyword(position, keyword);
+
+            await Assert.That(PipelineSchemaCompiler.UnanalysedKeyword(JsonNode.Parse(schema)!.AsObject()))
+                .IsEqualTo(keyword);
+            await Assert.That(() => PipelineSchemaCompiler.Compile(schema)).Throws<NotSupportedException>();
+        }
+    }
+
+    [Test]
+    [Arguments("https://json-schema.org/draft/2020-12/schema")]
+    [Arguments("https://json-schema.org/draft/2019-09/schema")]
+    [Arguments("http://json-schema.org/draft-07/schema#")]
+    [Arguments("http://json-schema.org/draft-06/schema#")]
+    [Arguments("https://json-schema.org/v1/2026")]
+    public async Task Compile_AKeywordTheAnalysisDoesNotFollow_InAnAdmittedDialect_IsRefused(string metaSchema)
+    {
+        foreach (var keyword in UnanalysedKeywords)
+        {
+            var schema = WithUnanalysedKeyword(
+                $$"""{ "$schema": "{{metaSchema}}", "type": "object", "properties": { "transformations": { "type": "array", "items": { @USE@ } } } }""",
+                keyword);
+
+            await Assert.That(() => PipelineSchemaCompiler.Compile(schema)).Throws<NotSupportedException>();
+        }
+    }
+
+    private static readonly Dialect[] AdmittedDialects =
+        [Dialect.Draft06, Dialect.Draft07, Dialect.Draft201909, Dialect.Draft202012, Dialect.V1_2026];
+
+    private static readonly string[] SubschemaShapes =
+    [
+        """{ "type": "string" }""", """[ { "type": "string" } ]""", """{ "a": { "type": "string" } }""",
+        """{ "a": { "b": { "type": "string" } } }"""
+    ];
+
+    private const string HiddenUnanalysedKeyword = """{ "propertyDependencies": { "a": { "b": { "type": "string" } } } }""";
+
+    [Test]
+    public async Task EveryKeywordTheLibraryBuildsASubschemaFor_IsWalkedOrRefused()
+    {
+        var names = typeof(JsonSchema).Assembly.GetTypes()
+            .Where(t => t is { IsAbstract: false, IsInterface: false } && typeof(IKeywordHandler).IsAssignableFrom(t))
+            .Select(KeywordName)
+            .OfType<string>()
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        var applicators = new HashSet<string>(StringComparer.Ordinal);
+        var notWalked = new List<string>();
+
+        foreach (var dialect in AdmittedDialects.Cast<Dialect?>().Append(null))
+        foreach (var name in names)
+        foreach (var shape in SubschemaShapes)
+        {
+            var schema = new JsonObject { [name] = JsonNode.Parse(shape) };
+            if (dialect is not null)
+            {
+                schema["$schema"] = dialect.Id!.OriginalString;
+            }
+
+            JsonSchema built;
+            try
+            {
+                built = JsonSchema.FromText(schema.ToJsonString(),
+                    new BuildOptions { SchemaRegistry = new SchemaRegistry { Fetch = (_, _) => null } });
+            }
+            catch (Exception)
+            {
+                continue;
+            }
+
+            foreach (var keyword in built.Root.Keywords.Where(k => k.Handler.Name == name))
+            {
+                foreach (var subschema in keyword.Subschemas ?? [])
+                {
+                    applicators.Add(name);
+                    var probe = new JsonObject { [name] = WithHiddenKeywordAt(shape, name, subschema.RelativePath.ToString()) };
+                    if (PipelineSchemaCompiler.UnanalysedKeyword(probe) is null)
+                    {
+                        notWalked.Add($"{dialect?.Id?.ToString() ?? "default"} {name} {subschema.RelativePath}");
+                    }
+                }
+            }
+        }
+
+        await Assert.That(applicators).Contains("allOf");
+        await Assert.That(applicators).Contains("properties");
+        await Assert.That(applicators).Contains("contains");
+        await Assert.That(applicators).Contains("additionalItems");
+        await Assert.That(applicators).Contains("dependencies");
+        await Assert.That(applicators).Contains("dependentSchemas");
+        await Assert.That(notWalked).IsEmpty();
+    }
+
+    private static string? KeywordName(Type type)
+    {
+        try
+        {
+            var handler = type.GetProperty("Instance", BindingFlags.Public | BindingFlags.Static)?.GetValue(null)
+                ?? RuntimeHelpers.GetUninitializedObject(type);
+            return ((IKeywordHandler)handler).Name;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private static JsonNode WithHiddenKeywordAt(string shape, string keyword, string pointer)
+    {
+        var segments = pointer.Split('/', StringSplitOptions.RemoveEmptyEntries)
+            .Select(s => s.Replace("~1", "/").Replace("~0", "~"))
+            .SkipWhile((s, i) => i == 0 && s == keyword)
+            .ToArray();
+        if (segments.Length == 0)
+        {
+            return JsonNode.Parse(HiddenUnanalysedKeyword)!;
+        }
+
+        var copy = JsonNode.Parse(shape)!;
+        var parent = segments[..^1].Aggregate(copy, (node, s) => node is JsonArray a ? a[int.Parse(s)]! : node[s]!);
+        if (parent is JsonArray array)
+        {
+            array[int.Parse(segments[^1])] = JsonNode.Parse(HiddenUnanalysedKeyword);
+        }
+        else
+        {
+            parent[segments[^1]] = JsonNode.Parse(HiddenUnanalysedKeyword);
+        }
+
+        return copy;
+    }
+
+    [Test]
+    [Arguments("""{ "type": "object", "properties": { "@K@": { "type": "string" } } }""")]
+    [Arguments("""{ "type": "object", "patternProperties": { "^@K@$": { "type": "string" } } }""")]
+    [Arguments("""{ "type": "object", "$defs": { "@K@": { "type": "object" } }, "properties": { "x": { "$ref": "#/$defs/@K@" } } }""")]
+    [Arguments("""{ "$schema": "http://json-schema.org/draft-07/schema#", "type": "object", "definitions": { "@K@": { "type": "object" } } }""")]
+    [Arguments("""{ "type": "object", "required": ["@K@"] }""")]
+    [Arguments("""{ "type": "object", "properties": { "kind": { "enum": ["@K@", "other"] } } }""")]
+    [Arguments("""{ "type": "object", "properties": { "kind": { "const": { "@K@": { "type": "object" } } } } }""")]
+    [Arguments("""{ "type": "object", "default": { "@K@": { "type": "object" } }, "examples": [ { "@K@": 1 } ] }""")]
+    [Arguments("""{ "type": "object", "dependentRequired": { "@K@": ["a"] }, "propertyNames": { "not": { "const": "x" } } }""")]
+    public async Task Compile_AKeywordNameTheAnalysisDoesNotFollow_InADataPosition_IsBuilt(string position)
+    {
+        foreach (var keyword in UnanalysedKeywords)
+        {
+            var schema = position.Replace("@K@", keyword);
+
+            await Assert.That(PipelineSchemaCompiler.UnanalysedKeyword(JsonNode.Parse(schema)!.AsObject())).IsNull();
+            await Assert.That(PipelineSchemaCompiler.Compile(schema).Schema).IsNotNull();
+        }
     }
 }
