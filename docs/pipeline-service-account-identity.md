@@ -105,9 +105,12 @@ is logged. Since System.Communication 4.22.0 the gate also counts the nodes that
 session is never restricted by a type's `writeAccess`, so without this a pipeline deployed with `CommunicationManagement`
 alone could rewrite a workload or a Helm repository through such a node. It also counts the nodes that call the MCP
 service with the service account's client token as a `ServiceAccount` elevation: `McpToolCall@1` always, and
-`AnthropicAiQuery@1` / `LlmQuery@1` when `mcpServiceAccountConfigName` is set and the MCP calls are not delegated to the
-caller (an explicit `identity: Caller`, or `mcpDelegateToCaller: true`). A client token is admitted to workloads, so such
-a node could rewrite one through the MCP generic entity tools. `DeployPipeline@1` deploys another pipeline through
+`AnthropicAiQuery@1` / `LlmQuery@1` when `mcpServiceAccountConfigName` is set or `mcpConfigurationNames` names at least
+one `McpConfiguration` (any non-blank entry, the key in any case; a configuration may carry a
+`ServiceAccountConfigurationName` the gate does not read at deploy, so every named one counts) and the MCP calls are not
+delegated to the caller (an explicit `identity: Caller`, or `mcpDelegateToCaller: true`). A client token is admitted to
+workloads, so such a node could rewrite one through the MCP generic entity tools. Invariant: a pipeline whose node can
+obtain a service-account token is deployed only by a caller with `UserManagement`. `DeployPipeline@1` deploys another pipeline through
 the controller as a service account, so the nested deploy is judged by that account's roles instead of the caller's; it
 counts as a `ServiceAccount` elevation too. `ApplyChanges@2` without an identity runs as the caller
 and is not elevated. Switches (section `ServiceAccountGuard`, both default `true`):

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **AB#10626, AB#10627** (Feature AB#8585, security) — System.Communication **4.28.0** adds the optional plain
+  `AiConfiguration.BaseUrl` (provider endpoint next to the write-only `ApiKey`) and the type `McpConfiguration`
+  (`ServerUrl`, `ServiceAccountConfigurationName`, `AllowCallerDelegation`, `AllowAllTools`, `AllowedToolNames`, the
+  optional Secret `AccessToken`, marked `securitySensitive`): the tenant admin's ceiling for MCP tool use of AI query
+  nodes. Additive minor on 4.27.0, service-managed, no migration. The deploy-time elevation gate counts an
+  `LlmQuery@1` / `AnthropicAiQuery@1` that names any `McpConfiguration` (`mcpConfigurationNames`) as a `ServiceAccount`
+  elevation unless it delegates to the caller, like `mcpServiceAccountConfigName`: a pipeline whose node can obtain a
+  service-account token is deployed only by a caller with `UserManagement`.
 - **AB#6550** (security) — a blueprint grants its own roles to the adapters' pipeline service accounts: System.Communication
   **4.27.0** adds `PipelineRoleGrant` (`GrantedRoleNames`, `GrantScope` ListedAdapters/AllAdapters, `AdapterReferences`,
   tenant-owned `Enabled`) and the runtime-state provenance `ServiceAccountConfiguration.BlueprintGrantedRoleNames`. The

@@ -1,0 +1,26 @@
+$schema: https://schemas.meshmakers.cloud/construction-kit-elements.schema.json
+types:
+  # New final type, so it keeps the ckLanguage 2 default derivable: Model (the older types carry Any only because
+  # they existed before ckLanguage 2).
+  - typeId: McpConfiguration
+    derivedFromCkTypeId: ${System}/Configuration
+    isFinal: true
+    description: 'Tenant admin ceiling for MCP tool use of AI query nodes (LlmQuery@1 mcpConfigurationNames): the full MCP endpoint URL (used as is), the identity (a ServiceAccountConfiguration reference or a bearer AccessToken, and whether caller delegation is allowed) and the allowed tools. A node can only narrow the tools (mcpToolNames), never widen them.'
+    attributes:
+      - id: ${this}/McpConfigurationServerUrl
+        name: ServerUrl
+      - id: ${this}/McpServiceAccountConfigurationName
+        name: ServiceAccountConfigurationName
+        isOptional: true
+      - id: ${this}/McpAccessToken
+        name: AccessToken
+        isOptional: true
+      - id: ${this}/McpAllowCallerDelegation
+        name: AllowCallerDelegation
+        isOptional: true
+      - id: ${this}/McpAllowAllTools
+        name: AllowAllTools
+        isOptional: true
+      - id: ${this}/McpAllowedToolNames
+        name: AllowedToolNames
+        isOptional: true

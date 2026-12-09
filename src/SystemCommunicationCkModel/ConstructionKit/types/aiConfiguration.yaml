@@ -20,6 +20,9 @@ types:
       - id: ${this}/McpServerUrl
         name: McpServerUrl
         isOptional: true
+      - id: ${this}/BaseUrl
+        name: BaseUrl
+        isOptional: true
       - id: ${this}/ProviderEndpoint
         name: ProviderEndpoint
         isOptional: true

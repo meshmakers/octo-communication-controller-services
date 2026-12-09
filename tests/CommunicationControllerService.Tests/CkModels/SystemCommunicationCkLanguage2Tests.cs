@@ -31,7 +31,7 @@ internal class SystemCommunicationCkLanguage2Tests
     }
 
     [Test]
-    public async Task EmbeddedModel_IsSystemCommunication_4_27_0_OnCkLanguage2_WithTheWriteAccessMinEngineVersion()
+    public async Task EmbeddedModel_IsSystemCommunication_4_28_0_OnCkLanguage2_WithTheWriteAccessMinEngineVersion()
     {
         var root = await LoadEmbeddedSystemCommunicationAsync();
 
@@ -43,8 +43,8 @@ internal class SystemCommunicationCkLanguage2Tests
         // 4.24.0 (AB#9387) the optional trigger selection parameters of PipelineTrigger.DeployAll / UndeployAll,
         // 4.25.0 (AB#10362) the DeploymentState value Paused, 4.26.0 the role WorkloadDeployment on
         // DeployableWorkload.SetChartVersion-1 and Deploy-1, 4.27.0 the type PipelineRoleGrant (blueprint role grants for
-        // pipeline service accounts).
-        await Assert.That(root.ModelId.ToString()).IsEqualTo("System.Communication-4.27.0");
+        // pipeline service accounts), 4.28.0 the optional plain AiConfiguration.BaseUrl and the type McpConfiguration.
+        await Assert.That(root.ModelId.ToString()).IsEqualTo("System.Communication-4.28.0");
         await Assert.That(root.CkLanguage).IsEqualTo(2);
         // The compiler stamps minEngineVersion for a ckLanguage 2 model; the sources never set it. It is the maximum of
         // the model's own features and of its dependencies (CatalogModelResolver). System.Communication itself needs
@@ -78,7 +78,9 @@ internal class SystemCommunicationCkLanguage2Tests
         // 4.21.0
         "PostgreSqlConfiguration",
         // 4.27.0
-        "PipelineRoleGrant"
+        "PipelineRoleGrant",
+        // 4.28.0
+        "McpConfiguration"
     ];
 
     [Test]
@@ -167,8 +169,9 @@ internal class SystemCommunicationCkLanguage2Tests
         var sensitive = (root.Attributes ?? []).Where(a => a.SecuritySensitive == true)
             .Select(a => a.AttributeId.Name).ToList();
         // AB#9308: ProviderEndpoint (AiConfiguration, 4.20.0) carries the marker from its first published version on,
-        // so a later tightening is not a MAJOR (row T7a).
-        await Assert.That(sensitive).IsEquivalentTo(new[] { "SecretDefaultValue", "ProviderEndpoint" });
+        // so a later tightening is not a MAJOR (row T7a). McpAccessToken (McpConfiguration, 4.28.0) likewise from its
+        // first version.
+        await Assert.That(sensitive).IsEquivalentTo(new[] { "SecretDefaultValue", "ProviderEndpoint", "McpAccessToken" });
     }
 
     /// <summary>
@@ -176,15 +179,16 @@ internal class SystemCommunicationCkLanguage2Tests
     ///     published baseline (4.17.0 to 4.21.0 carried none). 4.22.0 acknowledged exactly its two writeAccess blocks (row T8);
     ///     4.23.0 (AB#10273), 4.24.0 (AB#9387) and 4.25.0 (AB#10362), all purely additive, carry none. 4.26.0
     ///     acknowledged exactly the two widened method role lists (row M12 looser). 4.27.0, purely additive (the type
-    ///     PipelineRoleGrant), carries none. A new acknowledgement is a deliberate decision that updates this test.
+    ///     PipelineRoleGrant), carries none. 4.28.0 (the optional AiConfiguration.BaseUrl and the type McpConfiguration)
+    ///     is purely additive and carries none. A new acknowledgement is a deliberate decision that updates this test.
     /// </summary>
     [Test]
-    public async Task The4_27_0Release_CarriesNoAcknowledgement()
+    public async Task The4_28_0Release_CarriesNoAcknowledgement()
     {
         var root = await LoadEmbeddedSystemCommunicationAsync();
 
         var acknowledged = root.Compatibility?.Acknowledge ?? [];
-        await Assert.That(acknowledged).IsEmpty();
+        await Assert.That(acknowledged.Select(a => a.Change).ToList()).IsEmpty();
     }
 
     /// <summary>
@@ -250,25 +254,93 @@ internal class SystemCommunicationCkLanguage2Tests
     /// <summary>
     ///     AB#9308, 4.20.0: <c>AiConfiguration.ProviderEndpoint</c> is an optional Secret that seals the provider URL and the key
     ///     issued for it as one value, so existing AiConfigurations stay valid and the URL cannot be changed without the key
-    ///     being supplied in the same write. AiConfiguration declares exactly the listed attributes: a plain provider-URL
-    ///     attribute next to it would let a writer who cannot read the ApiKey point it at a host of their own, so a new
-    ///     attribute on this type is a deliberate decision that must update this list.
+    ///     being supplied in the same write. 4.28.0 adds the plain optional <c>BaseUrl</c> next to the write-only
+    ///     ApiKey, like the other configuration types: the residual redirect risk (a writer changes the URL and the stored
+    ///     ApiKey is sent there) is an accepted decision until the platform-wide endpoint + Secret pairing. AiConfiguration
+    ///     declares exactly the listed attributes, so a new attribute on this type is a deliberate decision that must update
+    ///     this list.
     /// </summary>
     [Test]
-    public async Task AiConfiguration_DeclaresTheOptionalSecretProviderEndpoint_AndNothingElseNew()
+    public async Task AiConfiguration_DeclaresTheOptionalSecretProviderEndpoint_AndThePlainBaseUrl_AndNothingElseNew()
     {
         var root = await LoadEmbeddedSystemCommunicationAsync();
 
         var aiConfiguration = (root.Types ?? []).Single(t => t.TypeId.Name == "AiConfiguration");
         var names = (aiConfiguration.Attributes ?? []).Select(a => a.AttributeName).ToList();
         await Assert.That(names).IsEquivalentTo(new[]
-            { "ApiKey", "AiModel", "MaxTokens", "Temperature", "McpServerUrl", "ProviderEndpoint" });
+            { "ApiKey", "AiModel", "MaxTokens", "Temperature", "McpServerUrl", "BaseUrl", "ProviderEndpoint" });
         var providerEndpoint = (aiConfiguration.Attributes ?? []).Single(a => a.AttributeName == "ProviderEndpoint");
         await Assert.That(providerEndpoint.IsOptional).IsTrue();
 
         var definition = (root.Attributes ?? []).Single(a => a.AttributeId.Name == "ProviderEndpoint");
         await Assert.That(definition.ValueType).IsEqualTo(AttributeValueTypesDto.Secret);
         await Assert.That(definition.SecuritySensitive).IsTrue();
+
+        // BaseUrl: a plain optional String, TenantOwned (kept on a blueprint re-apply, carried by ExportRt), not a secret.
+        var baseUrl = (aiConfiguration.Attributes ?? []).Single(a => a.AttributeName == "BaseUrl");
+        await Assert.That(baseUrl.IsOptional).IsTrue();
+        var baseUrlDefinition = (root.Attributes ?? []).Single(a => a.AttributeId.Name == "BaseUrl");
+        await Assert.That(baseUrlDefinition.ValueType).IsEqualTo(AttributeValueTypesDto.String);
+        await Assert.That(baseUrlDefinition.Ownership).IsEqualTo(AttributeOwnershipDto.TenantOwned);
+        await Assert.That(baseUrlDefinition.SecuritySensitive == true).IsFalse();
+    }
+
+    /// <summary>
+    ///     4.28.0: McpConfiguration is the tenant admin's ceiling for MCP tool use of AI query nodes. Only the server URL is
+    ///     mandatory; the identity, the delegation switch and the tool allow-list are optional, both switches default to
+    ///     false (no delegation, no tools unless listed) and every attribute is TenantOwned and no secret except the optional
+    ///     AccessToken, a write-only Secret (ownership Secret) like AiConfiguration.ApiKey; the service account's credential
+    ///     stays in the referenced ServiceAccountConfiguration. Like every other configuration type it declares no
+    ///     writeAccess block: the default writers apply.
+    /// </summary>
+    [Test]
+    public async Task McpConfiguration_DeclaresServerIdentityAndToolCeiling_FailingClosedByDefault()
+    {
+        var root = await LoadEmbeddedSystemCommunicationAsync();
+
+        var type = (root.Types ?? []).Single(t => t.TypeId.Name == "McpConfiguration");
+        await Assert.That(type.WriteAccess).IsNull();
+        await Assert.That(type.DerivedFromCkTypeId?.ToRtCkId().FullName).IsEqualTo("System/Configuration-1");
+        var attributes = (type.Attributes ?? []).ToDictionary(a => a.AttributeName);
+        await Assert.That(attributes.Keys).IsEquivalentTo(new[]
+        {
+            "ServerUrl", "ServiceAccountConfigurationName", "AccessToken", "AllowCallerDelegation", "AllowAllTools",
+            "AllowedToolNames"
+        });
+        await Assert.That(attributes["ServerUrl"].IsOptional).IsFalse();
+        foreach (var optional in new[]
+                     { "ServiceAccountConfigurationName", "AccessToken", "AllowCallerDelegation", "AllowAllTools", "AllowedToolNames" })
+        {
+            await Assert.That(attributes[optional].IsOptional).IsTrue().Because(optional);
+        }
+
+        var definitions = (root.Attributes ?? []).ToDictionary(a => a.AttributeId.Name);
+        var expectedTypes = new Dictionary<string, AttributeValueTypesDto>
+        {
+            ["McpConfigurationServerUrl"] = AttributeValueTypesDto.String,
+            ["McpServiceAccountConfigurationName"] = AttributeValueTypesDto.String,
+            ["McpAllowCallerDelegation"] = AttributeValueTypesDto.Boolean,
+            ["McpAllowAllTools"] = AttributeValueTypesDto.Boolean,
+            ["McpAllowedToolNames"] = AttributeValueTypesDto.StringArray
+        };
+        foreach (var (id, valueType) in expectedTypes)
+        {
+            await Assert.That(definitions[id].ValueType).IsEqualTo(valueType).Because(id);
+            await Assert.That(definitions[id].Ownership).IsEqualTo(AttributeOwnershipDto.TenantOwned).Because(id);
+            await Assert.That(definitions[id].SecuritySensitive == true).IsFalse().Because(id);
+        }
+
+        await Assert.That(definitions["McpAccessToken"].ValueType).IsEqualTo(AttributeValueTypesDto.Secret);
+        await Assert.That(definitions["McpAccessToken"].Ownership).IsEqualTo(AttributeOwnershipDto.Secret);
+        // Marked from its first published version, so a later tightening of its access is not a MAJOR (row T7a).
+        await Assert.That(definitions["McpAccessToken"].SecuritySensitive).IsTrue();
+        await Assert.That(definitions["McpAccessToken"].DefaultValues ?? []).IsEmpty();
+
+        foreach (var flag in new[] { "McpAllowCallerDelegation", "McpAllowAllTools" })
+        {
+            await Assert.That((definitions[flag].DefaultValues ?? []).Select(v => v?.ToString()?.ToLowerInvariant() ?? string.Empty).ToList())
+                .IsEquivalentTo(new[] { "false" }).Because(flag);
+        }
     }
 
     /// <summary>

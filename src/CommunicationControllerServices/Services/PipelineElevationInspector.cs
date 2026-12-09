@@ -139,7 +139,8 @@ internal static class PipelineElevationInspector
 
     /// <summary>
     /// LLM nodes that open an MCP session with the service account's token when an MCP service account is configured
-    /// (<see cref="McpServiceAccountKey" />) and the node does not delegate the MCP calls to the caller (an explicit
+    /// (<see cref="McpServiceAccountKey" />) or McpConfigurations are named (<see cref="McpConfigurationNamesKey" />,
+    /// each may bring a service account) and the node does not delegate the MCP calls to the caller (an explicit
     /// <c>identity: Caller</c>, or <c>mcpDelegateToCaller: true</c>). Absent identity means the service account for
     /// both. Matched by name, any version.
     /// </summary>
@@ -147,6 +148,28 @@ internal static class PipelineElevationInspector
 
     private const string McpServiceAccountKey = "mcpServiceAccountConfigName";
     private const string McpDelegateToCallerKey = "mcpDelegateToCaller";
+
+    /// <summary>
+    /// The node setting that names <c>McpConfiguration</c>s (System.Communication 4.28.0). Each may carry a
+    /// <c>ServiceAccountConfigurationName</c>, whose token the node then uses for the MCP calls.
+    /// </summary>
+    private const string McpConfigurationNamesKey = "mcpConfigurationNames";
+
+    /// <summary>A scalar setting counts as configured unless it is absent, null or blank text (a non-text value counts).</summary>
+    private static bool IsConfiguredValue(object? value) =>
+        value != null && (value is not string text || !string.IsNullOrWhiteSpace(text));
+
+    /// <summary>
+    /// A list setting counts as configured when one of its entries is configured (<see cref="IsConfiguredValue" />);
+    /// a scalar in place of the list is judged like one entry (fail closed).
+    /// </summary>
+    private static bool IsConfiguredList(object? value) => value switch
+    {
+        null => false,
+        string => IsConfiguredValue(value),
+        System.Collections.IEnumerable entries => entries.Cast<object?>().Any(IsConfiguredValue),
+        _ => true
+    };
 
     /// <summary>
     /// Returns the elevated nodes among the parsed nodes, in document order: <c>ServiceAccount</c>, <c>System</c> and
@@ -221,8 +244,9 @@ internal static class PipelineElevationInspector
 
     /// <summary>
     /// Whether the node calls the platform with a service-account token: <c>McpToolCall</c> and <c>DeployPipeline</c>
-    /// always; <c>AnthropicAiQuery</c> and <c>LlmQuery</c> when an MCP service account is configured (any non-blank
-    /// value, a non-text value counts as configured) and the MCP calls are not delegated to the caller.
+    /// always; <c>AnthropicAiQuery</c> and <c>LlmQuery</c> when an MCP service account is configured or an
+    /// McpConfiguration is named (any non-blank value or list entry, a non-text value counts as configured) and the MCP
+    /// calls are not delegated to the caller.
     /// </summary>
     internal static bool CallsMcpAsServiceAccount(PipelineNodeProperties node)
     {
@@ -242,8 +266,10 @@ internal static class PipelineElevationInspector
             return false;
         }
 
-        var serviceAccountConfigured = PropertiesNamed(node, McpServiceAccountKey)
-            .Any(v => v != null && (v is not string text || !string.IsNullOrWhiteSpace(text)));
+        // A named McpConfiguration may bring a ServiceAccountConfigurationName the controller does not read here, so
+        // any non-blank mcpConfigurationNames entry counts like an MCP service account (fail closed).
+        var serviceAccountConfigured = PropertiesNamed(node, McpServiceAccountKey).Any(IsConfiguredValue) ||
+                                       PropertiesNamed(node, McpConfigurationNamesKey).Any(IsConfiguredList);
         if (!serviceAccountConfigured)
         {
             return false;
