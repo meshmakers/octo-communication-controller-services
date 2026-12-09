@@ -142,8 +142,8 @@ lock anybody out there, and a pool created later starts under `Enforce` with a c
 
 ### Log lines (exact text)
 
-All are `Warning`. A token is never logged; caller details are the connection id, client id, subject, scopes, token
-tenant and the origin (path, remote address, forwarded chain, user agent).
+All are `Warning`. A token is never logged; caller details are the connection id, token kind, client id, token tenant,
+roles, scopes and the origin (never the subject) (path, remote address, forwarded chain, user agent).
 
 | Mode | Logger | Fixed part to search for |
 |---|---|---|
@@ -213,8 +213,8 @@ max(max_over_time({otel_metric_name="octo.lease.pool.members"}[7d]))
 
 D0QL rejects `position()`, `CASE`, `toDate` and `toStartOfDay`; use `LIKE`, `multiIf` and `substring`.
 
-The extracted columns only describe the lines; the `WHERE` clause alone decides which lines are counted, so an extract that does not match leaves a column empty and never hides a line. `token_tenant` is `<none>` for a connection
-without a token; `pool_tenant` is set on registration and late-release lines; `client` is `no token presented` or the
+The extracted columns only describe the lines; the `WHERE` clause alone decides which lines are counted, so an extract that does not match leaves a column empty and never hides a line. `token_tenant` is empty for a connection
+without a token (the line has no `token tenant` field then) and `none` for a token without `tenant_id`; `pool_tenant` is set on registration and late-release lines; `client` is `no token presented` or the
 `client_id '…'` of the caller (marked `unverified` when the token was presented and rejected).
 
 After the switch, use the same query with `body LIKE 'Refused a pool-member connection%' OR body LIKE 'Refusing a

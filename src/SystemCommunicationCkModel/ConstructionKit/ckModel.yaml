@@ -1,13 +1,16 @@
 $schema: https://schemas.meshmakers.cloud/construction-kit-meta.schema.json
 # 4.28.0 adds the optional String attribute AiConfiguration.BaseUrl (ownership TenantOwned):
-# the provider endpoint as a plain URL next to the write-only ApiKey, like the other configuration types. Additive, a
-# Minor against 4.26.0 (row A1). No access change, no acknowledgement (the two of 4.26.0 were valid for that release
-# only, OCTO-CK204), no migration: existing AiConfigurations load unchanged. ProviderEndpoint stays as legacy.
-# 4.28.0 (same unreleased release; 4.27.0 was never released, it was superseded on the feature branch) also adds the type McpConfiguration (derived from Configuration) with
-# ServerUrl, ServiceAccountConfigurationName, AllowCallerDelegation, AllowAllTools and AllowedToolNames (TenantOwned)
-# and the optional Secret AccessToken:
+# the provider endpoint as a plain URL next to the write-only ApiKey, like the other configuration types. It also adds
+# the type McpConfiguration (derived from Configuration) with ServerUrl, ServiceAccountConfigurationName,
+# AllowCallerDelegation, AllowAllTools and AllowedToolNames (TenantOwned) and the optional Secret AccessToken:
 # the tenant admin's ceiling for MCP tool use of AI query nodes. Like the other configuration types no writeAccess block
-# (default writers). A new type is additive, so no acknowledgement. No migration.
+# (default writers). Additive, a Minor against 4.27.0 (row A1): no access change, no acknowledgement, no migration;
+# existing AiConfigurations load unchanged. ProviderEndpoint stays as legacy.
+# 4.27.0 adds the type PipelineRoleGrant, the enum PipelineRoleGrantScope and the attributes
+# GrantedRoleNames, GrantScope, AdapterReferences (seed-owned) and ServiceAccountConfiguration.BlueprintGrantedRoleNames
+# and BlueprintGrantSources (runtime state, written by the controller) - additive, a Minor against 4.26.0. A blueprint declares with a
+# PipelineRoleGrant which of its own roles the adapters' pipeline service accounts need. No access changes, so the
+# acknowledgements of 4.26.0 are dropped (valid for one release only).
 # 4.26.0 (AB#9894) widens DeployableWorkload.SetChartVersion-1 and Deploy-1 (inherited by Adapter,
 # Application and AdapterPool) to the new built-in role WorkloadDeployment in addition to CommunicationManagement (row M12
 # looser: Minor with two acknowledgements, valid for this release only; "security: method access widened"). The CD clients

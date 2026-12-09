@@ -150,6 +150,14 @@ Tests: `Services/ServiceAccountHealthTests` (`…PipelineAccountWithIdentityGran
 `…TypeGrantedByIdentityGrantedFileManagement_IsNotMissing`, `…CustomClientIdDeclaringFileManagement_IsSuperfluous`),
 `Services/PipelineServiceAccountReconcileTests.IdentityGrantedRoleNamesFor_PrefixedOrDerivedClient_IsFileManagementAndNeverSynced`.
 
+### Blueprint role grants (AB#6550)
+
+A blueprint can hand its own roles to the adapters' own pipeline service accounts with a `PipelineRoleGrant` in its
+seed; the reconcile sends `declaration ∪ baseline ∪ granted roles`, and `GET {tenantId}/v1/serviceAccount/roleGrants`
+lists the grants. Rules, triggers, revoke and health: `docs/blueprint-pipeline-role-grants.md`. The manual
+`AddClientToRole -id octo-pipeline-sa-<adapterRtId>` step is obsolete for a blueprint that declares a grant, and on a
+declarative account it never survived the next system reconcile anyway.
+
 ### Phase 10 — Uses-linked accounts are reconciled automatically
 
 Until the standalone-account change the automatic paths reconciled only the adapters' own accounts. Standalone

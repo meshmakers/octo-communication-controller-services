@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Options;
 using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.System.Communication.v4;
+using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.MongoDb.Configuration;
 using Meshmakers.Octo.Services.Infrastructure.Authorization;
 using Microsoft.Extensions.Options;
@@ -44,13 +45,30 @@ public sealed record OperatorIdentity(OperatorIdentityKind Kind, string? ClientI
     /// <summary>Whether this is an operator identity at all.</summary>
     public bool IsOperator => Kind != OperatorIdentityKind.None;
 
-    /// <summary>Text for log lines and error events; never contains a token.</summary>
-    public string Describe() => Kind switch
+    /// <summary>
+    ///     The caller of the connection as <see cref="HubConnectionPrincipal.DescribeCaller" /> names it (token kind,
+    ///     <c>client_id</c>, token tenant, roles; never the <c>sub</c>), or <c>null</c> for an unauthenticated
+    ///     connection. Set by <see cref="OperatorHubIdentityGuard.Resolve" />.
+    /// </summary>
+    public string? Caller { get; init; }
+
+    /// <summary>The hub route every operator connection uses, named in <see cref="Describe" />.</summary>
+    public const string Route = "/operatorHub";
+
+    /// <summary>
+    ///     Text for log lines and error events: the identity kind, the caller (token kind, <c>client_id</c>, token
+    ///     tenant, roles) and the route. Never a token and never the <c>sub</c>.
+    /// </summary>
+    public string Describe()
     {
-        OperatorIdentityKind.Central => $"central operator identity (client_id '{HubConnectionPrincipal.Sanitize(ClientId)}')",
-        OperatorIdentityKind.Edge => $"edge operator identity (client_id '{HubConnectionPrincipal.Sanitize(ClientId)}')",
-        _ => $"no operator identity (client_id '{HubConnectionPrincipal.Sanitize(ClientId)}', reason {Refusal})"
-    };
+        var caller = Caller ?? $"client_id '{RtLoggableCaller.Name(ClientId)}'";
+        return Kind switch
+        {
+            OperatorIdentityKind.Central => $"central operator identity ({caller}, route '{Route}')",
+            OperatorIdentityKind.Edge => $"edge operator identity ({caller}, route '{Route}')",
+            _ => $"no operator identity ({caller}, route '{Route}', reason {Refusal})"
+        };
+    }
 }
 
 /// <summary>
@@ -118,6 +136,12 @@ public sealed class OperatorHubIdentityGuard
             return new OperatorIdentity(OperatorIdentityKind.None, null, "unauthenticated");
         }
 
+        // Every line naming this identity names the caller by kind, client_id, tenant and roles, never the sub.
+        return ResolveAuthenticated(user) with { Caller = HubConnectionPrincipal.DescribeCaller(user) };
+    }
+
+    private OperatorIdentity ResolveAuthenticated(ClaimsPrincipal user)
+    {
         var clientId = user.FindFirst(HubConnectionPrincipal.ClientIdClaimType)?.Value;
 
         if (!TenantRoleAuthorizationHandler.HasFullAccessScope(user))

@@ -1,0 +1,20 @@
+$schema: https://schemas.meshmakers.cloud/construction-kit-elements.schema.json
+types:
+  - typeId: PipelineRoleGrant
+    derivable: Model
+    derivedFromCkTypeId: ${System}/Entity
+    description: 'Declares, in a blueprint seed, which of the blueprint''s own roles the pipeline service accounts of adapters (octo-pipeline-sa-<adapterRtId>) need, so the pipelines of an app work right after install without an AddClientToRole step. The communication controller materialises the roles on every system reconcile, only for declarative accounts (AssignedRoleNames set), and only after it checked the grant against the seed of the installed blueprint and every role against the own-roles and data-reach rules. Uninstalling the blueprint erases the grant and the next reconcile removes the roles again; a role another source declares stays. A tenant admin revokes a grant without uninstalling by setting Enabled to false (tenant-owned, kept by updates).'
+    isFinal: true
+    attributes:
+      - id: ${this}/GrantedRoleNames
+        name: GrantedRoleNames
+      - id: ${this}/GrantScope
+        name: GrantScope
+        isOptional: true
+      - id: ${this}/AdapterReferences
+        name: AdapterReferences
+        isOptional: true
+      - id: ${System}/Enabled
+        name: Enabled
+        ownership: TenantOwned
+        isOptional: true

@@ -42,8 +42,8 @@ internal class SystemCommunicationCkLanguage2Tests
         // attribute DeployableWorkload.DeployedChartVersion (no new engine feature, so the minimum engine version stays),
         // 4.24.0 (AB#9387) the optional trigger selection parameters of PipelineTrigger.DeployAll / UndeployAll,
         // 4.25.0 (AB#10362) the DeploymentState value Paused, 4.26.0 the role WorkloadDeployment on
-        // DeployableWorkload.SetChartVersion-1 and Deploy-1, 4.28.0 the optional plain AiConfiguration.BaseUrl and the
-        // type McpConfiguration.
+        // DeployableWorkload.SetChartVersion-1 and Deploy-1, 4.27.0 the type PipelineRoleGrant (blueprint role grants for
+        // pipeline service accounts), 4.28.0 the optional plain AiConfiguration.BaseUrl and the type McpConfiguration.
         await Assert.That(root.ModelId.ToString()).IsEqualTo("System.Communication-4.28.0");
         await Assert.That(root.CkLanguage).IsEqualTo(2);
         // The compiler stamps minEngineVersion for a ckLanguage 2 model; the sources never set it. It is the maximum of
@@ -77,6 +77,8 @@ internal class SystemCommunicationCkLanguage2Tests
     [
         // 4.21.0
         "PostgreSqlConfiguration",
+        // 4.27.0
+        "PipelineRoleGrant",
         // 4.28.0
         "McpConfiguration"
     ];
@@ -175,9 +177,9 @@ internal class SystemCommunicationCkLanguage2Tests
     ///     An acknowledgement is valid for one release only - keeping it fails the compile gate with OCTO-CK204 against the
     ///     published baseline (4.17.0 to 4.21.0 carried none). 4.22.0 acknowledged exactly its two writeAccess blocks (row T8);
     ///     4.23.0 (AB#10273), 4.24.0 (AB#9387) and 4.25.0 (AB#10362), all purely additive, carry none. 4.26.0
-    ///     acknowledged exactly the two widened method role lists (row M12 looser). 4.28.0 (the optional
-    ///     AiConfiguration.BaseUrl and the type McpConfiguration) is purely additive and carries none. A new acknowledgement is a deliberate decision
-    ///     that updates this test.
+    ///     acknowledged exactly the two widened method role lists (row M12 looser). 4.27.0, purely additive (the type
+    ///     PipelineRoleGrant), carries none. 4.28.0 (the optional AiConfiguration.BaseUrl and the type McpConfiguration)
+    ///     is purely additive and carries none. A new acknowledgement is a deliberate decision that updates this test.
     /// </summary>
     [Test]
     public async Task The4_28_0Release_CarriesNoAcknowledgement()

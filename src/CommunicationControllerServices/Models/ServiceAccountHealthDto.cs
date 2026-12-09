@@ -30,13 +30,18 @@ namespace Meshmakers.Octo.Backend.CommunicationControllerServices.Models;
 /// <param name="SuperfluousRoles">
 ///     Roles the identity client carries beyond the declaration. Only on the <c>roles</c> check.
 /// </param>
+/// <param name="BlueprintGrantedRoles">
+///     AB#6550: roles the account holds because of a blueprint role grant (<c>PipelineRoleGrant</c>), as the last
+///     reconcile recorded them; they are expected, not superfluous. Only on the <c>roles</c> check, <c>null</c> when none.
+/// </param>
 public sealed record ServiceAccountHealthCheckDto(
     string Check,
     string Status,
     string? Code,
     string? Message,
     IReadOnlyList<string>? MissingRoles = null,
-    IReadOnlyList<string>? SuperfluousRoles = null);
+    IReadOnlyList<string>? SuperfluousRoles = null,
+    IReadOnlyList<string>? BlueprintGrantedRoles = null);
 
 /// <summary>
 ///     Answer of the AB#5112 identity-health endpoints

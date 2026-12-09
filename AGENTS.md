@@ -53,6 +53,7 @@ Caches, the repository layer, the Construction Kit model, the project layout and
 | `**/Services/*Lifecycle*.cs`, `**/BackgroundServices/WorkloadLifecycleWatchdog*.cs`, `**/Middleware/**`, `**/Consumers/LifecycleWakeConsumer.cs` | `docs/on-demand-adapter-lifecycle.md` |
 | `**/Controllers/PipelineController.cs`, `**/Controllers/PipelineDebugController.cs`, `**/Services/PipelineDebugService.cs` | `docs/pipeline-endpoints.md` |
 | `**/Services/PipelineExecution*.cs`, `**/BackgroundServices/ExecutionCleanup*.cs`, `**/Services/PipelineStatisticsFolder.cs` | `docs/pipeline-execution-metrics.md` |
+| `**/Services/PipelineRoleGrants/**`, `**/Consumers/BlueprintAppliedConsumer.cs` (role grants), `**/Controllers/ServiceAccountController.cs` (`roleGrants`) | `docs/blueprint-pipeline-role-grants.md` |
 | `**/Services/ServiceAccountImpersonationSwitchService.cs`, `**/Services/UsesLinkedServiceAccountLookup.cs`, `**/Controllers/ServiceAccountController.cs` | `docs/pipeline-service-account-grants.md` |
 | `**/Services/PipelineServiceAccount*.cs`, `**/Options/ServiceAccount*.cs` | `docs/pipeline-service-account-identity.md` |
 | `**/Services/ServiceAccount*Service.cs`, `**/BackgroundServices/PipelineServiceAccountProvisioningRetry*.cs` | `docs/pipeline-service-account-reconcile.md` |
