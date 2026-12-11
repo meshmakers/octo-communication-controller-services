@@ -23,12 +23,22 @@ internal sealed record WorkloadAllowListCheck(WorkloadAllowListMode Mode,
     IReadOnlyList<WorkloadAllowListViolation> Violations)
 {
     /// <summary>
-    ///     True when the deploy must be refused: it breaks a rule and the mode is not Audit (any other value, also one
-    ///     outside the enum, enforces).
+    ///     The violations that refuse the deploy: every violation when the mode is not Audit (any other value, also one
+    ///     outside the enum, enforces), in Audit only the cluster-secret rule, which no mode relaxes.
     /// </summary>
-    public bool Refused => Mode != WorkloadAllowListMode.Audit && Violations.Count > 0;
+    public IReadOnlyList<WorkloadAllowListViolation> EnforcedViolations
+    {
+        get
+        {
+            var enforcesEveryRule = Mode != WorkloadAllowListMode.Audit;
+            return enforcesEveryRule
+                ? Violations
+                : Violations.Where(violation => violation.Rule == WorkloadAllowList.ClusterSecretChartsRule).ToList();
+        }
+    }
 
-    public IReadOnlyList<WorkloadAllowListViolation> EnforcedViolations => Refused ? Violations : [];
+    /// <summary>True when the deploy must be refused: it breaks a rule that is enforced in this mode.</summary>
+    public bool Refused => EnforcedViolations.Count > 0;
 }
 
 /// <summary>
@@ -91,7 +101,8 @@ internal sealed class WorkloadAllowListGuard : IWorkloadAllowListGuard
 ///     </para>
 ///     <para>
 ///         <b>D, cluster secrets:</b> <c>ReceivesClusterSecrets</c> only for a (normalised repository URL, chart name) pair
-///         on <see cref="WorkloadAllowListOptions.ClusterSecretCharts" />.
+///         on <see cref="WorkloadAllowListOptions.ClusterSecretCharts" />. Enforced in every mode, Audit included: a tenant
+///         writer sets the flag, so only the platform's list may admit a chart.
 ///     </para>
 ///     <para>
 ///         What it cannot see - images a chart renders from its own defaults or templates, objects in another namespace -
@@ -160,7 +171,8 @@ internal static class WorkloadAllowList
             {
                 violations.Add(new WorkloadAllowListViolation(ClusterSecretChartsRule,
                     $"'ReceivesClusterSecrets' is set, but the chart '{chart}' of '{DisplayUrl(deploy.RepositoryUrl)}' " +
-                    "may not receive the cluster's shared data-store credentials"));
+                    "may not receive the cluster's shared data-store credentials; list the pair under " +
+                    "services.communication.workloadAllowList.clusterSecretCharts"));
             }
         }
 

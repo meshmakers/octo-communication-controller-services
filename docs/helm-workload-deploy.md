@@ -227,13 +227,30 @@ repository entity cannot widen them:
   keys, anchors, aliases, merge keys or explicit tags other than a string tag (Helm decodes `!!binary` keys), or one
   that cannot be parsed.
 - `ClusterSecretCharts`: `ReceivesClusterSecrets = true` only for a listed (repository URL, chart name) pair; adapter
-  pools stay forced to `false`.
+  pools stay forced to `false`. **This rule is enforced in every mode, `Audit` included**: a tenant writer
+  (`TenantManagement`, `CommunicationManagement`, `WorkloadDeployment`) sets the flag through the API, so only the
+  platform administrator's list decides which charts get the cluster's shared MongoDB and CrateDB credentials. The
+  refusal names the rule, the chart and the Helm value to list it under:
+  `WorkloadAllowList:ClusterSecretCharts: 'ReceivesClusterSecrets' is set, but the chart '<chart>' of '<repository>'
+  may not receive the cluster's shared data-store credentials; list the pair under
+  services.communication.workloadAllowList.clusterSecretCharts`.
+
+**Before a controller with this rule reaches a cluster**, list every chart that legitimately receives the credentials
+in that cluster's `clusterSecretCharts`, at least the platform's own adapters, `octo-mesh-adapter` (the Mesh Adapter
+every tenant gets from System.Communication) and `octo-eda-adapter` (EnergyCommunity.EdaIntegration, voestalpine), each
+with the repository URL its workloads resolve to: `https://meshmakers.github.io/charts` on a cluster with the release
+blueprints, `https://meshmakers.github.io/helm-chart-build` on a cluster with the main-latest blueprints (the URL of
+the tenants' `HelmRepositoryConfiguration` with purpose `Adapters`, or of an explicitly linked one). Without the entry their next
+deploy, also the reconciliation after a controller restart, is refused; the release that runs keeps running.
 
 `Mode` is `Audit` only while it is unset; any other value than `Audit` or `Enforce` (a typo, `""`, `0`, `false`)
 stops the controller at start with a configuration error, and the guard enforces any mode other than `Audit`. In
-`Audit` nothing changes, every deploy an enforcing controller would refuse is logged as a warning
+`Audit` the repository and image rules change nothing, every deploy an enforcing controller would refuse for them is
+logged as a warning
 `Workload allow-list (Audit): workload '<name>' (<rtId>) would be refused in Enforce - <rule>: <detail>`. That log is
-the inventory a cluster's lists are built from. `Enforce` refuses with an error naming the rule
+the inventory a cluster's lists are built from. The setting that turns them into refusals is
+`services.communication.workloadAllowList.mode: Enforce` (environment variable `OCTO_WORKLOADALLOWLIST__MODE=Enforce`).
+`Enforce` refuses with an error naming the rule
 (`WorkloadAllowList:HelmRepositories`, `:ImageRegistries`, `:ClusterSecretCharts`); nothing reaches the operator and,
 as with the hostname guard, the workload's state is not changed (the release that runs keeps running). An empty list
 in `Enforce` refuses everything of its kind; the chart refuses `Enforce` without a Helm repository. Environment
@@ -252,7 +269,11 @@ services:
         - https://meshmakers.github.io/apps
       imageRegistries:
         - docker.io/meshmakers
-      clusterSecretCharts:
+      clusterSecretCharts:   # enforced in every mode
+        - repositoryUrl: https://meshmakers.github.io/charts
+          chartName: octo-mesh-adapter
+        - repositoryUrl: https://meshmakers.github.io/charts
+          chartName: octo-eda-adapter
         - repositoryUrl: https://meshmakers.github.io/apps
           chartName: some-app
 ```
