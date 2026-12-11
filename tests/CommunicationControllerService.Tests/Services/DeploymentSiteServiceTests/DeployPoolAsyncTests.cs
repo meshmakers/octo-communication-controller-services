@@ -1,3 +1,4 @@
+using Meshmakers.Octo.Backend.CommunicationControllerServices.Options;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
 using Meshmakers.Octo.ConstructionKit.Contracts;
@@ -273,6 +274,7 @@ internal class DeployPoolAsyncTests : PoolServiceTestsBase
     [Test]
     public async Task DeployWorkloadAsync_AdapterWithReceivesClusterSecretsTrue_PropagatesFlagToDto()
     {
+        ListClusterSecretChart("octo-mesh-adapter");
         var (_, adapter) = await GivenCloudPoolWithAdapter(receivesClusterSecrets: true);
 
         await DeploymentSiteService.DeployWorkloadAsync(TenantId, adapter.RtId);
@@ -309,6 +311,7 @@ internal class DeployPoolAsyncTests : PoolServiceTestsBase
         // Applications with a backend (e.g. energy-community, voest-app) opt
         // in to cluster-credential injection via the same flag as adapters —
         // the attribute lives on DeployableWorkload so both types carry it.
+        ListClusterSecretChart("test-app");
         var (_, application) = await GivenCloudPoolWithApplication(receivesClusterSecrets: true);
 
         await DeploymentSiteService.DeployWorkloadAsync(TenantId, application.RtId);
@@ -398,6 +401,12 @@ internal class DeployPoolAsyncTests : PoolServiceTestsBase
                 && w.DeploymentSiteRtId == DeploymentSiteRtId.ToString()
                 && w.WorkloadName == "test-adapter"
                 && w.WorkloadType == WorkloadTypeDto.Adapter));
+    }
+
+    private void ListClusterSecretChart(string chartName)
+    {
+        AllowList.ClusterSecretCharts =
+            [new WorkloadAllowListChartOptions { RepositoryUrl = "https://example.test/charts", ChartName = chartName }];
     }
 
     private async Task<(RtDeploymentSite DeploymentSite, RtAdapter Adapter)> GivenCloudPoolWithAdapter(bool receivesClusterSecrets)

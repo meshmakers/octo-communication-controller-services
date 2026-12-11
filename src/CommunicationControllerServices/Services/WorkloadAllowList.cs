@@ -27,6 +27,8 @@ internal sealed record WorkloadAllowListCheck(WorkloadAllowListMode Mode,
     ///     outside the enum, enforces).
     /// </summary>
     public bool Refused => Mode != WorkloadAllowListMode.Audit && Violations.Count > 0;
+
+    public IReadOnlyList<WorkloadAllowListViolation> EnforcedViolations => Refused ? Violations : [];
 }
 
 /// <summary>

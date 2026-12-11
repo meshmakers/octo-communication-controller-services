@@ -135,17 +135,54 @@ internal class DeployWorkloadAllowListTests : PoolServiceTestsBase
     }
 
     [Test]
-    public async Task AbuseCase13_Audit_SameInputs_DeploysUnchanged()
+    public async Task AbuseCase13_Audit_WithoutClusterSecrets_DeploysUnchanged()
     {
-        // Default options: Audit with empty lists, so every rule is broken and only logged.
         var app = ArrangeApplication(Repo(ForeignUrl, RtHelmRepositoryPurposeEnum.Applications));
         app.ValuesYaml = "image:\n  repository: attacker/img\n";
+
+        await DeploymentSiteService.DeployWorkloadAsync(TenantId, app.RtId);
+
+        await OperatorConnectionManager.Received(1).NotifyWorkloadDeployedAsync(Arg.Is<WorkloadDeployedDto>(d =>
+            d.RepositoryUrl == ForeignUrl && !d.ReceivesClusterSecrets && d.ValuesYaml.Contains("attacker/img")));
+    }
+
+    [Test]
+    public async Task Audit_TenantWriterSetsClusterSecretsOnAnUnlistedChart_IsRefusedNamingRuleAndChart()
+    {
+        var app = ArrangeApplication(Repo(ForeignUrl, RtHelmRepositoryPurposeEnum.Applications));
+        app.ReceivesClusterSecrets = true;
+
+        var refusal = await Assert.ThrowsAsync<DeploymentSiteServiceException>(() =>
+            DeploymentSiteService.DeployWorkloadAsync(TenantId, app.RtId));
+
+        using var _ = Assert.Multiple();
+        await Assert.That(refusal!.Message).Contains(WorkloadAllowList.ClusterSecretChartsRule);
+        await Assert.That(refusal.Message).Contains("'some-app'");
+        await Assert.That(refusal.Message).DoesNotContain(WorkloadAllowList.HelmRepositoriesRule);
+        await OperatorConnectionManager.DidNotReceive().NotifyWorkloadDeployedAsync(Arg.Any<WorkloadDeployedDto>());
+    }
+
+    [Test]
+    public async Task Audit_ReconciliationOfAnUnlistedChartWithClusterSecrets_IsRefusedToo()
+    {
+        var app = ArrangeApplication(Repo(AllowedUrl, RtHelmRepositoryPurposeEnum.Applications));
+        app.ReceivesClusterSecrets = true;
+
+        await AssertRefusedWithoutDispatch(app, WorkloadAllowList.ClusterSecretChartsRule, isReconciliation: true);
+    }
+
+    [Test]
+    public async Task Audit_ListedChartWithClusterSecrets_Deploys()
+    {
+        AllowList.ClusterSecretCharts =
+            [new WorkloadAllowListChartOptions { RepositoryUrl = AllowedUrl, ChartName = "some-app" }];
+        var app = ArrangeApplication(Repo(AllowedUrl, RtHelmRepositoryPurposeEnum.Applications));
         app.ReceivesClusterSecrets = true;
 
         await DeploymentSiteService.DeployWorkloadAsync(TenantId, app.RtId);
 
         await OperatorConnectionManager.Received(1).NotifyWorkloadDeployedAsync(Arg.Is<WorkloadDeployedDto>(d =>
-            d.RepositoryUrl == ForeignUrl && d.ReceivesClusterSecrets && d.ValuesYaml.Contains("attacker/img")));
+            d.ReceivesClusterSecrets));
     }
 
     [Test]
