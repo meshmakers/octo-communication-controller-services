@@ -202,6 +202,51 @@ cluster) and decide:
   operator/adapter logs instead.
 - Only when a legitimate fleet is locked out and the cause is not found quickly: roll back, as below.
 
+### Expected noise: refusal bursts right after a controller pod start (AB#9030)
+
+On a controller start the in-cluster operators and adapters reconnect before they hold a token again, and the
+hub refuses them in `Enforce` for a short time. This is expected on every rollout and needs no action. The
+`OctoMeshHubAuthorizationRefused` alert does not fire on it: the rule is `increase(...[3m]) > 3` held `for: 10m`
+(`meshmakers-infrastructure`, `src/infrastructure/ansible/roles/k8s-infrastructure/templates/dash0/octomesh-communication-hub-rules.yaml.j2`,
+lines 142-144), and a startup burst is over in under 2 minutes.
+
+| | Startup burst (noise) | Real refusal (act) |
+| --- | --- | --- |
+| Hub | `/operatorHub` (up to ~66 lines), `/{tenant}/adapterHub` (a dozen or so) | any hub |
+| Reason code | `unauthenticated`, `no token presented` | `client_not_listed` (a token that is not a listed operator client), or a token presented and not accepted |
+| Source | `remote address` is an in-cluster pod IP (`10.224.x.x` on staging-1), `x-forwarded-for '<none>'` | via the ingress: `x-forwarded-for` is set (on staging-1 it still carries only node IPs, so the client IP is lost) |
+| `client_id` | none (no token) | named in the line, e.g. `octo-communication-operator-edge` |
+| Timing | within the first minute after a controller pod start, over in under 2 minutes, never repeats at a steady rate | continues; a retrying client produces lines every 1-5 s for as long as it is locked out |
+
+A real example: on 2026-11-30 the staging-1 allow list went to `Enforce` listing only the central client; the two
+edge devices share the client `octo-communication-operator-edge`, were refused with reason `client_not_listed` for
+about 136 minutes (6559 lines, one controller pod) and were let in after the edge client was added to the allow
+list (AB#10133). That one fires the alert, rightly.
+
+Caution: a burst can also carry lines that came through the ingress with a `client_id` (2026-11-29 16:56: 39 such
+lines of the edge client next to 27 in-cluster lines without a token). The table above does not clear those. If they
+repeat after the first 2 minutes, treat them as a real refusal.
+
+Tell them apart in Dash0 (dataset = cluster, time range around the alert or the controller start; D0QL on `logs`):
+
+```sql
+SELECT time_bucket(timestamp) AS minute,
+       regexpExtract(body, 'Refused (an? (?:[a-z-]+ )?connection to /[A-Za-z/{}]*)') AS refusal,
+       regexpExtract(body, 'reason (?:code )?([a-z_]+)') AS reason,
+       regexpExtract(body, 'client_id ''([^'']*)''') AS client_id,
+       if(body LIKE '%x-forwarded-for ''<none>''%', 'no', 'yes') AS via_ingress,
+       count() AS lines
+FROM logs
+WHERE body LIKE '%Refused a%' AND body LIKE '%/operatorHub%'
+GROUP BY minute, refusal, reason, client_id, via_ingress
+ORDER BY minute DESC LIMIT 20
+```
+
+(`/adapterHub`: replace the second filter with `body LIKE '%adapterHub%'`.) Noise reads: `via_ingress = no`,
+empty `client_id`, a few buckets right after the controller pod start. A real refusal reads: a `client_id`, or
+`via_ingress = yes`, or the same row in every bucket for 10 minutes. The user agent and the full address list are in
+the log line itself (`getLogRecords`); remote addresses are personal data, keep them out of work items.
+
 Rollback: set the mode back to `LogOnly` in the same values file and run the same CD pipeline. Refused clients
 retry on their own (operator and adapter hub clients reconnect in a loop) and are let in on the next
 attempt; a pool or adapter still offline after ~5 minutes: restart that operator / adapter pod.
