@@ -215,7 +215,7 @@ lines 142-144), and a startup burst is over in under 2 minutes.
 | Hub | `/operatorHub` (up to ~66 lines), `/{tenant}/adapterHub` (a dozen or so) | any hub |
 | Reason code | `unauthenticated`, mostly `no token presented`; a token of the edge client that is not accepted yet can be part of it (2026-11-29, see below) | `client_not_listed` in the log line (alert label `not_operator_identity`): a token that is not a listed operator client; or a token presented and not accepted |
 | Source | `remote address` is an in-cluster pod IP (`10.224.x.x` on staging-1), `x-forwarded-for '<none>'` (lines of the edge client can also arrive via the ingress, see below) | via the ingress: `x-forwarded-for` is set (on staging-1 it still carries only node IPs, so the client IP is lost) |
-| `client_id` | none (no token) | named in the line, e.g. `octo-communication-operator-edge` |
+| `client_id` | none for the no-token lines; the edge client's id can appear (2026-11-29, see below) | named in the line, e.g. `octo-communication-operator-edge`; it counts as real only together with the timing row |
 | Timing | the deciding criterion: within the first ~2 minutes after a controller pod start, then gone, never repeats at a steady rate | continues past that window; observed 2026-11-30: lines every 1-5 s for as long as the clients were locked out (the rule itself assumes about 30 s for a single operator) |
 
 A real example: on 2026-11-30 the staging-1 allow list went to `Enforce` listing only the central client; the two
@@ -226,7 +226,8 @@ list (AB#10133). That one fires the alert, rightly.
 Describe a startup burst by its timing, not by "no token presented" alone: in the first ~2 minutes after a
 controller pod start it is not always unauthenticated. On 2026-11-29 16:56 a burst of 66 lines held 27 in-cluster
 lines without a token and 39 lines that came through the ingress with the unverified `client_id`
-`octo-communication-operator-edge` (cause not verified). Read such lines as noise only when they stop within those 2 minutes; if they continue, they are a real refusal.
+`octo-communication-operator-edge` (cause not verified). Read such lines as noise only when they stop within
+those 2 minutes; if they continue, they are a real refusal.
 
 Tell them apart in Dash0 (dataset = cluster, time range around the alert or the controller start; D0QL on `logs`):
 
@@ -243,9 +244,10 @@ GROUP BY minute, refusal, reason, client_id, via_ingress
 ORDER BY minute DESC LIMIT 20
 ```
 
-(`/adapterHub`: replace the second filter with `body LIKE '%adapterHub%'`.) Noise reads: `via_ingress = no`,
-empty `client_id`, a few buckets right after the controller pod start. A real refusal reads: a `client_id`, or
-`via_ingress = yes`, or the same row in every bucket for 10 minutes. The user agent and the full address list are in
+(`/adapterHub`: replace the second filter with `body LIKE '%adapterHub%'`.) The pattern over time decides, not
+one column: noise is a few buckets within about 2 minutes of the controller pod start, whatever `client_id` and
+`via_ingress` show; a real refusal is the same row in the buckets after that window, up to 10 minutes and more.
+The user agent and the full address list are in
 the log line itself (`getLogRecords`); remote addresses are personal data, keep them out of work items.
 
 Rollback: set the mode back to `LogOnly` in the same values file and run the same CD pipeline. Refused clients
