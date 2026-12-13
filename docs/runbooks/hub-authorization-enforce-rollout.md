@@ -213,19 +213,20 @@ lines 142-144), and a startup burst is over in under 2 minutes.
 | | Startup burst (noise) | Real refusal (act) |
 | --- | --- | --- |
 | Hub | `/operatorHub` (up to ~66 lines), `/{tenant}/adapterHub` (a dozen or so) | any hub |
-| Reason code | `unauthenticated`, `no token presented` | `client_not_listed` (a token that is not a listed operator client), or a token presented and not accepted |
-| Source | `remote address` is an in-cluster pod IP (`10.224.x.x` on staging-1), `x-forwarded-for '<none>'` | via the ingress: `x-forwarded-for` is set (on staging-1 it still carries only node IPs, so the client IP is lost) |
+| Reason code | `unauthenticated`, mostly `no token presented`; a token of the edge client that is not accepted yet can be part of it (2026-11-29, see below) | `client_not_listed` in the log line (alert label `not_operator_identity`): a token that is not a listed operator client; or a token presented and not accepted |
+| Source | `remote address` is an in-cluster pod IP (`10.224.x.x` on staging-1), `x-forwarded-for '<none>'` (lines of the edge client can also arrive via the ingress, see below) | via the ingress: `x-forwarded-for` is set (on staging-1 it still carries only node IPs, so the client IP is lost) |
 | `client_id` | none (no token) | named in the line, e.g. `octo-communication-operator-edge` |
-| Timing | within the first minute after a controller pod start, over in under 2 minutes, never repeats at a steady rate | continues; a retrying client produces lines every 1-5 s for as long as it is locked out |
+| Timing | the deciding criterion: within the first ~2 minutes after a controller pod start, then gone, never repeats at a steady rate | continues past that window; observed 2026-11-30: lines every 1-5 s for as long as the clients were locked out (the rule itself assumes about 30 s for a single operator) |
 
 A real example: on 2026-11-30 the staging-1 allow list went to `Enforce` listing only the central client; the two
 edge devices share the client `octo-communication-operator-edge`, were refused with reason `client_not_listed` for
 about 136 minutes (6559 lines, one controller pod) and were let in after the edge client was added to the allow
 list (AB#10133). That one fires the alert, rightly.
 
-Caution: a burst can also carry lines that came through the ingress with a `client_id` (2026-11-29 16:56: 39 such
-lines of the edge client next to 27 in-cluster lines without a token). The table above does not clear those. If they
-repeat after the first 2 minutes, treat them as a real refusal.
+Describe a startup burst by its timing, not by "no token presented" alone: in the first ~2 minutes after a
+controller pod start it is not always unauthenticated. On 2026-11-29 16:56 a burst of 66 lines held 27 in-cluster
+lines without a token and 39 lines that came through the ingress with the unverified `client_id`
+`octo-communication-operator-edge` (cause not verified). Read such lines as noise only when they stop within those 2 minutes; if they continue, they are a real refusal.
 
 Tell them apart in Dash0 (dataset = cluster, time range around the alert or the controller start; D0QL on `logs`):
 
