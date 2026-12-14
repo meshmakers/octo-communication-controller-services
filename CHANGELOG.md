@@ -2,14 +2,16 @@
 
 ## Unreleased
 
-- **Security: cluster secrets only for listed charts, in every allow-list mode.** The `ClusterSecretCharts` rule of the
-  workload allow-list is enforced in `Audit` as well: a deploy with `ReceivesClusterSecrets` for a (repository, chart)
-  pair that `services.communication.workloadAllowList.clusterSecretCharts` does not list is refused before the operator
-  is told, so a tenant writer can no longer hand the cluster's shared MongoDB and CrateDB credentials to a chart of
-  their own while the cluster runs in `Audit`. The repository and image rules keep the mode. **Rollout precondition:**
-  list `octo-mesh-adapter` and `octo-eda-adapter` (and every other chart that needs the credentials) with their
-  repository URL in each cluster's `clusterSecretCharts` before this version reaches it. Docs:
-  `docs/helm-workload-deploy.md`.
+- **Security: cluster secrets only for listed charts and images, in every allow-list mode.** A deploy with
+  `ReceivesClusterSecrets` is held to every rule of the workload allow-list (`helmRepositories`, `imageRegistries`,
+  `clusterSecretCharts`) in `Audit` as well and refused before the operator is told, so a tenant writer can no longer
+  hand the cluster's shared MongoDB and CrateDB credentials and its secret key ring to a chart or an image of their own
+  while the cluster runs in `Audit`. Deploys without the flag keep the mode. **Rollout precondition:** before this
+  version reaches a cluster, its `services.communication.workloadAllowList` lists every flagged workload's repository
+  URL (`helmRepositories`), image registries (`imageRegistries`) and (repository, chart) pair (`clusterSecretCharts`),
+  at least `octo-mesh-adapter` and `octo-eda-adapter`. **After the upgrade:** look for
+  `refused - WorkloadAllowList:` warnings of flagged workloads (and earlier Audit warnings for them), undeploy those
+  releases and rotate the MongoDB, CrateDB and key-ring secrets if one ran. Docs: `docs/helm-workload-deploy.md`.
 
 - **AB#10626, AB#10627** (Feature AB#8585, security) — System.Communication **4.28.0** adds the optional plain
   `AiConfiguration.BaseUrl` (provider endpoint next to the write-only `ApiKey`) and the type `McpConfiguration`

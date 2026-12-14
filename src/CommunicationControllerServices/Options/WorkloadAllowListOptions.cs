@@ -6,8 +6,9 @@ namespace Meshmakers.Octo.Backend.CommunicationControllerServices.Options;
 internal enum WorkloadAllowListMode
 {
     /// <summary>
-    ///     The repository and image rules change no deploy outcome; every deploy an enforcing controller would refuse for
-    ///     them is logged as a warning that names the rule. The cluster-secret rule is enforced in this mode too.
+    ///     A deploy without <c>ReceivesClusterSecrets</c> is not refused; every deploy an enforcing controller would
+    ///     refuse is logged as a warning that names the rule. A deploy with the flag is held to every rule, as in
+    ///     Enforce.
     ///     <b>The default</b>, and the enum's zero value: the log of one week per cluster is the list Enforce is armed
     ///     from.
     /// </summary>

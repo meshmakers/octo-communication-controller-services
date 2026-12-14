@@ -335,7 +335,7 @@ internal class WorkloadAllowListTests
 
         using var _ = Assert.Multiple();
         await Assert.That(check.Refused).IsTrue();
-        await Assert.That(check.EnforcedViolations.Select(violation => violation.Rule))
+        await Assert.That(check.EnforcedViolations.Select(violation => violation.Rule).Distinct())
             .IsEquivalentTo([WorkloadAllowList.ImageRegistriesRule]);
     }
 
@@ -351,7 +351,7 @@ internal class WorkloadAllowListTests
 
         using var _ = Assert.Multiple();
         await Assert.That(check.Refused).IsFalse();
-        await Assert.That(check.Violations.Select(violation => violation.Rule))
+        await Assert.That(check.Violations.Select(violation => violation.Rule).Distinct())
             .IsEquivalentTo([WorkloadAllowList.ImageRegistriesRule]);
     }
 

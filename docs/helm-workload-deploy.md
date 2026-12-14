@@ -227,26 +227,39 @@ repository entity cannot widen them:
   keys, anchors, aliases, merge keys or explicit tags other than a string tag (Helm decodes `!!binary` keys), or one
   that cannot be parsed.
 - `ClusterSecretCharts`: `ReceivesClusterSecrets = true` only for a listed (repository URL, chart name) pair; adapter
-  pools stay forced to `false`. **This rule is enforced in every mode, `Audit` included**: a tenant writer
-  (`TenantManagement`, `CommunicationManagement`, `WorkloadDeployment`) sets the flag through the API, so only the
-  platform administrator's list decides which charts get the cluster's shared MongoDB and CrateDB credentials. The
-  refusal names the rule, the chart and the Helm value to list it under:
+  pools stay forced to `false`.
+
+**A deploy with `ReceivesClusterSecrets` is held to all three rules in every mode, `Audit` included.** The flag hands
+the workload the cluster's shared MongoDB and CrateDB credentials and its secret key ring. A tenant writer
+(`TenantManagement`, `CommunicationManagement`, `WorkloadDeployment`) sets the flag, the chart and the values through
+the API, so only the platform administrator's lists decide which repository, chart and images get them: a listed chart
+with an image from an unlisted registry is refused as well. A deploy without the flag follows the mode. The
+cluster-secret refusal names the rule, the chart and the Helm value to list it under:
   `WorkloadAllowList:ClusterSecretCharts: 'ReceivesClusterSecrets' is set, but the chart '<chart>' of '<repository>'
   may not receive the cluster's shared data-store credentials; list the pair under
   services.communication.workloadAllowList.clusterSecretCharts`.
 
-**Before a controller with this rule reaches a cluster**, list every chart that legitimately receives the credentials
-in that cluster's `clusterSecretCharts`, at least the platform's own adapters, `octo-mesh-adapter` (the Mesh Adapter
+**Before a controller with this rule reaches a cluster**, list every workload that legitimately receives the
+credentials in all three lists of that cluster: its repository URL in `helmRepositories`, the registries of its images
+in `imageRegistries` and its (repository URL, chart name) pair in `clusterSecretCharts`, at least the platform's own
+adapters, `octo-mesh-adapter` (the Mesh Adapter
 every tenant gets from System.Communication) and `octo-eda-adapter` (EnergyCommunity.EdaIntegration, voestalpine), each
 with the repository URL its workloads resolve to: `https://meshmakers.github.io/charts` on a cluster with the release
 blueprints, `https://meshmakers.github.io/helm-chart-build` on a cluster with the main-latest blueprints (the URL of
 the tenants' `HelmRepositoryConfiguration` with purpose `Adapters`, or of an explicitly linked one). Without the entry their next
 deploy, also the reconciliation after a controller restart, is refused; the release that runs keeps running.
 
+**After the upgrade**, a release that received the credentials without being listed keeps running and keeps them: its
+next deploy or reconciliation is only refused. Look for controller warnings
+`Workload allow-list (<mode>): workload '<name>' (<rtId>) refused - WorkloadAllowList:...` of workloads with
+`ReceivesClusterSecrets` (and, from before the upgrade, `would be refused in Enforce` warnings for them), undeploy those
+releases, and when one of them was not the platform's own, rotate the cluster's MongoDB and CrateDB credentials and the
+secret key ring.
+
 `Mode` is `Audit` only while it is unset; any other value than `Audit` or `Enforce` (a typo, `""`, `0`, `false`)
 stops the controller at start with a configuration error, and the guard enforces any mode other than `Audit`. In
-`Audit` the repository and image rules change nothing, every deploy an enforcing controller would refuse for them is
-logged as a warning
+`Audit` a deploy without `ReceivesClusterSecrets` is not refused, every such deploy an enforcing controller would
+refuse is logged as a warning
 `Workload allow-list (Audit): workload '<name>' (<rtId>) would be refused in Enforce - <rule>: <detail>`. That log is
 the inventory a cluster's lists are built from. The setting that turns them into refusals is
 `services.communication.workloadAllowList.mode: Enforce` (environment variable `OCTO_WORKLOADALLOWLIST__MODE=Enforce`).

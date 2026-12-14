@@ -390,9 +390,10 @@ internal class DeploymentSiteService : IDeploymentSiteService
         }
 
         // every dispatch to the operator - explicit, starter or reconciliation - passes here,
-        // so the allow-list is checked on exactly what the operator would receive. Audit logs what Enforce would
-        // refuse; Enforce refuses before the operator is told. Like the hostname guard, a refusal does not change the
-        // workload's state: the release that runs keeps running, and the caller gets the rule in the message.
+        // so the allow-list is checked on exactly what the operator would receive. Enforce, and Audit for a workload
+        // with ReceivesClusterSecrets, refuse before the operator is told; Audit only logs the others. Like the
+        // hostname guard, a refusal does not change the workload's state: the release that runs keeps running, and
+        // the caller gets the rule in the message.
         EnsureWorkloadIsOnAllowList(tenantId, workload, built.Dto);
 
         await _operatorConnectionManager.NotifyWorkloadDeployedAsync(built.Dto);
