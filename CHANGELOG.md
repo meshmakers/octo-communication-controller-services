@@ -9,7 +9,7 @@
   their own while the cluster runs in `Audit`. The repository and image rules keep the mode. **Rollout precondition:**
   list `octo-mesh-adapter` and `octo-eda-adapter` (and every other chart that needs the credentials) with their
   repository URL in each cluster's `clusterSecretCharts` before this version reaches it. Docs:
-  `docs/helm-workload-deploy.md`. Also pins `Microsoft.Bcl.Cryptography` 10.0.16 (GHSA-jhxf-6qff-p2jg, NU1903).
+  `docs/helm-workload-deploy.md`.
 
 - **AB#10626, AB#10627** (Feature AB#8585, security) — System.Communication **4.28.0** adds the optional plain
   `AiConfiguration.BaseUrl` (provider endpoint next to the write-only `ApiKey`) and the type `McpConfiguration`
