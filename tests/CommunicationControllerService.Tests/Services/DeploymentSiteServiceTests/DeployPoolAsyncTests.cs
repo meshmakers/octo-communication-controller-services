@@ -405,8 +405,10 @@ internal class DeployPoolAsyncTests : PoolServiceTestsBase
 
     private void ListClusterSecretChart(string chartName)
     {
+        const string repositoryUrl = "https://example.test/charts";
+        AllowList.HelmRepositories = [repositoryUrl];
         AllowList.ClusterSecretCharts =
-            [new WorkloadAllowListChartOptions { RepositoryUrl = "https://example.test/charts", ChartName = chartName }];
+            [new WorkloadAllowListChartOptions { RepositoryUrl = repositoryUrl, ChartName = chartName }];
     }
 
     private async Task<(RtDeploymentSite DeploymentSite, RtAdapter Adapter)> GivenCloudPoolWithAdapter(bool receivesClusterSecrets)
