@@ -10,7 +10,7 @@ namespace Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Services.
 /// <summary>
 ///     On the deploy path, the allow-list is checked on the final deploy event of every
 ///     dispatch, explicit or reconciliation. Enforce refuses before the operator is told and leaves the workload's
-///     state alone; Audit deploys exactly as before. The rules themselves are covered by <c>WorkloadAllowListTests</c>.
+///     state alone; Audit does the same for a workload with ReceivesClusterSecrets and only logs the others. The rules themselves are covered by <c>WorkloadAllowListTests</c>.
 /// </summary>
 internal class DeployWorkloadAllowListTests : PoolServiceTestsBase
 {
@@ -158,7 +158,7 @@ internal class DeployWorkloadAllowListTests : PoolServiceTestsBase
         using var _ = Assert.Multiple();
         await Assert.That(refusal!.Message).Contains(WorkloadAllowList.ClusterSecretChartsRule);
         await Assert.That(refusal.Message).Contains("'some-app'");
-        await Assert.That(refusal.Message).DoesNotContain(WorkloadAllowList.HelmRepositoriesRule);
+        await Assert.That(refusal.Message).Contains(WorkloadAllowList.HelmRepositoriesRule);
         await OperatorConnectionManager.DidNotReceive().NotifyWorkloadDeployedAsync(Arg.Any<WorkloadDeployedDto>());
     }
 
@@ -174,6 +174,7 @@ internal class DeployWorkloadAllowListTests : PoolServiceTestsBase
     [Test]
     public async Task Audit_ListedChartWithClusterSecrets_Deploys()
     {
+        AllowList.HelmRepositories = [AllowedUrl];
         AllowList.ClusterSecretCharts =
             [new WorkloadAllowListChartOptions { RepositoryUrl = AllowedUrl, ChartName = "some-app" }];
         var app = ArrangeApplication(Repo(AllowedUrl, RtHelmRepositoryPurposeEnum.Applications));
@@ -183,6 +184,20 @@ internal class DeployWorkloadAllowListTests : PoolServiceTestsBase
 
         await OperatorConnectionManager.Received(1).NotifyWorkloadDeployedAsync(Arg.Is<WorkloadDeployedDto>(d =>
             d.ReceivesClusterSecrets));
+    }
+
+    [Test]
+    public async Task Audit_ListedChartWithForeignImageAndClusterSecrets_IsRefusedWithoutDispatch()
+    {
+        AllowList.HelmRepositories = [AllowedUrl];
+        AllowList.ImageRegistries = ["docker.io/meshmakers"];
+        AllowList.ClusterSecretCharts =
+            [new WorkloadAllowListChartOptions { RepositoryUrl = AllowedUrl, ChartName = "some-app" }];
+        var app = ArrangeApplication(Repo(AllowedUrl, RtHelmRepositoryPurposeEnum.Applications));
+        app.ValuesYaml = "image:\n  privateRegistry: attacker.example\n  repository: x\n";
+        app.ReceivesClusterSecrets = true;
+
+        await AssertRefusedWithoutDispatch(app, WorkloadAllowList.ImageRegistriesRule);
     }
 
     [Test]

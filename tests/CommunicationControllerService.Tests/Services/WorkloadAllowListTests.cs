@@ -307,7 +307,7 @@ internal class WorkloadAllowListTests
     }
 
     [Test]
-    public async Task Guard_Audit_ForeignRepositoryAndImagesWithClusterSecrets_EnforcesOnlyTheClusterSecretRule()
+    public async Task Guard_Audit_ForeignRepositoryAndImagesWithClusterSecrets_EnforcesEveryRule()
     {
         var options = new WorkloadAllowListOptions();
         var deploy = Deploy("image:\n  repository: attacker/img\n", repositoryUrl: "https://attacker.example/charts",
@@ -317,9 +317,42 @@ internal class WorkloadAllowListTests
 
         using var _ = Assert.Multiple();
         await Assert.That(check.Refused).IsTrue();
-        await Assert.That(check.Violations.Count).IsEqualTo(3);
+        await Assert.That(check.EnforcedViolations.Select(violation => violation.Rule)).IsEquivalentTo([
+            WorkloadAllowList.HelmRepositoriesRule, WorkloadAllowList.ImageRegistriesRule,
+            WorkloadAllowList.ClusterSecretChartsRule
+        ]);
+    }
+
+    [Test]
+    public async Task Guard_Audit_ListedChartWithForeignImageAndClusterSecrets_IsRefusedByTheImageRule()
+    {
+        var options = Options();
+        options.Mode = WorkloadAllowListMode.Audit;
+        var deploy = Deploy("image:\n  privateRegistry: attacker.example\n  repository: x\n", repositoryUrl: Apps,
+            chartName: "listed-app", receivesClusterSecrets: true);
+
+        var check = new WorkloadAllowListGuard(() => options).Check(deploy);
+
+        using var _ = Assert.Multiple();
+        await Assert.That(check.Refused).IsTrue();
         await Assert.That(check.EnforcedViolations.Select(violation => violation.Rule))
-            .IsEquivalentTo([WorkloadAllowList.ClusterSecretChartsRule]);
+            .IsEquivalentTo([WorkloadAllowList.ImageRegistriesRule]);
+    }
+
+    [Test]
+    public async Task Guard_Audit_ListedChartWithForeignImageWithoutClusterSecrets_IsOnlyLogged()
+    {
+        var options = Options();
+        options.Mode = WorkloadAllowListMode.Audit;
+        var deploy = Deploy("image:\n  privateRegistry: attacker.example\n  repository: x\n", repositoryUrl: Apps,
+            chartName: "listed-app");
+
+        var check = new WorkloadAllowListGuard(() => options).Check(deploy);
+
+        using var _ = Assert.Multiple();
+        await Assert.That(check.Refused).IsFalse();
+        await Assert.That(check.Violations.Select(violation => violation.Rule))
+            .IsEquivalentTo([WorkloadAllowList.ImageRegistriesRule]);
     }
 
     [Test]
