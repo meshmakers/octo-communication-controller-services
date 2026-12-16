@@ -167,6 +167,41 @@ internal class AgentHostWorkloadDeploymentTests : PoolServiceTestsBase
     }
 
     [Test]
+    [Arguments(true, false)]
+    [Arguments(false, true)]
+    [Arguments(true, true)]
+    public async Task AbuseCase_DeployOfAnArchivedAgentHost_IsWorkloadNotFound_AndProvisionsNothing(bool archivedState,
+        bool archivedTime)
+    {
+        // K1 (AB#11118): a GraphQL delete archives the entity and the repository still returns it. A deploy (or a
+        // reconciliation) of it must not rotate a fresh host client that only the next orphan sweep revokes.
+        var workload = ArrangeAgentHost();
+        if (archivedState)
+        {
+            workload.RtState = RtState.Archived;
+        }
+
+        if (archivedTime)
+        {
+            workload.RtArchivedDateTime = DateTime.UtcNow;
+        }
+
+        foreach (var isReconciliation in new[] { false, true })
+        {
+            var e = await Assert.ThrowsAsync<DeploymentSiteServiceException>(() =>
+                DeploymentSiteService.DeployWorkloadAsync(TenantId, workload.RtId, isReconciliation));
+            await Assert.That(e!.Message).Contains("not found");
+        }
+
+        using var _ = Assert.Multiple();
+        await AssertNothingRotatedOrSent();
+        await CommunicationRepository.DidNotReceive().GetDeploymentSiteForWorkloadAsync(Arg.Any<string>(),
+            Arg.Any<OctoObjectId>());
+        await CommunicationRepository.DidNotReceive().SetAgentHostWorkloadDeploymentStateAsync(Arg.Any<string>(),
+            Arg.Any<RtEntityId>(), Arg.Any<RtDeploymentStateEnum>(), Arg.Any<string?>());
+    }
+
+    [Test]
     public async Task Refusal_ExplicitDeployToASiteWithoutTheKind_ThrowsLeavesStateAndClientAlone()
     {
         var workload = ArrangeAgentHost();

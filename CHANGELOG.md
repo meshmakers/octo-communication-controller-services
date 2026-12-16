@@ -22,7 +22,8 @@
   failed) is reported as Error, not Pending. A site undeploy also revokes agent hosts it knows only from the
   repository (deployed before a controller restart). A deleted agent host's client is revoked on the next tenant load
   or site registration (no delete hook in the controller); an archived agent host (the default ARCHIVE delete of
-  GraphQL, Studio and MCP) counts as deleted. A rotation over an existing client of that id with scope `octo_agent`
+  GraphQL, Studio and MCP) counts as deleted, and a deploy or reconciliation of an archived workload is refused as
+  `WorkloadNotFound` before any provisioning. A rotation over an existing client of that id with scope `octo_agent`
   is refused before anything is sent (identity would answer `Success` and store nothing). Reserved agent host Helm
   values of the entity are dropped with a warning that names the paths and reaches `LastDeploymentWarning` and the
   caller. The plaintext secret also passes the identity command bus once (identity stores only its hash). An identity answer `SuccessIdentityDataSeedPending` (client

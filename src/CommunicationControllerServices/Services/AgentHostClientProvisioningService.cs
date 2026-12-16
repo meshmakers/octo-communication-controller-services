@@ -207,13 +207,13 @@ internal sealed class AgentHostClientProvisioningService(
 
     /// <summary>
     ///     A workload counts as alive only when it is an agent host and not archived. An archived entity (soft delete,
-    ///     <see cref="RtState.Archived" /> or an archive time) is deleted for the host client: nothing can deploy it
-    ///     again, so its client must not stay valid.
+    ///     <see cref="RtState.Archived" /> or an archive time, <see cref="DeploymentSiteService.IsArchived" />) is
+    ///     deleted for the host client: <c>DeploymentSiteService.DeployWorkloadAsync</c> refuses to deploy it
+    ///     (WorkloadNotFound, before any provisioning), so its client must not stay valid.
     /// </summary>
     internal static bool IsLiveAgentHost(RtDeployableWorkload? workload)
     {
-        return workload is RtAgentHostWorkload &&
-               workload.RtState != RtState.Archived && workload.RtArchivedDateTime == null;
+        return workload is RtAgentHostWorkload && !DeploymentSiteService.IsArchived(workload);
     }
 
     private static bool IsAgentClient(RtEntity client)

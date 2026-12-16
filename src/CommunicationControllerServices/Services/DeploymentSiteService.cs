@@ -7,6 +7,7 @@ using Meshmakers.Octo.Communication.Contracts.Hubs;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.System.Communication.v4;
 using Meshmakers.Octo.Runtime.Contracts;
+using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.Runtime.Contracts.Secrets;
 using NLog;
 
@@ -308,6 +309,15 @@ internal class DeploymentSiteService : IDeploymentSiteService
             $"DeploymentSite '{deploymentSiteName}' deployed.");
     }
 
+    /// <summary>
+    ///     A soft-deleted entity: <see cref="RtState.Archived" /> or an archive time (GraphQL delete with the default
+    ///     strategy ARCHIVE keeps the document). Such a workload counts as deleted.
+    /// </summary>
+    internal static bool IsArchived(RtDeployableWorkload workload)
+    {
+        return workload.RtState == RtState.Archived || workload.RtArchivedDateTime != null;
+    }
+
     /// <inheritdoc />
     public async Task<string?> DeployWorkloadAsync(string tenantId, OctoObjectId workloadRtId,
         bool isReconciliation = false)
@@ -323,7 +333,9 @@ internal class DeploymentSiteService : IDeploymentSiteService
         Logger.Info("[{TenantId}] Deploying workload '{WorkloadRtId}'", tenantId, workloadRtId);
 
         var workload = await _communicationRepository.GetWorkloadByRtIdAsync(tenantId, workloadRtId);
-        if (workload == null)
+        // AB#11118: the repository also returns a soft-deleted (archived) workload. A deleted workload is not
+        // deployed - for an agent host that would provision a fresh host client the orphan sweep revokes again.
+        if (workload == null || IsArchived(workload))
         {
             throw DeploymentSiteServiceException.WorkloadNotFound(tenantId, workloadRtId);
         }
