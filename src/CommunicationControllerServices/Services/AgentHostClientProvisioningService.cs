@@ -9,6 +9,7 @@ using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.Services.Contracts.DistributionEventHub.Commands;
 using Meshmakers.Octo.Services.Contracts.DistributionEventHub.Commands.Payloads;
+using Meshmakers.Octo.Services.Infrastructure.Authorization;
 using Microsoft.Extensions.Options;
 using NLog;
 
@@ -16,8 +17,10 @@ namespace Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
 
 /// <summary>The client id and the plaintext secret of an agent host workload's host client, for one deploy only.</summary>
 /// <remarks>
-///     The secret lives only on the deploy request to the operator and in the release's Kubernetes Secret. It is never
-///     stored on the entity, logged or put into an exception text; <see cref="ToString" /> leaves it out.
+///     The plaintext secret travels on two hops: once to the identity service on the identity command bus
+///     (<c>CreateIdentityDataCommandRequest</c> over RabbitMQ; identity stores only its hash), and on the deploy
+///     request to the operator, which writes it into the release's Kubernetes Secret. It is never stored on the
+///     entity, logged or put into an exception text; <see cref="ToString" /> leaves it out.
 /// </remarks>
 internal sealed record AgentHostClientCredentials(string ClientId, string ClientSecret)
 {
@@ -97,6 +100,7 @@ internal sealed class AgentHostClientProvisioningService(
     {
         var clientId = ClientIdFor(workloadRtId);
         await EnsureReporterRoleExistsAsync(tenantId, clientId);
+        await EnsureNoAgentClientUnderTheIdAsync(tenantId, clientId);
 
         var secret = PipelineServiceAccountProvisioningService.GenerateSecret();
 
@@ -164,9 +168,21 @@ internal sealed class AgentHostClientProvisioningService(
 
             try
             {
-                // Only a successful read that finds nothing is an orphan: an exception (tenant reloading) skips it.
-                if (await communicationRepository.GetWorkloadByRtIdAsync(tenantId, workloadRtId) is RtAgentHostWorkload)
+                // Only a successful read is evidence: an exception (tenant reloading) skips the client. A workload
+                // that is gone or archived is deleted - the default delete of GraphQL, Studio and MCP is ARCHIVE, a
+                // soft delete that leaves the document in place, and the repository still returns it by rtId.
+                if (IsLiveAgentHost(await communicationRepository.GetWorkloadByRtIdAsync(tenantId, workloadRtId)))
                 {
+                    continue;
+                }
+
+                if (IsAgentClient(client))
+                {
+                    // Not a host client this service wrote: identity would take the request as edges-only and answer
+                    // Success without revoking anything, so it is not reported as revoked.
+                    Logger.Warn(
+                        "[{TenantId}] Client '{ClientId}' carries scope '{AgentScope}' and is no host client; the sweep leaves it alone",
+                        tenantId, clientId, AgentTokens.AgentScope);
                     continue;
                 }
 
@@ -187,6 +203,52 @@ internal sealed class AgentHostClientProvisioningService(
         }
 
         return revoked;
+    }
+
+    /// <summary>
+    ///     A workload counts as alive only when it is an agent host and not archived. An archived entity (soft delete,
+    ///     <see cref="RtState.Archived" /> or an archive time) is deleted for the host client: nothing can deploy it
+    ///     again, so its client must not stay valid.
+    /// </summary>
+    internal static bool IsLiveAgentHost(RtDeployableWorkload? workload)
+    {
+        return workload is RtAgentHostWorkload &&
+               workload.RtState != RtState.Archived && workload.RtArchivedDateTime == null;
+    }
+
+    private static bool IsAgentClient(RtEntity client)
+    {
+        return client.GetAttributeStringValuesOrDefault("AllowedScopes")?.Contains(AgentTokens.AgentScope) ?? false;
+    }
+
+    /// <summary>
+    ///     The identity service treats a request for an existing client with scope <c>octo_agent</c> as an edges-only
+    ///     request: it refuses it with a warning, changes nothing and still answers <c>Success</c>. A rotation for such a
+    ///     client would hand out a secret identity never stored. Refused before anything is sent, fail closed: an
+    ///     unreadable client list refuses too.
+    /// </summary>
+    private async Task EnsureNoAgentClientUnderTheIdAsync(string tenantId, string clientId)
+    {
+        IReadOnlyCollection<RtEntity> clients;
+        try
+        {
+            clients = await communicationRepository.GetClientsByIdPrefixAsync(tenantId, clientId);
+        }
+        catch (Exception e)
+        {
+            throw new AgentHostClientProvisioningException(
+                $"[{tenantId}] The clients of the tenant could not be read to check the host client '{clientId}' " +
+                $"before its rotation: {e.GetType().Name}.", e);
+        }
+
+        if (clients.Any(c =>
+                string.Equals(c.GetAttributeStringValueOrDefault("ClientId"), clientId, StringComparison.Ordinal) &&
+                IsAgentClient(c)))
+        {
+            throw new AgentHostClientProvisioningException(
+                $"[{tenantId}] The client '{clientId}' exists with scope '{AgentTokens.AgentScope}' (an agent client), " +
+                "so it is not used as a host client. Remove or rename that client, then deploy again.");
+        }
     }
 
     /// <summary>

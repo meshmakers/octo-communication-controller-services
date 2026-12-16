@@ -1,8 +1,9 @@
 $schema: https://schemas.meshmakers.cloud/construction-kit-elements.schema.json
 attributes:
   # 4.29.0: the client id of the per-workload host client the controller provisions at every deploy of an
-  # AgentHostWorkload and revokes at undeploy. Only the id, never the secret: the secret exists only on the deploy
-  # request to the operator and in the release's Kubernetes Secret. The AI service reads the id on the host's
+  # AgentHostWorkload and revokes at undeploy. Only the id, never the secret: the plaintext secret passes once over
+  # the identity command bus to the identity service (which stores only its hash) and on the deploy request to the
+  # operator, and is kept only in the release's Kubernetes Secret. The AI service reads the id on the host's
   # enrolment to check that the enrolling client belongs to an agent host workload of the same tenant.
   - id: HostClientId
     valueType: String

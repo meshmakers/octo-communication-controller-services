@@ -38,6 +38,7 @@ internal class AgentHostClientProvisioningServiceTests
     {
         ArrangeIdentity(CreateIdentityDataResult.Success);
         ArrangeRoles(Role("TenantAdministrator"), Role("AgentSessionReporter"));
+        _repository.GetClientsByIdPrefixAsync(TenantId, Arg.Any<string>()).Returns(Array.Empty<RtEntity>());
         var services = new ServiceCollection();
         services.AddSingleton(_commandClient);
         _sut = new AgentHostClientProvisioningService(_repository, services.BuildServiceProvider(),
@@ -348,6 +349,115 @@ internal class AgentHostClientProvisioningServiceTests
 
         using var _ = Assert.Multiple();
         await Assert.That(revoked).IsEmpty();
+        await Assert.That(SentClients()).IsEmpty();
+    }
+
+    private static RtEntity AgentClient(string clientId)
+    {
+        var client = Client(clientId, "client_credentials");
+        client.SetAttributeValue("AllowedScopes", AttributeValueTypesDto.StringArray,
+            new List<string> { "octo_agent" });
+        return client;
+    }
+
+    [Test]
+    [Arguments(true, false)]
+    [Arguments(false, true)]
+    [Arguments(true, true)]
+    public async Task AbuseCase_RevokeOrphaned_AnArchivedAgentHostIsDeleted(bool stateArchived, bool archiveTime)
+    {
+        // The default delete of GraphQL, Studio and MCP is ARCHIVE: the repository still returns the entity by rtId.
+        var archived = OctoObjectId.GenerateNewId();
+        _repository.GetClientsByIdPrefixAsync(TenantId, "octo-agent-host-workload-").Returns([
+            Client($"octo-agent-host-workload-{archived}", "client_credentials")
+        ]);
+        _repository.GetWorkloadByRtIdAsync(TenantId, archived).Returns(new RtAgentHostWorkload
+        {
+            RtId = archived,
+            RtState = stateArchived ? RtState.Archived : RtState.Active,
+            RtArchivedDateTime = archiveTime ? DateTime.UtcNow : null
+        });
+
+        var revoked = await _sut.RevokeOrphanedAsync(TenantId);
+
+        var sent = SentClients();
+        using var _ = Assert.Multiple();
+        await Assert.That(revoked).IsEquivalentTo(new[] { $"octo-agent-host-workload-{archived}" });
+        await Assert.That(sent.Count).IsEqualTo(1);
+        await Assert.That(sent[0].AllowedGrantTypes).IsEmpty();
+        await Assert.That(sent[0].AllowedScopes).IsEmpty();
+    }
+
+    [Test]
+    public async Task RevokeOrphaned_AnActiveAgentHostIsAlive()
+    {
+        var live = OctoObjectId.GenerateNewId();
+        _repository.GetClientsByIdPrefixAsync(TenantId, "octo-agent-host-workload-").Returns([
+            Client($"octo-agent-host-workload-{live}", "client_credentials")
+        ]);
+        _repository.GetWorkloadByRtIdAsync(TenantId, live)
+            .Returns(new RtAgentHostWorkload { RtId = live, RtState = RtState.Active });
+
+        var revoked = await _sut.RevokeOrphanedAsync(TenantId);
+
+        await Assert.That(revoked).IsEmpty();
+        await Assert.That(SentClients()).IsEmpty();
+    }
+
+    [Test]
+    public async Task RevokeOrphaned_AnAgentClientUnderThePrefixIsLeftAloneAndNotReportedAsRevoked()
+    {
+        // Identity would answer Success to an edges-only request and change nothing.
+        var gone = OctoObjectId.GenerateNewId();
+        _repository.GetClientsByIdPrefixAsync(TenantId, "octo-agent-host-workload-").Returns([
+            AgentClient($"octo-agent-host-workload-{gone}")
+        ]);
+        _repository.GetWorkloadByRtIdAsync(TenantId, gone).Returns((RtDeployableWorkload?)null);
+
+        var revoked = await _sut.RevokeOrphanedAsync(TenantId);
+
+        await Assert.That(revoked).IsEmpty();
+        await Assert.That(SentClients()).IsEmpty();
+    }
+
+    [Test]
+    public async Task AbuseCase_RotateOverAnExistingAgentClient_RefusesAndSendsNothing()
+    {
+        // Identity treats it edges-only: it would store no secret and answer Success, the pod would get a dead secret.
+        var clientId = $"octo-agent-host-workload-{WorkloadRtId}";
+        _repository.GetClientsByIdPrefixAsync(TenantId, clientId).Returns([AgentClient(clientId)]);
+
+        var e = await Assert.ThrowsAsync<AgentHostClientProvisioningException>(() =>
+            _sut.RotateAsync(TenantId, WorkloadRtId));
+
+        using var _ = Assert.Multiple();
+        await Assert.That(e!.Message).Contains("octo_agent");
+        await Assert.That(SentClients()).IsEmpty();
+        await _repository.DidNotReceive().SetAgentHostWorkloadHostClientIdAsync(Arg.Any<string>(),
+            Arg.Any<OctoObjectId>(), Arg.Any<string?>());
+    }
+
+    [Test]
+    public async Task Rotate_AnAgentClientWithALongerIdUnderTheSamePrefix_DoesNotRefuse()
+    {
+        var clientId = $"octo-agent-host-workload-{WorkloadRtId}";
+        _repository.GetClientsByIdPrefixAsync(TenantId, clientId).Returns([
+            AgentClient($"{clientId}-other"), Client(clientId, "client_credentials")
+        ]);
+
+        await _sut.RotateAsync(TenantId, WorkloadRtId);
+
+        await Assert.That(SentClients().Count).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task AbuseCase_RotateWithUnreadableClients_RefusesAndSendsNothing()
+    {
+        _repository.GetClientsByIdPrefixAsync(TenantId, $"octo-agent-host-workload-{WorkloadRtId}")
+            .ThrowsAsync(new InvalidOperationException("database down"));
+
+        await Assert.ThrowsAsync<AgentHostClientProvisioningException>(() => _sut.RotateAsync(TenantId, WorkloadRtId));
+
         await Assert.That(SentClients()).IsEmpty();
     }
 }

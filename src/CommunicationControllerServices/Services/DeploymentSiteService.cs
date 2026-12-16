@@ -450,9 +450,12 @@ internal class DeploymentSiteService : IDeploymentSiteService
         // When no operator owns the site, the event with the secret waits in OperatorConnectionManager's in-memory
         // queue until one registers; it is never written to a database or the message bus (see that queue's comment).
         var deployDto = built.Dto;
+        var deployWarning = built.Warning;
         if (workload is RtAgentHostWorkload)
         {
-            deployDto = await WithAgentHostClientAsync(tenantId, workload, deployDto, isReconciliation);
+            (deployDto, var droppedWarning) =
+                await WithAgentHostClientAsync(tenantId, workload, deployDto, isReconciliation);
+            deployWarning = JoinWarnings(deployWarning, droppedWarning);
         }
 
         var delivery = await _operatorConnectionManager.NotifyWorkloadDeployedAsync(deployDto);
@@ -472,7 +475,8 @@ internal class DeploymentSiteService : IDeploymentSiteService
 
         // AB#7428: an explicit Helm value overrode a typed CPU/memory setting — say so on the entity
         // (LastDeploymentWarning, cleared again by the next conflict-free deploy), in the log and to the caller.
-        await RecordDeploymentWarningAsync(tenantId, workload, built.Warning);
+        // AB#11118: the same for reserved agent host values the controller dropped.
+        await RecordDeploymentWarningAsync(tenantId, workload, deployWarning);
 
         // Set Pending immediately so a re-deploy is visible in the UI — e.g.
         // the user updates the chart version on a currently-Deployed adapter
@@ -490,17 +494,29 @@ internal class DeploymentSiteService : IDeploymentSiteService
 
         await ProjectSecretDefaultsAsync(tenantId, workload);
 
-        return built.Warning;
+        return deployWarning;
+    }
+
+    private static string? JoinWarnings(string? first, string? second)
+    {
+        if (string.IsNullOrEmpty(first))
+        {
+            return string.IsNullOrEmpty(second) ? null : second;
+        }
+
+        return string.IsNullOrEmpty(second) ? first : $"{first} {second}";
     }
 
     /// <summary>
     ///     AB#11118: the host client's id and secret (operator Secret tier) and the agent host's identity values on
     ///     the deploy event of an agent host workload. A value of the entity on one of these paths is dropped with a
-    ///     warning: the workload cannot bring another identity or claim another host id.
+    ///     warning: the workload cannot bring another identity or claim another host id. The warning names the dropped
+    ///     paths (never a value) and is returned for <c>LastDeploymentWarning</c> and the caller, like the typed sizing
+    ///     warning (AB#7428).
     /// </summary>
     /// <remarks>The secret never reaches a log line, an event, the entity or an exception text.</remarks>
-    private async Task<WorkloadDeployedDto> WithAgentHostClientAsync(string tenantId, RtDeployableWorkload workload,
-        WorkloadDeployedDto dto, bool isReconciliation)
+    private async Task<(WorkloadDeployedDto Dto, string? Warning)> WithAgentHostClientAsync(string tenantId,
+        RtDeployableWorkload workload, WorkloadDeployedDto dto, bool isReconciliation)
     {
         var dropped = dto.Values.Where(v => AgentHostWorkloadValues.IsReserved(v.Path)).Select(v => v.Path).ToList();
         foreach (var path in dropped)
@@ -530,7 +546,11 @@ internal class DeploymentSiteService : IDeploymentSiteService
 
         var values = dto.Values.Where(v => !AgentHostWorkloadValues.IsReserved(v.Path)).ToList();
         values.AddRange(AgentHostWorkloadValues.Build(tenantId, workload.RtId, credentials));
-        return dto with { Values = values };
+        var warning = dropped.Count == 0
+            ? null
+            : $"Reserved agent host Helm value(s) ignored, the controller sets them: " +
+              $"{string.Join(", ", dropped.Distinct(StringComparer.OrdinalIgnoreCase))}.";
+        return (dto with { Values = values }, warning);
     }
 
     private void EnsureWorkloadIsOnAllowList(string tenantId, RtDeployableWorkload workload, WorkloadDeployedDto deploy)

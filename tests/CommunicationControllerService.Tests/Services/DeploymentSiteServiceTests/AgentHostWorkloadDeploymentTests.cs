@@ -127,7 +127,7 @@ internal class AgentHostWorkloadDeploymentTests : PoolServiceTestsBase
             new() { Path = "agentHost.slotLimit", Value = "4", IsSecret = false }
         };
 
-        await DeploymentSiteService.DeployWorkloadAsync(TenantId, workload.RtId);
+        var warning = await DeploymentSiteService.DeployWorkloadAsync(TenantId, workload.RtId);
 
         var values = SentDeploy().Values;
         using var _ = Assert.Multiple();
@@ -135,6 +135,24 @@ internal class AgentHostWorkloadDeploymentTests : PoolServiceTestsBase
         await Assert.That(values.Any(v => v.Value is "octo-pipeline-sa-foreign" or "foreign-secret" or "another-host"))
             .IsFalse();
         await Assert.That(values.Single(v => v.Path == "agentHost.slotLimit").Value).IsEqualTo("4");
+        // The dropped paths reach the caller and LastDeploymentWarning like the typed sizing warning - never a value.
+        await Assert.That(warning).IsNotNull();
+        await Assert.That(warning!).Contains("secrets.hostClientId");
+        await Assert.That(warning).Contains("agentHost.hostId");
+        await Assert.That(warning).DoesNotContain("agentHost.slotLimit");
+        await Assert.That(warning).DoesNotContain("foreign");
+        await Assert.That(warning).DoesNotContain("another-host");
+        await CommunicationRepository.Received(1).SetWorkloadDeploymentWarningAsync(TenantId, workload, warning);
+    }
+
+    [Test]
+    public async Task Deploy_WithoutReservedValues_ReturnsNoWarning()
+    {
+        var workload = ArrangeAgentHost();
+
+        var warning = await DeploymentSiteService.DeployWorkloadAsync(TenantId, workload.RtId);
+
+        await Assert.That(warning).IsNull();
     }
 
     [Test]

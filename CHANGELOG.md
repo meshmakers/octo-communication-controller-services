@@ -21,7 +21,11 @@
   and arrive in the opposite order. A deploy whose event reaches no operator after the rotation (owner changed, send
   failed) is reported as Error, not Pending. A site undeploy also revokes agent hosts it knows only from the
   repository (deployed before a controller restart). A deleted agent host's client is revoked on the next tenant load
-  or site registration (no delete hook in the controller). An identity answer `SuccessIdentityDataSeedPending` (client
+  or site registration (no delete hook in the controller); an archived agent host (the default ARCHIVE delete of
+  GraphQL, Studio and MCP) counts as deleted. A rotation over an existing client of that id with scope `octo_agent`
+  is refused before anything is sent (identity would answer `Success` and store nothing). Reserved agent host Helm
+  values of the entity are dropped with a warning that names the paths and reaches `LastDeploymentWarning` and the
+  caller. The plaintext secret also passes the identity command bus once (identity stores only its hash). An identity answer `SuccessIdentityDataSeedPending` (client
   without its role) and a failed `HostClientId` write are refusals. Known limitations: revoked, not deleted; roles and
   MayActAs edges sync additively; an operator-side refusal after the rotation breaks the running pod until the next
   successful deploy (keeping the old secret valid needs identity changes).

@@ -6,7 +6,7 @@ types:
 # credentials (ReceivesClusterSecrets is ignored for this type, by the controller and by the operator). The name avoids
 # System.Ai/AgentHost, the enrolled host the AI service keeps.
 - typeId: AgentHostWorkload
-  description: 'A pod that hosts AI agent sessions, deployed by the Communication Operator via Helm like an Adapter or Application. At every deploy the controller provisions its own host client (client credentials, role AgentSessionReporter only) and hands it to the pod only through the release Secret; ReceivesClusterSecrets is ignored. Undeploy revokes the client.'
+  description: 'A pod that hosts AI agent sessions, deployed by the Communication Operator via Helm like an Adapter or Application. At every deploy the controller provisions its own host client (client credentials, role AgentSessionReporter only) and hands it to the pod only through the release Secret (the plaintext secret also passes once over the identity command bus to the identity service, which stores only its hash); ReceivesClusterSecrets is ignored. Undeploy revokes the client.'
   derivedFromCkTypeId: ${this}/DeployableWorkload
   isFinal: true
   attributes:
