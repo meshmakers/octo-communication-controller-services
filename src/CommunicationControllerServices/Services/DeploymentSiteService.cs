@@ -339,6 +339,9 @@ internal class DeploymentSiteService : IDeploymentSiteService
                                workload.Name);
         var kindRefusal = _operatorConnectionManager.GetWorkloadTypeRefusal(tenantId,
             deploymentSite.RtId.ToString(), workloadKind);
+        // The value is the refusal text, not an operator id. Its contract (IOperatorConnectionManager) is null when the
+        // kind may be sent and a non-empty sentence when it may not; the implementation never returns an empty text
+        // (pinned by OperatorConnectionManagerTests), so an empty one carries no refusal and reads as "allowed".
         if (!string.IsNullOrEmpty(kindRefusal))
         {
             Logger.Warn("[{TenantId}] Deploy of workload '{WorkloadName}' ({WorkloadRtId}) refused: {Refusal}", tenantId,

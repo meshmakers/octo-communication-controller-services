@@ -52,7 +52,8 @@ public interface IOperatorConnectionManager
     /// <summary>
     /// The refusal for a deploy of <paramref name="workloadType"/> to the deployment site: a text naming the cause
     /// when an operator owns the site and none of its owners declared the kind; <c>null</c> when an owner supports
-    /// it, or when no operator owns the site yet (the deploy is queued and judged again on replay).
+    /// it, or when no operator owns the site yet (the deploy is queued and judged again on replay). Never an empty
+    /// text: callers read an empty value as no refusal.
     /// </summary>
     string? GetWorkloadTypeRefusal(string tenantId, string deploymentSiteRtId, WorkloadTypeDto workloadType);
 

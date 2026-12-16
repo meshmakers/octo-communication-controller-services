@@ -716,8 +716,10 @@ internal class OperatorConnectionManagerTests
         await Assert.That(sut.GetWorkloadTypeRefusal(TenantA, CloudPoolRtId, WorkloadTypeDto.AgentHost)).IsNull();
 
         sut.RegisterDeploymentSiteForConnection(ConnCentral, TenantA, CloudPoolRtId);
-        await Assert.That(sut.GetWorkloadTypeRefusal(TenantA, CloudPoolRtId, WorkloadTypeDto.AgentHost))
-            .Contains("does not support workloads of the kind AgentHost");
+        // Never an empty text: the deploy path reads an empty value as no refusal.
+        var refusal = sut.GetWorkloadTypeRefusal(TenantA, CloudPoolRtId, WorkloadTypeDto.AgentHost);
+        await Assert.That(string.IsNullOrWhiteSpace(refusal)).IsFalse();
+        await Assert.That(refusal!).Contains("does not support workloads of the kind AgentHost");
         await Assert.That(sut.GetWorkloadTypeRefusal(TenantA, CloudPoolRtId, WorkloadTypeDto.Adapter)).IsNull();
 
         sut.SetSupportedWorkloadTypes(ConnCentral, [WorkloadTypeDto.AgentHost]);
