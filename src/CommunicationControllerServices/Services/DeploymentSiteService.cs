@@ -672,6 +672,17 @@ internal class DeploymentSiteService : IDeploymentSiteService
 
         foreach (var workload in workloads.Where(w => w.DeploymentState == RtDeploymentStateEnum.Pending))
         {
+            // AB#11118: the repository also lists soft-deleted (archived) workloads. Their deploy is refused as
+            // WorkloadNotFound (DeployWorkloadCoreAsync), so re-dispatching one would only log a warning and store a
+            // re-dispatch event on every site registration - for every kind, not only agent hosts.
+            if (IsArchived(workload))
+            {
+                Logger.Debug(
+                    "[{TenantId}] Pending workload '{WorkloadName}' ({WorkloadRtId}) is archived (deleted); not re-dispatched",
+                    tenantId, workload.Name, workload.RtId);
+                continue;
+            }
+
             try
             {
                 Logger.Info(
