@@ -3,6 +3,7 @@ using Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.System.Communication.v4;
+using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using NSubstitute;
 
 namespace Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Services.DeploymentSiteServiceTests;
@@ -195,6 +196,24 @@ internal class DeployWorkloadAllowListTests : PoolServiceTestsBase
             [new WorkloadAllowListChartOptions { RepositoryUrl = AllowedUrl, ChartName = "some-app" }];
         var app = ArrangeApplication(Repo(AllowedUrl, RtHelmRepositoryPurposeEnum.Applications));
         app.ValuesYaml = "image:\n  privateRegistry: attacker.example\n  repository: x\n";
+        app.ReceivesClusterSecrets = true;
+
+        await AssertRefusedWithoutDispatch(app, WorkloadAllowList.ImageRegistriesRule);
+    }
+
+    [Test]
+    public async Task Audit_ListedChartWithForeignImageThroughValuesAndClusterSecrets_IsRefusedWithoutDispatch()
+    {
+        AllowList.HelmRepositories = [AllowedUrl];
+        AllowList.ImageRegistries = ["docker.io/meshmakers"];
+        AllowList.ClusterSecretCharts =
+            [new WorkloadAllowListChartOptions { RepositoryUrl = AllowedUrl, ChartName = "some-app" }];
+        var app = ArrangeApplication(Repo(AllowedUrl, RtHelmRepositoryPurposeEnum.Applications));
+        app.ValuesYaml = "image:\n  repository: meshmakers/some-app\n";
+        app.Values = new AttributeRecordValueList<RtValueOverrideRecord>
+        {
+            new RtValueOverrideRecord { Path = "image.registry", Value = "attacker.example", IsSecret = false }
+        };
         app.ReceivesClusterSecrets = true;
 
         await AssertRefusedWithoutDispatch(app, WorkloadAllowList.ImageRegistriesRule);
