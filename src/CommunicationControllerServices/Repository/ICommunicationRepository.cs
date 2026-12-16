@@ -558,6 +558,20 @@ public interface ICommunicationRepository
     /// <param name="warning">The warning text, or <c>null</c> to clear it</param>
     Task SetWorkloadDeploymentWarningAsync(string tenantId, RtDeployableWorkload workload, string? warning);
 
+    /// <summary>Sets the deployment state of an agent host workload (same tracking as an application).</summary>
+    Task SetAgentHostWorkloadDeploymentStateAsync(string tenantId, RtEntityId agentHostRtEntityId,
+        RtDeploymentStateEnum deploymentState, string? stateMessage = null);
+
+    /// <summary>Deployed plus the installed chart version of the operator report, in one update.</summary>
+    Task SetAgentHostWorkloadDeployedFromReportAsync(string tenantId, RtEntityId agentHostRtEntityId,
+        string? installedChartVersion);
+
+    /// <summary>
+    ///     Writes the client id of the workload's host client (<c>null</c> clears it). Only the id: the secret is
+    ///     never stored on the entity.
+    /// </summary>
+    Task SetAgentHostWorkloadHostClientIdAsync(string tenantId, OctoObjectId agentHostRtId, string? hostClientId);
+
     /// <summary>
     /// AB#10273: the operator's report of a successful deploy of an Application: sets <c>Deployed</c> (with
     /// <c>LastSuccessfulStatusAt</c>, as <see cref="SetApplicationDeploymentStateAsync(string, RtEntityId, RtDeploymentStateEnum, string?)" />)

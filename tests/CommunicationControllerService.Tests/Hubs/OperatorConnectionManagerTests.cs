@@ -675,4 +675,101 @@ internal class OperatorConnectionManagerTests
         await Assert.That(tracked.Count).IsEqualTo(1);
         await Assert.That(tracked.Single().WorkloadRtId).IsEqualTo(WorkloadRtId1);
     }
+
+    // Workload kinds per connection: an operator that did not declare a kind (an older build) never receives it,
+    // because it would deploy it under a default - an agent host as an adapter.
+
+    [Test]
+    public async Task SupportsWorkloadType_UndeclaredConnection_KnowsOnlyTheLegacyKinds()
+    {
+        var sut = CreateSut();
+        sut.AddOperator(ConnCentral);
+
+        await Assert.That(sut.SupportsWorkloadType(ConnCentral, WorkloadTypeDto.Adapter)).IsTrue();
+        await Assert.That(sut.SupportsWorkloadType(ConnCentral, WorkloadTypeDto.Application)).IsTrue();
+        await Assert.That(sut.SupportsWorkloadType(ConnCentral, WorkloadTypeDto.AdapterPool)).IsTrue();
+        await Assert.That(sut.SupportsWorkloadType(ConnCentral, WorkloadTypeDto.AgentHost)).IsFalse();
+    }
+
+    [Test]
+    public async Task SupportsWorkloadType_Declared_FollowsTheDeclaration_AndIsForgottenOnDisconnect()
+    {
+        var sut = CreateSut();
+        sut.AddOperator(ConnCentral);
+        sut.SetSupportedWorkloadTypes(ConnCentral, [WorkloadTypeDto.Adapter, WorkloadTypeDto.AgentHost, (WorkloadTypeDto)42]);
+
+        await Assert.That(sut.SupportsWorkloadType(ConnCentral, WorkloadTypeDto.AgentHost)).IsTrue();
+        await Assert.That(sut.SupportsWorkloadType(ConnCentral, WorkloadTypeDto.Application)).IsFalse();
+        await Assert.That(sut.SupportsWorkloadType(ConnCentral, (WorkloadTypeDto)42)).IsFalse();
+
+        sut.RemoveOperator(ConnCentral);
+
+        await Assert.That(sut.SupportsWorkloadType(ConnCentral, WorkloadTypeDto.AgentHost)).IsFalse();
+    }
+
+    [Test]
+    public async Task GetWorkloadTypeRefusal_OwnerWithoutTheKind_Refuses_NoOwnerOrCapableOwner_DoesNot()
+    {
+        var sut = CreateSut();
+        sut.AddOperator(ConnCentral);
+
+        await Assert.That(sut.GetWorkloadTypeRefusal(TenantA, CloudPoolRtId, WorkloadTypeDto.AgentHost)).IsNull();
+
+        sut.RegisterDeploymentSiteForConnection(ConnCentral, TenantA, CloudPoolRtId);
+        await Assert.That(sut.GetWorkloadTypeRefusal(TenantA, CloudPoolRtId, WorkloadTypeDto.AgentHost))
+            .Contains("does not support workloads of the kind AgentHost");
+        await Assert.That(sut.GetWorkloadTypeRefusal(TenantA, CloudPoolRtId, WorkloadTypeDto.Adapter)).IsNull();
+
+        sut.SetSupportedWorkloadTypes(ConnCentral, [WorkloadTypeDto.AgentHost]);
+        await Assert.That(sut.GetWorkloadTypeRefusal(TenantA, CloudPoolRtId, WorkloadTypeDto.AgentHost)).IsNull();
+    }
+
+    [Test]
+    public async Task NotifyWorkloadDeployedAsync_AgentHostToAnUndeclaredOwner_IsNotSent()
+    {
+        var (sut, _, centralProxy, _) = CreateRoutingSut();
+        sut.AddOperator(ConnCentral);
+        sut.RegisterDeploymentSiteForConnection(ConnCentral, TenantA, CloudPoolRtId);
+
+        await sut.NotifyWorkloadDeployedAsync(WorkloadDeploy(TenantA, CloudPoolRtId, WorkloadRtId1, "agent-host",
+            WorkloadTypeDto.AgentHost));
+
+        await centralProxy.DidNotReceiveWithAnyArgs().SendCoreAsync(default!, default!, default);
+    }
+
+    [Test]
+    public async Task NotifyWorkloadDeployedAsync_AgentHostToADeclaredOwner_IsSent()
+    {
+        var (sut, _, centralProxy, _) = CreateRoutingSut();
+        sut.AddOperator(ConnCentral);
+        sut.SetSupportedWorkloadTypes(ConnCentral, [WorkloadTypeDto.Adapter, WorkloadTypeDto.AgentHost]);
+        sut.RegisterDeploymentSiteForConnection(ConnCentral, TenantA, CloudPoolRtId);
+
+        await sut.NotifyWorkloadDeployedAsync(WorkloadDeploy(TenantA, CloudPoolRtId, WorkloadRtId1, "agent-host",
+            WorkloadTypeDto.AgentHost));
+
+        await centralProxy.Received(1).SendCoreAsync(nameof(IOperatorHubCallbacks.WorkloadDeployedAsync),
+            Arg.Is<object?[]>(args => ((WorkloadDeployedDto)args[0]!).WorkloadType == WorkloadTypeDto.AgentHost),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task FlushPending_QueuedAgentHostDeploy_IsNotReplayedToAnUndeclaredOperator()
+    {
+        var (sut, _, centralProxy, _) = CreateRoutingSut();
+        sut.AddOperator(ConnCentral);
+        await sut.NotifyWorkloadDeployedAsync(WorkloadDeploy(TenantA, CloudPoolRtId, WorkloadRtId1, "agent-host",
+            WorkloadTypeDto.AgentHost));
+        await sut.NotifyWorkloadDeployedAsync(WorkloadDeploy(TenantA, CloudPoolRtId, WorkloadRtId2, "mesh-adapter"));
+
+        sut.RegisterDeploymentSiteForConnection(ConnCentral, TenantA, CloudPoolRtId);
+        await sut.FlushPendingWorkloadNotificationsAsync(ConnCentral, TenantA, CloudPoolRtId);
+
+        await centralProxy.Received(1).SendCoreAsync(nameof(IOperatorHubCallbacks.WorkloadDeployedAsync),
+            Arg.Is<object?[]>(args => ((WorkloadDeployedDto)args[0]!).WorkloadRtId == WorkloadRtId2),
+            Arg.Any<CancellationToken>());
+        await centralProxy.DidNotReceive().SendCoreAsync(nameof(IOperatorHubCallbacks.WorkloadDeployedAsync),
+            Arg.Is<object?[]>(args => ((WorkloadDeployedDto)args[0]!).WorkloadRtId == WorkloadRtId1),
+            Arg.Any<CancellationToken>());
+    }
 }

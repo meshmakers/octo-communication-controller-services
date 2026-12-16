@@ -39,6 +39,24 @@ public interface IOperatorConnectionManager
     void SetOperatorMode(string connectionId, bool? autoManageDeploymentSites);
 
     /// <summary>
+    /// Stores the workload kinds the operator on <paramref name="connectionId"/> declared with
+    /// <c>DeclareSupportedWorkloadTypesAsync</c>. A connection that never declared counts as supporting
+    /// <see cref="WorkloadTypeDto.Adapter"/>, <see cref="WorkloadTypeDto.Application"/> and
+    /// <see cref="WorkloadTypeDto.AdapterPool"/> only.
+    /// </summary>
+    void SetSupportedWorkloadTypes(string connectionId, IReadOnlyCollection<WorkloadTypeDto> workloadTypes);
+
+    /// <summary>Whether the operator on <paramref name="connectionId"/> deploys <paramref name="workloadType"/>.</summary>
+    bool SupportsWorkloadType(string connectionId, WorkloadTypeDto workloadType);
+
+    /// <summary>
+    /// The refusal for a deploy of <paramref name="workloadType"/> to the deployment site: a text naming the cause
+    /// when an operator owns the site and none of its owners declared the kind; <c>null</c> when an owner supports
+    /// it, or when no operator owns the site yet (the deploy is queued and judged again on replay).
+    /// </summary>
+    string? GetWorkloadTypeRefusal(string tenantId, string deploymentSiteRtId, WorkloadTypeDto workloadType);
+
+    /// <summary>
     /// Returns the operator's declared <c>AutoManageDeploymentSites</c> mode for this
     /// connection, or <c>null</c> if none was declared (legacy operator) or
     /// the connection is not known. <see cref="SetOperatorMode"/> for the

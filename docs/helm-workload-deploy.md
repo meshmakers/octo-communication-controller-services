@@ -300,6 +300,20 @@ tenant-delete cascade sees consistent state whether or not the notification
 was queued. Tests: `Hubs/OperatorConnectionManagerTests` (pending-queue
 section).
 
+**Workload kinds per operator.** Every `DeployableWorkload` subtype maps to its own wire kind in
+`WorkloadWireMapping` (Adapter, Application, AdapterPool, AgentHost); a subtype without one is refused, never sent as an
+Adapter. An operator declares the kinds it deploys with `IOperatorHub.DeclareSupportedWorkloadTypesAsync` right after
+`RegisterOperatorAsync`; `OperatorConnectionManager` keeps the list per connection, and a connection that never declared
+counts as Adapter, Application and AdapterPool only (an older operator would deploy a later kind under a default, an
+agent host as an adapter). `DeployWorkloadAsync` asks `GetWorkloadTypeRefusal` before anything else is done: when an
+operator owns the site and none of its owners declared the kind, the deploy is refused with a message
+(`WorkloadKindNotSupportedBySite`); an explicit deploy leaves the state alone, a reconciliation writes Error with the
+message. A site without an operator queues the deploy as before; `FlushPendingWorkloadNotificationsAsync` does not
+replay a queued deploy of an undeclared kind, and the pending-workload reconcile of the same registration then refuses
+it with the message. `NotifyWorkloadDeployedAsync` skips undeclared owners as a second gate. An agent host never
+receives `ReceivesClusterSecrets` (forced off like for an adapter pool; the operator gives it only the trust anchor).
+Tests: `Hubs/OperatorConnectionManagerTests` (workload kinds section), `Services/WorkloadWireMappingTests`.
+
 **Operator-mode enforcement at registration.** `IOperatorHub.RegisterOperatorAsync(bool? autoManageDeploymentSites)`
 carries the calling operator's mode (true = central / Cloud-only,
 false = edge / Edge-only, null = legacy build pre-dating the

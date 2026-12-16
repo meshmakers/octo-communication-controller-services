@@ -147,6 +147,7 @@ internal class CommunicationRepository : ICommunicationRepository
             () => new RtAdapter { LifecycleState = lifecycleState, StatusMessage = statusMessage },
             () => new RtApplication { LifecycleState = lifecycleState, StatusMessage = statusMessage },
             () => new RtAdapterPool { LifecycleState = lifecycleState, StatusMessage = statusMessage },
+            () => new RtAgentHostWorkload { LifecycleState = lifecycleState, StatusMessage = statusMessage },
             e => CommunicationRepositoryException.CommonFailedSetWorkloadLifecycleState(tenantId, workloadRtId,
                 lifecycleState, e));
     }
@@ -159,6 +160,7 @@ internal class CommunicationRepository : ICommunicationRepository
             () => new RtAdapter { LastActivityAt = lastActivityAtUtc },
             () => new RtApplication { LastActivityAt = lastActivityAtUtc },
             () => new RtAdapterPool { LastActivityAt = lastActivityAtUtc },
+            () => new RtAgentHostWorkload { LastActivityAt = lastActivityAtUtc },
             e => CommunicationRepositoryException.CommonFailedSetWorkloadLastActivity(tenantId, workloadRtId, e));
     }
 
@@ -170,6 +172,7 @@ internal class CommunicationRepository : ICommunicationRepository
             () => new RtAdapter { OnDemandCapable = onDemandCapable, OnDemandBlockingReasons = blockingReasons },
             () => new RtApplication { OnDemandCapable = onDemandCapable, OnDemandBlockingReasons = blockingReasons },
             () => new RtAdapterPool { OnDemandCapable = onDemandCapable, OnDemandBlockingReasons = blockingReasons },
+            () => new RtAgentHostWorkload { OnDemandCapable = onDemandCapable, OnDemandBlockingReasons = blockingReasons },
             e => CommunicationRepositoryException.CommonFailedSetWorkloadOnDemandCapability(tenantId, workloadRtId, e));
     }
 
@@ -181,7 +184,7 @@ internal class CommunicationRepository : ICommunicationRepository
     /// </summary>
     private async Task UpdateWorkloadPolymorphicAsync(string tenantId, OctoObjectId workloadRtId,
         Func<RtAdapter> adapterUpdateFactory, Func<RtApplication> applicationUpdateFactory,
-        Func<RtAdapterPool> adapterPoolUpdateFactory,
+        Func<RtAdapterPool> adapterPoolUpdateFactory, Func<RtAgentHostWorkload> agentHostUpdateFactory,
         Func<Exception, Exception> exceptionFactory)
     {
         var tenantRepository = await _systemContext.FindTenantRepositoryAsync(tenantId);
@@ -224,6 +227,14 @@ internal class CommunicationRepository : ICommunicationRepository
                         var rtEntityId = new RtEntityId(SystemCommunicationCkIds.RtCkAdapterPoolTypeId, workloadRtId);
                         await tenantRepository.ApplyChangesAsync(session,
                             [EntityUpdateInfo<RtAdapterPool>.CreateUpdate(rtEntityId, adapterPoolUpdateFactory())],
+                            operationResult);
+                        break;
+                    }
+                case RtAgentHostWorkload:
+                    {
+                        var rtEntityId = new RtEntityId(SystemCommunicationCkIds.RtCkAgentHostWorkloadTypeId, workloadRtId);
+                        await tenantRepository.ApplyChangesAsync(session,
+                            [EntityUpdateInfo<RtAgentHostWorkload>.CreateUpdate(rtEntityId, agentHostUpdateFactory())],
                             operationResult);
                         break;
                     }
@@ -1871,6 +1882,95 @@ internal class CommunicationRepository : ICommunicationRepository
     }
 
     /// <inheritdoc />
+    public Task SetAgentHostWorkloadDeploymentStateAsync(string tenantId, RtEntityId agentHostRtEntityId,
+        RtDeploymentStateEnum deploymentState, string? stateMessage = null) =>
+        SetAgentHostWorkloadDeploymentStateAsync(tenantId, agentHostRtEntityId, deploymentState, stateMessage, null);
+
+    /// <inheritdoc />
+    public Task SetAgentHostWorkloadDeployedFromReportAsync(string tenantId, RtEntityId agentHostRtEntityId,
+        string? installedChartVersion) =>
+        SetAgentHostWorkloadDeploymentStateAsync(tenantId, agentHostRtEntityId, RtDeploymentStateEnum.Deployed, null,
+            new DeployedChartVersionWrite(installedChartVersion));
+
+    /// <summary>The application write above for an agent host workload: same tracking, same chart-version rule.</summary>
+    private async Task SetAgentHostWorkloadDeploymentStateAsync(string tenantId, RtEntityId agentHostRtEntityId,
+        RtDeploymentStateEnum deploymentState, string? stateMessage, DeployedChartVersionWrite? chartVersion)
+    {
+        var tenantRepository = await _systemContext.FindTenantRepositoryAsync(tenantId);
+
+        using var session = await tenantRepository.GetSessionAsync();
+        try
+        {
+            session.StartTransaction();
+
+            var update = new RtAgentHostWorkload { DeploymentState = deploymentState, StatusMessage = stateMessage };
+            ApplyDeploymentErrorTracking(update, deploymentState, stateMessage);
+            DeployableStatusTracking.ApplyWorkloadDeployed(update, deploymentState, DateTime.UtcNow);
+            if (chartVersion != null)
+            {
+                update.DeployedChartVersion = chartVersion.Version;
+            }
+            else if (deploymentState == RtDeploymentStateEnum.Deployed)
+            {
+                update.DeployedChartVersion = null;
+            }
+
+            OperationResult operationResult = new();
+            await tenantRepository.ApplyChangesAsync(session,
+                [EntityUpdateInfo<RtAgentHostWorkload>.CreateUpdate(agentHostRtEntityId, update)], operationResult);
+            if (operationResult.HasErrors || operationResult.HasFatalErrors)
+            {
+                throw CommunicationRepositoryException.CommonOperationFailed(operationResult);
+            }
+
+            await session.CommitTransactionAsync();
+        }
+        catch (CommunicationRepositoryException)
+        {
+            throw;
+        }
+        catch (Exception e)
+        {
+            throw CommunicationRepositoryException.CommonFailedSetApplicationDeploymentState(tenantId,
+                [agentHostRtEntityId], deploymentState, e);
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task SetAgentHostWorkloadHostClientIdAsync(string tenantId, OctoObjectId agentHostRtId,
+        string? hostClientId)
+    {
+        var tenantRepository = await _systemContext.FindTenantRepositoryAsync(tenantId);
+
+        using var session = await tenantRepository.GetSessionAsync();
+        try
+        {
+            session.StartTransaction();
+
+            // Assigning null on a partial update is an explicit clear.
+            OperationResult operationResult = new();
+            await tenantRepository.ApplyChangesAsync(session,
+                [EntityUpdateInfo<RtAgentHostWorkload>.CreateUpdate(
+                    new RtEntityId(SystemCommunicationCkIds.RtCkAgentHostWorkloadTypeId, agentHostRtId),
+                    new RtAgentHostWorkload { HostClientId = hostClientId })], operationResult);
+            if (operationResult.HasErrors || operationResult.HasFatalErrors)
+            {
+                throw CommunicationRepositoryException.CommonOperationFailed(operationResult);
+            }
+
+            await session.CommitTransactionAsync();
+        }
+        catch (CommunicationRepositoryException)
+        {
+            throw;
+        }
+        catch (Exception e)
+        {
+            throw CommunicationRepositoryException.CommonFailedSetWorkloadDeploymentWarning(tenantId, agentHostRtId, e);
+        }
+    }
+
+    /// <inheritdoc />
     public async Task SetWorkloadDeploymentWarningAsync(string tenantId, RtDeployableWorkload workload,
         string? warning)
     {
@@ -1903,6 +2003,12 @@ internal class CommunicationRepository : ICommunicationRepository
                         [EntityUpdateInfo<RtAdapterPool>.CreateUpdate(
                             new RtEntityId(SystemCommunicationCkIds.RtCkAdapterPoolTypeId, workload.RtId),
                             new RtAdapterPool { LastDeploymentWarning = warning })], operationResult);
+                    break;
+                case RtAgentHostWorkload:
+                    await tenantRepository.ApplyChangesAsync(session,
+                        [EntityUpdateInfo<RtAgentHostWorkload>.CreateUpdate(
+                            new RtEntityId(SystemCommunicationCkIds.RtCkAgentHostWorkloadTypeId, workload.RtId),
+                            new RtAgentHostWorkload { LastDeploymentWarning = warning })], operationResult);
                     break;
                 default:
                     throw new InvalidOperationException(

@@ -120,6 +120,20 @@ internal class DeploymentSiteServiceException : Exception
             "the platform allows, or ask a platform administrator to add it to services.communication.workloadAllowList.");
     }
 
+    internal static Exception WorkloadKindUnknown(string tenantId, OctoObjectId workloadRtId, string? workloadName)
+    {
+        return new DeploymentSiteServiceException(
+            $"[{tenantId}] Cannot deploy workload '{workloadName ?? workloadRtId.ToString()}': its type has no " +
+            "workload kind the Communication Operator knows, so it is never deployed (in particular not as an adapter).");
+    }
+
+    internal static Exception WorkloadKindNotSupportedBySite(string tenantId, OctoObjectId workloadRtId,
+        string? workloadName, string refusal)
+    {
+        return new DeploymentSiteServiceException(
+            $"[{tenantId}] Cannot deploy workload '{workloadName ?? workloadRtId.ToString()}': {refusal}");
+    }
+
     internal static Exception WorkloadIngressEnabledButHostnameEmpty(string tenantId, OctoObjectId workloadRtId,
         string? workloadName)
     {

@@ -329,6 +329,29 @@ internal class DeploymentSiteService : IDeploymentSiteService
         // the user deserves to know which field is missing.
         await EnsureWorkloadIsHelmDeployableAsync(tenantId, workload);
 
+        // Never deployed under another kind: a subtype without a wire kind is refused, and so is a kind the operator
+        // owning the site did not declare (an older operator would deploy an agent host as an adapter). A site that no
+        // operator owns right now queues the deploy; the replay on registration checks again. A refused explicit deploy
+        // leaves the state alone (the caller gets the message); a refused reconciliation has no caller, so it writes
+        // Error with the message on the workload.
+        var workloadKind = WorkloadWireMapping.TryResolveWorkloadType(workload)
+                           ?? throw DeploymentSiteServiceException.WorkloadKindUnknown(tenantId, workloadRtId,
+                               workload.Name);
+        var kindRefusal = _operatorConnectionManager.GetWorkloadTypeRefusal(tenantId,
+            deploymentSite.RtId.ToString(), workloadKind);
+        if (!string.IsNullOrEmpty(kindRefusal))
+        {
+            Logger.Warn("[{TenantId}] Deploy of workload '{WorkloadName}' ({WorkloadRtId}) refused: {Refusal}", tenantId,
+                workload.Name, workload.RtId, kindRefusal);
+            if (isReconciliation)
+            {
+                await SetWorkloadDeploymentStateAsync(tenantId, workload, RtDeploymentStateEnum.Error, kindRefusal);
+            }
+
+            throw DeploymentSiteServiceException.WorkloadKindNotSupportedBySite(tenantId, workloadRtId, workload.Name,
+                kindRefusal);
+        }
+
         // AB#5027 phase 2: deploying an Adapter is the closest thing this service has to "an adapter
         // was created" — adapters themselves are RtEntities written through the asset repository, so
         // there is no create hook here, but nothing can run pipelines before its workload is
@@ -563,6 +586,13 @@ internal class DeploymentSiteService : IDeploymentSiteService
                 {
                     var rtEntityId = new RtEntityId(SystemCommunicationCkIds.RtCkAdapterPoolTypeId, workload.RtId);
                     await _communicationRepository.SetAdapterPoolDeploymentStateAsync(tenantId, rtEntityId,
+                        deploymentState, stateMessage);
+                    break;
+                }
+            case RtAgentHostWorkload:
+                {
+                    var rtEntityId = new RtEntityId(SystemCommunicationCkIds.RtCkAgentHostWorkloadTypeId, workload.RtId);
+                    await _communicationRepository.SetAgentHostWorkloadDeploymentStateAsync(tenantId, rtEntityId,
                         deploymentState, stateMessage);
                     break;
                 }
@@ -1195,7 +1225,9 @@ internal class DeploymentSiteService : IDeploymentSiteService
             // tenant's data would make the lease that grants it one tenant at a time meaningless.
             // The operator refuses the same thing independently; either gate alone is one edit
             // away from silence.
-            ReceivesClusterSecrets = workload is not RtAdapterPool && workload.ReceivesClusterSecrets,
+            // An agent host neither: it runs AI agent sessions, and its only identity is its own host client.
+            ReceivesClusterSecrets = workload is not RtAdapterPool and not RtAgentHostWorkload &&
+                                     workload.ReceivesClusterSecrets,
             // Public-ingress opt-in. The operator projects ingress.enabled=true
             // and publicUri into the workload's Helm values when this is set —
             // cluster-wide ingress defaults (className, cluster-issuer, TLS)

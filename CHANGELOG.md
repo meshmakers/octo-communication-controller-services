@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **AB#11118** (Feature AB#11020, in progress) — System.Communication **4.29.0** adds the final type `AgentHostWorkload`
+  (a pod that hosts AI agent sessions) with the MethodOnly runtime-state attribute `HostClientId`; additive minor on
+  4.28.0, service-managed, no migration. The wire mapping has an explicit kind per subtype and refuses an unknown one
+  instead of sending it as an Adapter. Operators declare their workload kinds (`DeclareSupportedWorkloadTypesAsync`);
+  a deploy of a kind the site's operator did not declare is refused with a message (a reconciliation writes it as
+  Error), and neither the live send nor the replay of queued notifications sends it. `ReceivesClusterSecrets` is forced
+  off for agent hosts. Deployment state, warnings, lifecycle writes and operator reports cover the new type.
 - **AB#10626, AB#10627** (Feature AB#8585, security) — System.Communication **4.28.0** adds the optional plain
   `AiConfiguration.BaseUrl` (provider endpoint next to the write-only `ApiKey`) and the type `McpConfiguration`
   (`ServerUrl`, `ServiceAccountConfigurationName`, `AllowCallerDelegation`, `AllowAllTools`, `AllowedToolNames`, the
