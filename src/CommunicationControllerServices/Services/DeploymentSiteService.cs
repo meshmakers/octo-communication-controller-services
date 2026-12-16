@@ -577,6 +577,23 @@ internal class DeploymentSiteService : IDeploymentSiteService
             return;
         }
 
+        // AB#11118: retry the revoke of host clients an earlier site undeploy left valid. A Pending agent host is
+        // re-dispatched below instead: its deploy rotates the client anyway.
+        foreach (var workload in workloads.Where(w =>
+                     w.DeploymentState != RtDeploymentStateEnum.Pending && HasUnrevokedHostClient(w)))
+        {
+            try
+            {
+                await RetryAgentHostRevokeAsync(tenantId, workload);
+            }
+            catch (Exception e)
+            {
+                Logger.Warn(
+                    "[{TenantId}] Retry of the host client revoke of agent host workload '{WorkloadName}' ({WorkloadRtId}) failed; the next reconcile tries again: {Reason}",
+                    tenantId, workload.Name, workload.RtId, e.Message);
+            }
+        }
+
         foreach (var workload in workloads.Where(w => w.DeploymentState == RtDeploymentStateEnum.Pending))
         {
             try
@@ -908,6 +925,23 @@ internal class DeploymentSiteService : IDeploymentSiteService
             throw DeploymentSiteServiceException.WorkloadNotInDeploymentSite(tenantId, workloadRtId);
         }
 
+        // AB#11118: an agent host that rests but whose host client an earlier undeploy could not revoke: this
+        // undeploy is the retry. Nothing else is left to remove.
+        if (HasUnrevokedHostClient(workload) &&
+            workload.DeploymentState is RtDeploymentStateEnum.Undeployed or RtDeploymentStateEnum.Disabled)
+        {
+            try
+            {
+                await RetryAgentHostRevokeAsync(tenantId, workload);
+                return;
+            }
+            catch (AgentHostClientProvisioningException e)
+            {
+                throw DeploymentSiteServiceException.AgentHostClientNotRevoked(tenantId, workload.RtId, workload.Name,
+                    e.Message);
+            }
+        }
+
         // Reject when there's nothing to undeploy. Both Undeployed and
         // Disabled are terminal resting states — no helm release to remove.
         if (workload.DeploymentState == RtDeploymentStateEnum.Undeployed ||
@@ -925,6 +959,11 @@ internal class DeploymentSiteService : IDeploymentSiteService
             try
             {
                 await _agentHostClientProvisioningService.RevokeAsync(tenantId, workload.RtId);
+                if (HasUnrevokedHostClient(workload))
+                {
+                    // The not-revoked warning of an earlier site undeploy is settled by this revoke.
+                    await RecordDeploymentWarningAsync(tenantId, workload, null);
+                }
             }
             catch (AgentHostClientProvisioningException e)
             {
@@ -1215,9 +1254,18 @@ internal class DeploymentSiteService : IDeploymentSiteService
     }
 
     /// <summary>
+    ///     AB#11118: the start of the <c>LastDeploymentWarning</c> that marks an agent host whose host client is still
+    ///     valid although its release is gone. The next undeploy of the workload or the next pending-workload reconcile
+    ///     of its site retries the revoke and clears the warning; a deploy rotates the client and clears it too.
+    /// </summary>
+    internal const string HostClientNotRevokedWarningPrefix = "Host client not revoked:";
+
+    /// <summary>
     ///     AB#11118: the site undeploy revokes the host client of every agent host it takes down. The site undeploy
-    ///     itself is best effort per workload, so a failed revoke does not stop it: it is logged and stored as an Error
-    ///     event naming the client, so an administrator can undeploy the workload again or revoke the client by hand.
+    ///     itself is best effort per workload, so a failed revoke does not stop it - but it never leaves a valid
+    ///     credential silently: the client id stays on the entity, the workload gets a
+    ///     <see cref="HostClientNotRevokedWarningPrefix" /> warning, an Error event names the client, and
+    ///     <see cref="RetryAgentHostRevokeAsync" /> revokes it on the next undeploy or reconcile.
     /// </summary>
     private async Task RevokeAgentHostClientBestEffortAsync(string tenantId, WorkloadUndeployedDto workload,
         string deploymentSiteName)
@@ -1231,17 +1279,61 @@ internal class DeploymentSiteService : IDeploymentSiteService
         try
         {
             await _agentHostClientProvisioningService.RevokeAsync(tenantId, workloadRtId);
+            return;
         }
         catch (Exception e)
         {
-            Logger.Error(e,
-                "[{TenantId}] Host client of agent host workload '{WorkloadName}' ({WorkloadRtId}) on deploymentSite '{DeploymentSiteName}' was not revoked",
-                tenantId, workload.WorkloadName, workload.WorkloadRtId, deploymentSiteName);
-            await _eventService.StoreErrorEventAsync(tenantId,
-                $"The host client '{AgentHostClientProvisioningService.ClientIdFor(workloadRtId)}' of agent host " +
-                $"workload '{workload.WorkloadName}' was not revoked when deploymentSite '{deploymentSiteName}' was " +
-                "undeployed. Revoke it in the identity service.");
+            Logger.Warn(
+                "[{TenantId}] Host client of agent host workload '{WorkloadName}' ({WorkloadRtId}) on deploymentSite '{DeploymentSiteName}' was not revoked; the next undeploy or reconcile retries: {Reason}",
+                tenantId, workload.WorkloadName, workload.WorkloadRtId, deploymentSiteName, e.Message);
         }
+
+        var clientId = AgentHostClientProvisioningService.ClientIdFor(workloadRtId);
+        try
+        {
+            await _eventService.StoreErrorEventAsync(tenantId,
+                $"The host client '{clientId}' of agent host workload '{workload.WorkloadName}' was not revoked when " +
+                $"deploymentSite '{deploymentSiteName}' was undeployed. The next undeploy of the workload or the next " +
+                "reconcile of the site retries it.");
+
+            var entity = await _communicationRepository.GetWorkloadByRtIdAsync(tenantId, workloadRtId);
+            if (entity != null)
+            {
+                await RecordDeploymentWarningAsync(tenantId, entity,
+                    $"{HostClientNotRevokedWarningPrefix} '{clientId}' is still valid although deploymentSite " +
+                    $"'{deploymentSiteName}' was undeployed; undeploy the workload again to revoke it.");
+            }
+        }
+        catch (Exception e)
+        {
+            Logger.Warn(e,
+                "[{TenantId}] Could not mark agent host workload '{WorkloadName}' ({WorkloadRtId}) with its unrevoked host client",
+                tenantId, workload.WorkloadName, workload.WorkloadRtId);
+        }
+    }
+
+    /// <summary>
+    ///     AB#11118: whether <paramref name="workload" /> is an agent host whose host client an earlier undeploy could
+    ///     not revoke (client id still set, and either no release any more or the not-revoked warning).
+    /// </summary>
+    private static bool HasUnrevokedHostClient(RtDeployableWorkload workload)
+    {
+        return workload is RtAgentHostWorkload { HostClientId: { Length: > 0 } } &&
+               (workload.DeploymentState is RtDeploymentStateEnum.Undeployed or RtDeploymentStateEnum.Disabled ||
+                (workload.LastDeploymentWarning?.StartsWith(HostClientNotRevokedWarningPrefix,
+                    StringComparison.Ordinal) ?? false));
+    }
+
+    /// <summary>
+    ///     AB#11118: revokes a host client an earlier undeploy left valid and clears the not-revoked warning.
+    /// </summary>
+    /// <exception cref="AgentHostClientProvisioningException">The identity service did not answer or refused.</exception>
+    private async Task RetryAgentHostRevokeAsync(string tenantId, RtDeployableWorkload workload)
+    {
+        await _agentHostClientProvisioningService.RevokeAsync(tenantId, workload.RtId);
+        await RecordDeploymentWarningAsync(tenantId, workload, null);
+        await _eventService.StoreInformationEventAsync(tenantId,
+            $"The host client of agent host workload '{workload.Name}' was revoked on retry.");
     }
 
     private sealed record BuiltWorkloadDto(WorkloadDeployedDto Dto, string? Warning);

@@ -328,8 +328,11 @@ it), written over the identity bus by `AgentHostClientProvisioningService`.
   does not answer or refuses, nothing is sent: an explicit deploy gets the error, a reconciliation writes Error.
 - *Undeploy*: the client is revoked before the release is removed (a new secret nobody knows, no grant type, no scope,
   `HostClientId` cleared). Fail closed: when the revoke fails, nothing is undeployed and the caller retries. A site
-  undeploy revokes the client of every agent host it takes down; a failed revoke there is an Error event naming the
-  client, the site undeploy goes on.
+  undeploy revokes the client of every agent host it takes down; a failed revoke there does not stop the site undeploy
+  but never stays silent: `HostClientId` is kept, the workload gets the `LastDeploymentWarning`
+  `Host client not revoked: …`, a warning is logged and an Error event names the client. The retry: the next undeploy
+  of the workload (also when it already rests as Undeployed/Disabled with a client id) and the next pending-workload
+  reconcile of its site revoke the client and clear the warning; a deploy rotates the client and clears it as well.
 - *Scale* (0 or 1, the lifecycle verb) does not touch the client.
 
 Known limitations: the client is revoked, not deleted (the identity bus has no delete command); roles sync additively
