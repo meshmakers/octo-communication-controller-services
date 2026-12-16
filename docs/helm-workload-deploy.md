@@ -326,6 +326,15 @@ it), written over the identity bus by `AgentHostClientProvisioningService`.
   entity on one of these five paths is dropped with a warning. The client id (never the secret) is stored in the
   MethodOnly attribute `HostClientId`; the AI service checks it at the host's enrolment. When the identity service
   does not answer or refuses, nothing is sent: an explicit deploy gets the error, a reconciliation writes Error.
+- *Prerequisite, fail closed*: before it writes the client the controller checks that the tenant has the role
+  `AgentSessionReporter` (the AI service creates it when AI services are enabled, `EnableAi`). The identity service
+  would create the client without a missing role and still answer `Success`. Without the role, or when the roles
+  cannot be read, no client is created or rotated and nothing is sent; the message says "Enable AI services in the
+  tenant first". Explicit deploy and reconciliation handle it like the other refusals.
+- *Queued deploy*: when no operator owns the site, the deploy event (with the secret) waits in
+  `OperatorConnectionManager`'s in-memory queue until an operator registers the site. It lives only in the controller's
+  process memory, never in MongoDB, RabbitMQ or another store (SignalR has no backplane); a controller restart drops it,
+  and the re-dispatch of the still-Pending workload rotates a new secret.
 - *Undeploy*: the client is revoked before the release is removed (a new secret nobody knows, no grant type, no scope,
   `HostClientId` cleared). Fail closed: when the revoke fails, nothing is undeployed and the caller retries. A site
   undeploy revokes the client of every agent host it takes down; a failed revoke there does not stop the site undeploy

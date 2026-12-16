@@ -5,6 +5,7 @@ using Meshmakers.Octo.Common.DistributionEventHub.Services;
 using Meshmakers.Octo.Communication.Contracts;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.Runtime.Contracts;
+using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.Services.Contracts.DistributionEventHub.Commands;
 using Meshmakers.Octo.Services.Contracts.DistributionEventHub.Commands.Payloads;
 using Microsoft.Extensions.Options;
@@ -32,8 +33,13 @@ internal interface IAgentHostClientProvisioningService
     /// <summary>
     ///     Creates the workload's host client or gives it a new secret, and writes the client id on the entity.
     ///     Call it only after every check that can refuse the deploy: the running pod's secret is invalid afterwards.
+    ///     Fails closed when the tenant has no role <c>AgentSessionReporter</c> (AI services not enabled): no client is
+    ///     created or rotated then.
     /// </summary>
-    /// <exception cref="AgentHostClientProvisioningException">The identity service did not answer or refused.</exception>
+    /// <exception cref="AgentHostClientProvisioningException">
+    ///     The role <c>AgentSessionReporter</c> is missing or the tenant's roles could not be read, or the identity
+    ///     service did not answer or refused.
+    /// </exception>
     Task<AgentHostClientCredentials> RotateAsync(string tenantId, OctoObjectId workloadRtId);
 
     /// <summary>
@@ -80,6 +86,8 @@ internal sealed class AgentHostClientProvisioningService(
     public async Task<AgentHostClientCredentials> RotateAsync(string tenantId, OctoObjectId workloadRtId)
     {
         var clientId = ClientIdFor(workloadRtId);
+        await EnsureReporterRoleExistsAsync(tenantId, clientId);
+
         var secret = PipelineServiceAccountProvisioningService.GenerateSecret();
 
         await SendClientAsync(tenantId, clientId, $"Agent host workload {workloadRtId}", secret,
@@ -107,6 +115,45 @@ internal sealed class AgentHostClientProvisioningService(
         await communicationRepository.SetAgentHostWorkloadHostClientIdAsync(tenantId, workloadRtId, null);
         Logger.Info("[{TenantId}] Host client '{ClientId}' of agent host workload {WorkloadRtId} revoked", tenantId,
             clientId, workloadRtId);
+    }
+
+    /// <summary>
+    ///     The identity service creates a client whose role does not exist without that role and still answers
+    ///     <c>Success</c>, so a host client created before <c>EnableAi</c> would run without the only role it may have
+    ///     until the next deploy. The role is checked here instead, fail closed: missing or unreadable roles refuse the
+    ///     deploy before any client is written. The AI service creates the role when AI services are enabled in the
+    ///     tenant (AgentSessionDataPolicyGuard).
+    /// </summary>
+    private async Task EnsureReporterRoleExistsAsync(string tenantId, string clientId)
+    {
+        IReadOnlyCollection<RtEntity> roles;
+        try
+        {
+            roles = await communicationRepository.GetRolesAsync(tenantId);
+        }
+        catch (Exception e)
+        {
+            throw new AgentHostClientProvisioningException(
+                $"[{tenantId}] The roles of the tenant could not be read to check role '{ReporterRoleName}' before " +
+                $"creating the host client '{clientId}': {e.GetType().Name}.", e);
+        }
+
+        if (roles.Any(IsReporterRole))
+        {
+            return;
+        }
+
+        throw new AgentHostClientProvisioningException(
+            $"[{tenantId}] The tenant has no role '{ReporterRoleName}', the only role of the host client " +
+            $"'{clientId}'. Enable AI services in the tenant first (octo-cli EnableAi), then deploy again.");
+    }
+
+    private static bool IsReporterRole(RtEntity role)
+    {
+        return string.Equals(role.GetAttributeStringValueOrDefault("NormalizedName"),
+                   ReporterRoleName.ToUpperInvariant(), StringComparison.Ordinal) ||
+               string.Equals(role.GetAttributeStringValueOrDefault("Name"), ReporterRoleName,
+                   StringComparison.OrdinalIgnoreCase);
     }
 
     private async Task SendClientAsync(string tenantId, string clientId, string displayName, string secret,

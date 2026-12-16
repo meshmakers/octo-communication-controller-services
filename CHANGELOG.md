@@ -13,8 +13,11 @@
   `octo_api`, role `AgentSessionReporter`, no MayActAs) after every check that can refuse it, sends id and secret only
   secret-flagged (`secrets.hostClientId`, `secrets.hostClientSecret`) plus `agentHost.tenantId`, `agentHost.hostId`
   and `agentHost.kind`, and stores only the client id in `HostClientId`. Undeploy revokes the client first (no grant
-  type, no scope, unknown secret; fail closed); a site undeploy revokes it best effort. Known limitations: revoked, not
-  deleted; roles sync additively.
+  type, no scope, unknown secret; fail closed); a site undeploy revokes it best effort. A deploy into a tenant without
+  the role `AgentSessionReporter` (AI services not enabled) is refused before any client is written ("Enable AI
+  services in the tenant first"); a reconciliation writes the refusal as Error. A deploy queued for a site no operator
+  owns keeps the secret only in the controller's process memory, never in a database or the bus. Known limitations:
+  revoked, not deleted; roles sync additively.
 - **AB#10626, AB#10627** (Feature AB#8585, security) — System.Communication **4.28.0** adds the optional plain
   `AiConfiguration.BaseUrl` (provider endpoint next to the write-only `ApiKey`) and the type `McpConfiguration`
   (`ServerUrl`, `ServiceAccountConfigurationName`, `AllowCallerDelegation`, `AllowAllTools`, `AllowedToolNames`, the

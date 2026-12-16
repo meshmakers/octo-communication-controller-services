@@ -1,6 +1,10 @@
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Hubs;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Options;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
+using Meshmakers.Octo.Common.DistributionEventHub.Services;
+using Meshmakers.Octo.Services.Contracts.DistributionEventHub.Commands;
+using Meshmakers.Octo.Services.Contracts.DistributionEventHub.Commands.Payloads;
+using Microsoft.Extensions.DependencyInjection;
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.System.Communication.v4;
@@ -244,6 +248,65 @@ internal class AgentHostWorkloadDeploymentTests : PoolServiceTestsBase
             DeploymentSiteService.DeployWorkloadAsync(TenantId, workload.RtId, isReconciliation: true));
 
         await ReceivedAgentHostState(RtDeploymentStateEnum.Error, "identity did not answer");
+    }
+
+    /// <summary>
+    ///     The real provisioning service behind the substitute, over an identity command client that would accept
+    ///     every client: only the role check can stop the deploy.
+    /// </summary>
+    private ICommandClient<CreateIdentityDataCommandRequest> ArrangeRealProvisioningWithoutReporterRole(
+        RtAgentHostWorkload workload)
+    {
+        var identity = Substitute.For<ICommandClient<CreateIdentityDataCommandRequest>>();
+        identity.GetResponse<EnumCommandResponse<CreateIdentityDataResult>>(
+                Arg.Any<CreateIdentityDataCommandRequest>(), Arg.Any<CancellationToken>(), Arg.Any<TimeSpan?>())
+            .Returns(new EnumCommandResponse<CreateIdentityDataResult> { Response = CreateIdentityDataResult.Success });
+        var services = new ServiceCollection();
+        services.AddSingleton(identity);
+        var real = new AgentHostClientProvisioningService(CommunicationRepository, services.BuildServiceProvider(),
+            Microsoft.Extensions.Options.Options.Create(new CommunicationControllerOptions
+                { PublicUrl = "https://communication.example.com" }));
+        CommunicationRepository.GetRolesAsync(TenantId)
+            .Returns([AgentHostClientProvisioningServiceTests.Role("TenantAdministrator")]);
+        AgentHostClientProvisioning.RotateAsync(TenantId, workload.RtId)
+            .Returns(_ => real.RotateAsync(TenantId, workload.RtId));
+        return identity;
+    }
+
+    [Test]
+    public async Task AbuseCase_ExplicitDeployBeforeEnableAi_IsRefusedWithTheHint_AndCreatesNoClient()
+    {
+        var workload = ArrangeAgentHost();
+        var identity = ArrangeRealProvisioningWithoutReporterRole(workload);
+
+        var e = await Assert.ThrowsAsync<DeploymentSiteServiceException>(() =>
+            DeploymentSiteService.DeployWorkloadAsync(TenantId, workload.RtId));
+
+        using var _ = Assert.Multiple();
+        await Assert.That(e!.Message).Contains("Enable AI services in the tenant first");
+        await Assert.That(identity.ReceivedCalls()).IsEmpty();
+        await CommunicationRepository.DidNotReceive().SetAgentHostWorkloadHostClientIdAsync(Arg.Any<string>(),
+            Arg.Any<OctoObjectId>(), Arg.Any<string?>());
+        await OperatorConnectionManager.DidNotReceive().NotifyWorkloadDeployedAsync(Arg.Any<WorkloadDeployedDto>());
+        await CommunicationRepository.DidNotReceive().SetAgentHostWorkloadDeploymentStateAsync(Arg.Any<string>(),
+            Arg.Any<RtEntityId>(), Arg.Any<RtDeploymentStateEnum>(), Arg.Any<string?>());
+    }
+
+    [Test]
+    public async Task AbuseCase_ReconciliationBeforeEnableAi_WritesErrorWithTheHint_AndCreatesNoClient()
+    {
+        var workload = ArrangeAgentHost();
+        var identity = ArrangeRealProvisioningWithoutReporterRole(workload);
+
+        await Assert.ThrowsAsync<DeploymentSiteServiceException>(() =>
+            DeploymentSiteService.DeployWorkloadAsync(TenantId, workload.RtId, isReconciliation: true));
+
+        using var _ = Assert.Multiple();
+        await Assert.That(identity.ReceivedCalls()).IsEmpty();
+        await OperatorConnectionManager.DidNotReceive().NotifyWorkloadDeployedAsync(Arg.Any<WorkloadDeployedDto>());
+        await CommunicationRepository.Received(1).SetAgentHostWorkloadDeploymentStateAsync(TenantId,
+            Arg.Any<RtEntityId>(), RtDeploymentStateEnum.Error,
+            Arg.Is<string?>(m => m != null && m.Contains("Enable AI services in the tenant first")));
     }
 
     [Test]

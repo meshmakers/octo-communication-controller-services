@@ -429,6 +429,8 @@ internal class DeploymentSiteService : IDeploymentSiteService
         // the deploy (Helm fields, kind, allow-list): a refused deploy leaves the running pod's secret valid. The
         // values it adds are host-client and identity paths, never an image path, so the allow-list verdict on the
         // event above holds for the event sent below.
+        // When no operator owns the site, the event with the secret waits in OperatorConnectionManager's in-memory
+        // queue until one registers; it is never written to a database or the message bus (see that queue's comment).
         var deployDto = built.Dto;
         if (workload is RtAgentHostWorkload)
         {

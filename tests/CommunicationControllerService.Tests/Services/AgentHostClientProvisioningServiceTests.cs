@@ -4,6 +4,8 @@ using Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
 using Meshmakers.Octo.Common.DistributionEventHub.Services;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.Runtime.Contracts;
+using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
+using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
 using Meshmakers.Octo.Services.Contracts.DistributionEventHub.Commands;
 using Meshmakers.Octo.Services.Contracts.DistributionEventHub.Commands.Payloads;
 using Microsoft.Extensions.DependencyInjection;
@@ -34,6 +36,7 @@ internal class AgentHostClientProvisioningServiceTests
     public AgentHostClientProvisioningServiceTests()
     {
         ArrangeIdentity(CreateIdentityDataResult.Success);
+        ArrangeRoles(Role("TenantAdministrator"), Role("AgentSessionReporter"));
         var services = new ServiceCollection();
         services.AddSingleton(_commandClient);
         _sut = new AgentHostClientProvisioningService(_repository, services.BuildServiceProvider(),
@@ -46,6 +49,23 @@ internal class AgentHostClientProvisioningServiceTests
             .GetResponse<EnumCommandResponse<CreateIdentityDataResult>>(Arg.Any<CreateIdentityDataCommandRequest>(),
                 Arg.Any<CancellationToken>(), Arg.Any<TimeSpan?>())
             .Returns(new EnumCommandResponse<CreateIdentityDataResult> { Response = result });
+    }
+
+    internal static RtEntity Role(string name, bool normalizedOnly = false)
+    {
+        var role = new RtEntity { RtId = OctoObjectId.GenerateNewId() };
+        if (!normalizedOnly)
+        {
+            role.SetAttributeValue("Name", AttributeValueTypesDto.String, name);
+        }
+
+        role.SetAttributeValue("NormalizedName", AttributeValueTypesDto.String, name.ToUpperInvariant());
+        return role;
+    }
+
+    private void ArrangeRoles(params RtEntity[] roles)
+    {
+        _repository.GetRolesAsync(TenantId).Returns(roles);
     }
 
     private List<DistClientDto> SentClients()
@@ -74,6 +94,56 @@ internal class AgentHostClientProvisioningServiceTests
         await Assert.That(credentials.ClientSecret.Length).IsGreaterThanOrEqualTo(64);
         await Assert.That(credentials.ClientId).IsEqualTo(client.ClientId);
         await _repository.Received(1).SetAgentHostWorkloadHostClientIdAsync(TenantId, WorkloadRtId, client.ClientId);
+    }
+
+    [Test]
+    public async Task Rotate_RoleFoundByItsNormalizedName_Provisions()
+    {
+        ArrangeRoles(Role("AgentSessionReporter", normalizedOnly: true));
+
+        await _sut.RotateAsync(TenantId, WorkloadRtId);
+
+        await Assert.That(SentClients().Count).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task AbuseCase_RoleMissingBeforeEnableAi_RefusesAndCreatesNoClient()
+    {
+        // Identity would create the client without the role and still answer Success (seen on the lane stack).
+        ArrangeRoles(Role("TenantAdministrator"), Role("AgentSessionReporterX"));
+
+        var e = await Assert.ThrowsAsync<AgentHostClientProvisioningException>(() =>
+            _sut.RotateAsync(TenantId, WorkloadRtId));
+
+        using var _ = Assert.Multiple();
+        await Assert.That(e!.Message).Contains("Enable AI services in the tenant first");
+        await Assert.That(e.Message).Contains("AgentSessionReporter");
+        await Assert.That(SentClients()).IsEmpty();
+        await _repository.DidNotReceive().SetAgentHostWorkloadHostClientIdAsync(Arg.Any<string>(),
+            Arg.Any<OctoObjectId>(), Arg.Any<string?>());
+    }
+
+    [Test]
+    public async Task AbuseCase_RolesUnreadable_RefusesAndCreatesNoClient()
+    {
+        _repository.GetRolesAsync(TenantId).ThrowsAsync(new InvalidOperationException("database down"));
+
+        await Assert.ThrowsAsync<AgentHostClientProvisioningException>(() => _sut.RotateAsync(TenantId, WorkloadRtId));
+
+        using var _ = Assert.Multiple();
+        await Assert.That(SentClients()).IsEmpty();
+        await _repository.DidNotReceive().SetAgentHostWorkloadHostClientIdAsync(Arg.Any<string>(),
+            Arg.Any<OctoObjectId>(), Arg.Any<string?>());
+    }
+
+    [Test]
+    public async Task Revoke_DoesNotNeedTheRole()
+    {
+        ArrangeRoles();
+
+        await _sut.RevokeAsync(TenantId, WorkloadRtId);
+
+        await Assert.That(SentClients().Count).IsEqualTo(1);
     }
 
     [Test]

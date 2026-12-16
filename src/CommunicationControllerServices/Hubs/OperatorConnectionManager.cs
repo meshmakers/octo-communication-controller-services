@@ -77,6 +77,10 @@ internal class OperatorConnectionManager(
     // here: a controller restart clears the queue and the operator-side
     // reverse-sync plus the next user-triggered deploy/undeploy re-establish
     // state.
+    // AB#11118: a queued WorkloadDeployedDto of an agent host workload carries its host client's plaintext secret
+    // (secret-flagged value). This map is the only place it waits: process memory, never MongoDB, RabbitMQ or another
+    // store (SignalR runs without a backplane). Keep it that way - persisting this queue would store the secret at
+    // rest. A controller restart drops it; the workload stays Pending and the re-dispatch rotates a new secret.
     private readonly ConcurrentDictionary<(string TenantId, string DeploymentSiteRtId), ConcurrentDictionary<string, object>>
         _pendingWorkloadNotificationsByDeploymentSite = new();
 
