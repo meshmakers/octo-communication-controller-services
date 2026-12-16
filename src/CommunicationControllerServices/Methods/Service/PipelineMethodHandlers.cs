@@ -379,9 +379,12 @@ internal sealed class DataFlowUndeployHandler(
 internal sealed class DeployableWorkloadSetChartVersionHandler(
     ICommunicationRepository repository,
     ICommunicationEventService eventService,
-    ILogger<DeployableWorkloadSetChartVersionHandler> logger)
+    ILogger<DeployableWorkloadSetChartVersionHandler> logger,
+    WorkloadOperationLock? operationLock = null)
     : ICkMethodHandler<DeployableWorkloadSetChartVersionParameters>
 {
+    private readonly WorkloadOperationLock _operationLock = operationLock ?? WorkloadOperationLock.Shared;
+
     /// <summary>The source tag of the audit event (REST writes <c>source: CI/CD</c>).</summary>
     internal const string ChartVersionSource = "source: CI/CD via CK method";
 
@@ -412,6 +415,9 @@ internal sealed class DeployableWorkloadSetChartVersionHandler(
         string? previousVersion;
         try
         {
+            // AB#11118: not in the middle of a deploy or undeploy of the same workload (WorkloadOperationLock).
+            using var _ = await _operationLock.AcquireAsync(context.TenantId, workloadRtId, cancellationToken)
+                .ConfigureAwait(false);
             previousVersion = await repository.UpdateWorkloadChartVersionAsync(context.TenantId, workloadRtId,
                 chartVersion).ConfigureAwait(false);
         }

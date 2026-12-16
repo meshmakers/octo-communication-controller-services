@@ -169,6 +169,8 @@ try
     builder.Services.AddSingleton<IExpressionValidationService, ExpressionValidationService>();
     builder.Services.AddSingleton<IPipelineDefinitionService, PipelineDefinitionService>();
     builder.Services.AddSingleton<IAdapterService, AdapterService>();
+    // AB#11118: one lock per process for deploy, undeploy and chart version writes of a workload.
+    builder.Services.AddSingleton(WorkloadOperationLock.Shared);
     builder.Services.AddSingleton<IDeploymentSiteService, DeploymentSiteService>();
     // AB#8452: deploys the default site and adapter of a fresh tenant whose starter blueprint needs AI.
     builder.Services.AddSingleton<IStarterDeploymentService, StarterDeploymentService>();

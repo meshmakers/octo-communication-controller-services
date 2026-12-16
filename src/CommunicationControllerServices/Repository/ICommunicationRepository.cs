@@ -1178,6 +1178,13 @@ public interface ICommunicationRepository
     Task<IReadOnlyCollection<RtEntity>> GetRolesAsync(string tenantId);
 
     /// <summary>
+    /// AB#11118: the <c>System.Identity/Client</c> entities of the tenant whose client id starts with
+    /// <paramref name="clientIdPrefix"/> (ordinal), read untyped (see <see cref="SystemIdentityCkIds" />). The agent
+    /// host provisioning finds the host clients whose workload was deleted with it.
+    /// </summary>
+    Task<IReadOnlyCollection<RtEntity>> GetClientsByIdPrefixAsync(string tenantId, string clientIdPrefix);
+
+    /// <summary>
     /// AB#6550: all <c>System.Communication/PipelineRoleGrant</c> entities of the tenant (blueprint role grants for the
     /// adapters' pipeline service accounts).
     /// </summary>

@@ -733,10 +733,41 @@ internal class OperatorConnectionManagerTests
         sut.AddOperator(ConnCentral);
         sut.RegisterDeploymentSiteForConnection(ConnCentral, TenantA, CloudPoolRtId);
 
-        await sut.NotifyWorkloadDeployedAsync(WorkloadDeploy(TenantA, CloudPoolRtId, WorkloadRtId1, "agent-host",
-            WorkloadTypeDto.AgentHost));
+        var outcome = await sut.NotifyWorkloadDeployedAsync(WorkloadDeploy(TenantA, CloudPoolRtId, WorkloadRtId1,
+            "agent-host", WorkloadTypeDto.AgentHost));
 
+        // AB#11118: the deploy path must learn that the event (and the rotated secret on it) was dropped.
+        await Assert.That(outcome).IsEqualTo(WorkloadDeployNotificationOutcome.NotSent);
         await centralProxy.DidNotReceiveWithAnyArgs().SendCoreAsync(default!, default!, default);
+    }
+
+    [Test]
+    public async Task NotifyWorkloadDeployedAsync_NoOwner_IsQueued()
+    {
+        var (sut, _, centralProxy, _) = CreateRoutingSut();
+        sut.AddOperator(ConnCentral);
+
+        var outcome = await sut.NotifyWorkloadDeployedAsync(WorkloadDeploy(TenantA, CloudPoolRtId, WorkloadRtId1,
+            "agent-host", WorkloadTypeDto.AgentHost));
+
+        await Assert.That(outcome).IsEqualTo(WorkloadDeployNotificationOutcome.Queued);
+        await centralProxy.DidNotReceiveWithAnyArgs().SendCoreAsync(default!, default!, default);
+    }
+
+    [Test]
+    public async Task NotifyWorkloadDeployedAsync_EverySendFails_IsNotSent()
+    {
+        var (sut, _, centralProxy, _) = CreateRoutingSut();
+        sut.AddOperator(ConnCentral);
+        sut.SetSupportedWorkloadTypes(ConnCentral, [WorkloadTypeDto.AgentHost]);
+        sut.RegisterDeploymentSiteForConnection(ConnCentral, TenantA, CloudPoolRtId);
+        centralProxy.SendCoreAsync(Arg.Any<string>(), Arg.Any<object?[]>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new InvalidOperationException("connection gone")));
+
+        var outcome = await sut.NotifyWorkloadDeployedAsync(WorkloadDeploy(TenantA, CloudPoolRtId, WorkloadRtId1,
+            "agent-host", WorkloadTypeDto.AgentHost));
+
+        await Assert.That(outcome).IsEqualTo(WorkloadDeployNotificationOutcome.NotSent);
     }
 
     [Test]
@@ -747,9 +778,10 @@ internal class OperatorConnectionManagerTests
         sut.SetSupportedWorkloadTypes(ConnCentral, [WorkloadTypeDto.Adapter, WorkloadTypeDto.AgentHost]);
         sut.RegisterDeploymentSiteForConnection(ConnCentral, TenantA, CloudPoolRtId);
 
-        await sut.NotifyWorkloadDeployedAsync(WorkloadDeploy(TenantA, CloudPoolRtId, WorkloadRtId1, "agent-host",
-            WorkloadTypeDto.AgentHost));
+        var outcome = await sut.NotifyWorkloadDeployedAsync(WorkloadDeploy(TenantA, CloudPoolRtId, WorkloadRtId1,
+            "agent-host", WorkloadTypeDto.AgentHost));
 
+        await Assert.That(outcome).IsEqualTo(WorkloadDeployNotificationOutcome.Sent);
         await centralProxy.Received(1).SendCoreAsync(nameof(IOperatorHubCallbacks.WorkloadDeployedAsync),
             Arg.Is<object?[]>(args => ((WorkloadDeployedDto)args[0]!).WorkloadType == WorkloadTypeDto.AgentHost),
             Arg.Any<CancellationToken>());

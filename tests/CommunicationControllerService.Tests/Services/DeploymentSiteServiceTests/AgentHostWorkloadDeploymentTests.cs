@@ -495,4 +495,237 @@ internal class AgentHostWorkloadDeploymentTests : PoolServiceTestsBase
             NLog.LogManager.Configuration = previousConfiguration;
         }
     }
+
+    private List<WorkloadDeployedDto> SentDeploys()
+    {
+        return OperatorConnectionManager.ReceivedCalls()
+            .Where(c => c.GetMethodInfo().Name == nameof(IOperatorConnectionManager.NotifyWorkloadDeployedAsync))
+            .Select(c => (WorkloadDeployedDto)c.GetArguments()[0]!)
+            .ToList();
+    }
+
+    private static string SecretOf(WorkloadDeployedDto dto) =>
+        dto.Values.Single(v => v.Path == "secrets.hostClientSecret").Value!;
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        for (var i = 0; i < 200 && !condition(); i++)
+        {
+            await Task.Delay(10);
+        }
+
+        await Assert.That(condition()).IsTrue();
+    }
+
+    [Test]
+    public async Task ConcurrentDeploys_OfOneAgentHost_RotateAndSendOneAfterTheOther()
+    {
+        var workload = ArrangeAgentHost();
+        var clientId = AgentHostClientProvisioningService.ClientIdFor(workload.RtId);
+        var firstRotation = new TaskCompletionSource<AgentHostClientCredentials>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var rotations = 0;
+        AgentHostClientProvisioning.RotateAsync(TenantId, workload.RtId).Returns(_ =>
+            Interlocked.Increment(ref rotations) == 1
+                ? firstRotation.Task
+                : Task.FromResult(new AgentHostClientCredentials(clientId, "second-secret")));
+
+        var first = DeploymentSiteService.DeployWorkloadAsync(TenantId, workload.RtId);
+        await WaitUntilAsync(() => Volatile.Read(ref rotations) == 1);
+        var second = DeploymentSiteService.DeployWorkloadAsync(TenantId, workload.RtId);
+        await Task.Delay(200);
+
+        // Without the lock the second deploy would rotate now and could reach the operator first.
+        await Assert.That(Volatile.Read(ref rotations)).IsEqualTo(1);
+        firstRotation.SetResult(new AgentHostClientCredentials(clientId, "first-secret"));
+        await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(5));
+
+        var sent = SentDeploys();
+        using var _ = Assert.Multiple();
+        await Assert.That(string.Join(",", sent.Select(SecretOf))).IsEqualTo("first-secret,second-secret");
+        await Assert.That(WorkloadOperationLock.TrackedCount).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Undeploy_WaitsForARunningDeployOfTheSameAgentHost()
+    {
+        var workload = ArrangeAgentHost();
+        var rotation = new TaskCompletionSource<AgentHostClientCredentials>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        AgentHostClientProvisioning.RotateAsync(TenantId, workload.RtId).Returns(rotation.Task);
+
+        var deploy = DeploymentSiteService.DeployWorkloadAsync(TenantId, workload.RtId);
+        var undeploy = DeploymentSiteService.UndeployWorkloadAsync(TenantId, workload.RtId);
+        await Task.Delay(200);
+
+        await AgentHostClientProvisioning.DidNotReceive().RevokeAsync(TenantId, workload.RtId);
+        rotation.SetResult(new AgentHostClientCredentials(AgentHostClientProvisioningService.ClientIdFor(workload.RtId),
+            Secret));
+        await Task.WhenAll(deploy, undeploy).WaitAsync(TimeSpan.FromSeconds(5));
+
+        await AgentHostClientProvisioning.Received(1).RevokeAsync(TenantId, workload.RtId);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task AbuseCase_SendDroppedAfterTheRotation_IsAnErrorNotPendingOrSuccess(bool isReconciliation)
+    {
+        // The owner of the site changed between the kind check and the send: the rotated secret reached nobody.
+        var workload = ArrangeAgentHost();
+        OperatorConnectionManager.NotifyWorkloadDeployedAsync(Arg.Any<WorkloadDeployedDto>())
+            .Returns(WorkloadDeployNotificationOutcome.NotSent);
+
+        var e = await Assert.ThrowsAsync<DeploymentSiteServiceException>(() =>
+            DeploymentSiteService.DeployWorkloadAsync(TenantId, workload.RtId, isReconciliation));
+
+        using var _ = Assert.Multiple();
+        await Assert.That(e!.Message).Contains("no operator received the deploy");
+        await Assert.That(e.Message.Contains(Secret, StringComparison.Ordinal)).IsFalse();
+        await ReceivedAgentHostState(RtDeploymentStateEnum.Error,
+            DeploymentSiteServiceException.AgentHostDeployNotDeliveredMessage(workload.Name, workload.RtId));
+        await CommunicationRepository.DidNotReceive().SetAgentHostWorkloadDeploymentStateAsync(TenantId,
+            Arg.Any<RtEntityId>(), RtDeploymentStateEnum.Pending, Arg.Any<string?>());
+        await CommunicationEventService.Received(1).StoreErrorEventAsync(TenantId,
+            Arg.Is<string>(m => m.Contains("no operator received the deploy")), Arg.Any<RtEntityId?>());
+    }
+
+    [Test]
+    public async Task QueuedForALaterOperator_IsPending()
+    {
+        var workload = ArrangeAgentHost();
+        OperatorConnectionManager.NotifyWorkloadDeployedAsync(Arg.Any<WorkloadDeployedDto>())
+            .Returns(WorkloadDeployNotificationOutcome.Queued);
+
+        await DeploymentSiteService.DeployWorkloadAsync(TenantId, workload.RtId);
+
+        await ReceivedAgentHostState(RtDeploymentStateEnum.Pending, null);
+    }
+
+    [Test]
+    public async Task SiteUndeploy_RevokesAgentHostsOnlyTheRepositoryKnows_WithAClientId()
+    {
+        // Deployed by an earlier controller process: not in the in-memory tracking.
+        var untracked = ArrangeAgentHost();
+        untracked.HostClientId = AgentHostClientProvisioningService.ClientIdFor(untracked.RtId);
+        var withoutClient = ArrangeAgentHost();
+        var tracked = ArrangeAgentHost();
+        tracked.HostClientId = AgentHostClientProvisioningService.ClientIdFor(tracked.RtId);
+        _site.DeploymentState = RtDeploymentStateEnum.Deployed;
+        CommunicationRepository.GetDeploymentSitesAsync(TenantId).Returns([_site]);
+        CommunicationRepository.GetWorkloadsForDeploymentSiteAsync(TenantId, _site.RtId)
+            .Returns([untracked, withoutClient, tracked]);
+        OperatorConnectionManager.GetDeployedWorkloadsForTenant(TenantId).Returns([
+            new WorkloadUndeployedDto
+            {
+                TenantId = TenantId, DeploymentSiteRtId = _site.RtId.ToString(), WorkloadRtId = tracked.RtId.ToString(),
+                WorkloadName = "agents", WorkloadType = WorkloadTypeDto.AgentHost
+            }
+        ]);
+
+        await DeploymentSiteService.UndeployDeploymentSiteAsync(TenantId, _site.RtId);
+
+        using var _ = Assert.Multiple();
+        await AgentHostClientProvisioning.Received(1).RevokeAsync(TenantId, untracked.RtId);
+        await AgentHostClientProvisioning.Received(1).RevokeAsync(TenantId, tracked.RtId);
+        await AgentHostClientProvisioning.DidNotReceive().RevokeAsync(TenantId, withoutClient.RtId);
+    }
+
+    [Test]
+    public async Task SiteUndeploy_UntrackedRevokeFails_MarksTheWorkload()
+    {
+        var untracked = ArrangeAgentHost();
+        untracked.HostClientId = AgentHostClientProvisioningService.ClientIdFor(untracked.RtId);
+        _site.DeploymentState = RtDeploymentStateEnum.Deployed;
+        CommunicationRepository.GetDeploymentSitesAsync(TenantId).Returns([_site]);
+        CommunicationRepository.GetWorkloadsForDeploymentSiteAsync(TenantId, _site.RtId).Returns([untracked]);
+        OperatorConnectionManager.GetDeployedWorkloadsForTenant(TenantId).Returns([]);
+        AgentHostClientProvisioning.RevokeAsync(TenantId, untracked.RtId)
+            .ThrowsAsync(new AgentHostClientProvisioningException("identity did not answer"));
+
+        await DeploymentSiteService.UndeployDeploymentSiteAsync(TenantId, _site.RtId);
+
+        using var _ = Assert.Multiple();
+        await CommunicationRepository.Received(1).SetWorkloadDeploymentWarningAsync(TenantId, untracked,
+            Arg.Is<string?>(w => w != null && w.StartsWith("Host client not revoked:")));
+        await CommunicationEventService.Received(1).StoreErrorEventAsync(TenantId,
+            Arg.Is<string>(m => m.Contains($"octo-agent-host-workload-{untracked.RtId}")), Arg.Any<RtEntityId?>());
+        await CommunicationRepository.Received(1).SetDeploymentSiteDeploymentStateAsync(TenantId, _site.RtId,
+            RtDeploymentStateEnum.Undeployed);
+    }
+
+    [Test]
+    public async Task SiteUndeploy_RepositoryUnreadable_StillUndeploysTheTrackedWorkloads()
+    {
+        var trackedRtId = OctoObjectId.GenerateNewId();
+        _site.DeploymentState = RtDeploymentStateEnum.Deployed;
+        CommunicationRepository.GetDeploymentSitesAsync(TenantId).Returns([_site]);
+        CommunicationRepository.GetWorkloadsForDeploymentSiteAsync(TenantId, _site.RtId)
+            .ThrowsAsync(new InvalidOperationException("tenant unloading"));
+        OperatorConnectionManager.GetDeployedWorkloadsForTenant(TenantId).Returns([
+            new WorkloadUndeployedDto
+            {
+                TenantId = TenantId, DeploymentSiteRtId = _site.RtId.ToString(), WorkloadRtId = trackedRtId.ToString(),
+                WorkloadName = "agents", WorkloadType = WorkloadTypeDto.AgentHost
+            }
+        ]);
+
+        await DeploymentSiteService.UndeployDeploymentSiteAsync(TenantId, _site.RtId);
+
+        using var _ = Assert.Multiple();
+        await AgentHostClientProvisioning.Received(1).RevokeAsync(TenantId, trackedRtId);
+        await OperatorConnectionManager.Received(1).NotifyWorkloadUndeployedAsync(Arg.Any<WorkloadUndeployedDto>());
+    }
+
+    [Test]
+    public async Task DeletedAgentHost_ReconcileAndTenantLoad_RevokeItsClient_AndSayWhich()
+    {
+        const string orphan = "octo-agent-host-workload-0123456789abcdef01234567";
+        AgentHostClientProvisioning.RevokeOrphanedAsync(TenantId).Returns(new[] { orphan });
+        CommunicationRepository.GetWorkloadsForDeploymentSiteAsync(TenantId, _site.RtId).Returns([]);
+
+        await DeploymentSiteService.ReconcilePendingWorkloadsAsync(TenantId, _site.RtId);
+        await DeploymentSiteService.PosUpdateTenantAsync(TenantId);
+
+        using var _ = Assert.Multiple();
+        await AgentHostClientProvisioning.Received(2).RevokeOrphanedAsync(TenantId);
+        await CommunicationEventService.Received(2).StoreWarningEventAsync(TenantId,
+            Arg.Is<string>(m => m.Contains(orphan) && m.Contains("was deleted")), Arg.Any<RtEntityId?>());
+    }
+
+    [Test]
+    public async Task DeletedAgentHost_SweepFails_ReconcileStillRedispatchesPending()
+    {
+        var pending = ArrangeAgentHost();
+        pending.DeploymentState = RtDeploymentStateEnum.Pending;
+        AgentHostClientProvisioning.RevokeOrphanedAsync(TenantId)
+            .ThrowsAsync(new InvalidOperationException("clients unreadable"));
+        CommunicationRepository.GetWorkloadsForDeploymentSiteAsync(TenantId, _site.RtId).Returns([pending]);
+
+        await DeploymentSiteService.ReconcilePendingWorkloadsAsync(TenantId, _site.RtId);
+
+        await AgentHostClientProvisioning.Received(1).RotateAsync(TenantId, pending.RtId);
+    }
+
+    [Test]
+    public async Task Retry_ReconcileReadsTheWorkloadAgain_ADeployInBetweenKeepsItsClient()
+    {
+        var listed = ArrangeAgentHost();
+        listed.HostClientId = AgentHostClientProvisioningService.ClientIdFor(listed.RtId);
+        listed.LastDeploymentWarning = "Host client not revoked: 'x' is still valid";
+        CommunicationRepository.GetWorkloadsForDeploymentSiteAsync(TenantId, _site.RtId).Returns([listed]);
+        // A deploy ran after the list was read: it rotated the client and cleared the mark.
+        CommunicationRepository.GetWorkloadByRtIdAsync(TenantId, listed.RtId).Returns(new RtAgentHostWorkload
+        {
+            RtId = listed.RtId,
+            CkTypeId = SystemCommunicationCkIds.RtCkAgentHostWorkloadTypeId,
+            Name = "agents",
+            HostClientId = listed.HostClientId,
+            DeploymentState = RtDeploymentStateEnum.Deployed
+        });
+
+        await DeploymentSiteService.ReconcilePendingWorkloadsAsync(TenantId, _site.RtId);
+
+        await AgentHostClientProvisioning.DidNotReceive().RevokeAsync(TenantId, listed.RtId);
+    }
 }

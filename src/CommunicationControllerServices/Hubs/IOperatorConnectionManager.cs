@@ -135,7 +135,12 @@ public interface IOperatorConnectionManager
     /// <paramref name="workload"/> are expected to be decrypted by the caller
     /// (controller side) before invocation — the wire is TLS-secured.
     /// </summary>
-    Task NotifyWorkloadDeployedAsync(WorkloadDeployedDto workload);
+    /// <returns>
+    /// AB#11118: whether the event reached an owning operator (<see cref="WorkloadDeployNotificationOutcome.Sent"/>),
+    /// waits for one (<see cref="WorkloadDeployNotificationOutcome.Queued"/>) or was dropped
+    /// (<see cref="WorkloadDeployNotificationOutcome.NotSent"/>: every owner lacks the kind or every send failed).
+    /// </returns>
+    Task<WorkloadDeployNotificationOutcome> NotifyWorkloadDeployedAsync(WorkloadDeployedDto workload);
 
     /// <summary>
     /// Notifies all connected operators that an Adapter or Application should
@@ -201,4 +206,20 @@ public interface IOperatorConnectionManager
     /// (<see cref="GetDeployedWorkloadsForTenant"/>).
     /// </summary>
     void TrackDeployedWorkload(WorkloadUndeployedDto workload);
+}
+
+/// <summary>AB#11118: what became of a workload-deployed event (<see cref="IOperatorConnectionManager.NotifyWorkloadDeployedAsync"/>).</summary>
+public enum WorkloadDeployNotificationOutcome
+{
+    /// <summary>At least one operator that owns the deployment site received the event.</summary>
+    Sent = 0,
+
+    /// <summary>No operator owns the site right now; the event waits in memory and is replayed on registration.</summary>
+    Queued = 1,
+
+    /// <summary>
+    /// The event was dropped: every owning operator lacks the workload kind (the owner changed since the deploy
+    /// checked it) or every send failed.
+    /// </summary>
+    NotSent = 2
 }

@@ -3,6 +3,7 @@ using Meshmakers.Octo.Backend.CommunicationControllerServices.Options;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Repository;
 using Meshmakers.Octo.Common.DistributionEventHub.Services;
 using Meshmakers.Octo.Communication.Contracts;
+using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.System.Communication.v4;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
@@ -49,6 +50,15 @@ internal interface IAgentHostClientProvisioningService
     /// </summary>
     /// <exception cref="AgentHostClientProvisioningException">The identity service did not answer or refused.</exception>
     Task RevokeAsync(string tenantId, OctoObjectId workloadRtId);
+
+    /// <summary>
+    ///     Revokes every host client of the tenant whose agent host workload no longer exists (the entity was deleted
+    ///     while its client was valid; the controller has no delete hook). A client that is already revoked (no grant
+    ///     type) is left alone. Best effort per client: a failed revoke is logged and retried on the next sweep.
+    /// </summary>
+    /// <returns>The client ids that were revoked.</returns>
+    /// <exception cref="Exception">The tenant's clients could not be read.</exception>
+    Task<IReadOnlyList<string>> RevokeOrphanedAsync(string tenantId);
 }
 
 /// <summary>A host client could not be rotated or revoked. The message never carries a secret.</summary>
@@ -95,10 +105,30 @@ internal sealed class AgentHostClientProvisioningService(
             allowedScopes: [CommonConstants.OctoApiFullAccess],
             assignedRoleNames: [ReporterRoleName], action: "create or rotate");
 
-        await communicationRepository.SetAgentHostWorkloadHostClientIdAsync(tenantId, workloadRtId, clientId);
+        await WriteHostClientIdAsync(tenantId, workloadRtId, clientId, "rotated");
         Logger.Info("[{TenantId}] Host client '{ClientId}' of agent host workload {WorkloadRtId} provisioned with a new secret",
             tenantId, clientId, workloadRtId);
         return new AgentHostClientCredentials(clientId, secret);
+    }
+
+    /// <summary>
+    ///     Writes the client id on the entity (null clears it). The client is already written in identity at this point,
+    ///     so a failed write is reported like the other refusals: an <see cref="AgentHostClientProvisioningException" />
+    ///     the deploy or undeploy turns into its own refusal - never an unwrapped repository exception.
+    /// </summary>
+    private async Task WriteHostClientIdAsync(string tenantId, OctoObjectId workloadRtId, string? clientId,
+        string action)
+    {
+        try
+        {
+            await communicationRepository.SetAgentHostWorkloadHostClientIdAsync(tenantId, workloadRtId, clientId);
+        }
+        catch (Exception e)
+        {
+            throw new AgentHostClientProvisioningException(
+                $"[{tenantId}] The host client '{ClientIdFor(workloadRtId)}' was {action} in identity, but its id " +
+                $"could not be written on agent host workload {workloadRtId}: {e.GetType().Name}.", e);
+        }
     }
 
     /// <inheritdoc />
@@ -112,9 +142,51 @@ internal sealed class AgentHostClientProvisioningService(
             PipelineServiceAccountProvisioningService.GenerateSecret(),
             allowedGrantTypes: [], allowedScopes: [], assignedRoleNames: null, action: "revoke");
 
-        await communicationRepository.SetAgentHostWorkloadHostClientIdAsync(tenantId, workloadRtId, null);
+        await WriteHostClientIdAsync(tenantId, workloadRtId, null, "revoked");
         Logger.Info("[{TenantId}] Host client '{ClientId}' of agent host workload {WorkloadRtId} revoked", tenantId,
             clientId, workloadRtId);
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<string>> RevokeOrphanedAsync(string tenantId)
+    {
+        var clients = await communicationRepository.GetClientsByIdPrefixAsync(tenantId, ClientIdPrefix);
+        var revoked = new List<string>();
+        foreach (var client in clients)
+        {
+            var clientId = client.GetAttributeStringValueOrDefault("ClientId");
+            if (clientId == null || !clientId.StartsWith(ClientIdPrefix, StringComparison.Ordinal) ||
+                !OctoObjectId.TryParse(clientId[ClientIdPrefix.Length..], out var workloadRtId) ||
+                !(client.GetAttributeStringValuesOrDefault("AllowedGrantTypes")?.Any() ?? false))
+            {
+                continue;
+            }
+
+            try
+            {
+                // Only a successful read that finds nothing is an orphan: an exception (tenant reloading) skips it.
+                if (await communicationRepository.GetWorkloadByRtIdAsync(tenantId, workloadRtId) is RtAgentHostWorkload)
+                {
+                    continue;
+                }
+
+                await SendClientAsync(tenantId, clientId, $"Agent host workload {workloadRtId} (revoked, deleted)",
+                    PipelineServiceAccountProvisioningService.GenerateSecret(),
+                    allowedGrantTypes: [], allowedScopes: [], assignedRoleNames: null, action: "revoke");
+                revoked.Add(clientId);
+                Logger.Warn(
+                    "[{TenantId}] Host client '{ClientId}' revoked: its agent host workload {WorkloadRtId} no longer exists",
+                    tenantId, clientId, workloadRtId);
+            }
+            catch (Exception e)
+            {
+                Logger.Warn(
+                    "[{TenantId}] Host client '{ClientId}' of a deleted agent host workload was not revoked; the next sweep retries: {Reason}",
+                    tenantId, clientId, e.Message);
+            }
+        }
+
+        return revoked;
     }
 
     /// <summary>
@@ -176,7 +248,9 @@ internal sealed class AgentHostClientProvisioningService(
                     ClientSecret = secret,
                     RequireClientSecret = true,
                     AssignedRoleNames = assignedRoleNames,
-                    // No actor may impersonate the host client, and it impersonates nobody.
+                    // No actor may impersonate the host client, and it impersonates nobody: this service declares no
+                    // MayActAs edge. Known limitation (like roles): the identity consumer only adds edges - null and an
+                    // empty list both change nothing - so an edge added to the client by hand is not removed here.
                     MayActAsClientIds = null
                 }
             }
@@ -202,12 +276,16 @@ internal sealed class AgentHostClientProvisioningService(
         {
             case CreateIdentityDataResult.Success:
                 return;
-            case CreateIdentityDataResult.SuccessIdentityDataSeedPending:
-                // The client exists, only the role seed is missing: the next deploy assigns the role.
-                Logger.Warn(
-                    "[{TenantId}] Host client '{ClientId}' was written ({Action}), but the tenant's role seed is not in place yet; the role is assigned on the next deploy",
-                    tenantId, clientId, action);
+            case CreateIdentityDataResult.SuccessIdentityDataSeedPending when assignedRoleNames is null:
+                // A revoke assigns no role: the client lost its grant types and scopes, the seed does not matter.
                 return;
+            case CreateIdentityDataResult.SuccessIdentityDataSeedPending:
+                // The client was written without its role. A host client is never handed out without the only role
+                // it may have: the deploy is refused, the new secret is dropped unseen, so no pod can use the client.
+                throw new AgentHostClientProvisioningException(
+                    $"[{tenantId}] The identity service wrote the host client '{clientId}' without role " +
+                    $"'{ReporterRoleName}' (the tenant's role seed is still pending), so it is not handed out. " +
+                    "Deploy again once the identity data of the tenant is complete.");
             default:
                 throw new AgentHostClientProvisioningException(
                     $"[{tenantId}] The identity service refused to {action} the host client '{clientId}': " +

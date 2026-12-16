@@ -375,7 +375,7 @@ internal class OperatorConnectionManager(
         }
     }
 
-    public async Task NotifyWorkloadDeployedAsync(WorkloadDeployedDto workload)
+    public async Task<WorkloadDeployNotificationOutcome> NotifyWorkloadDeployedAsync(WorkloadDeployedDto workload)
     {
         // Track regardless of whether any operator is connected. Stored DTO is
         // the minimal undeploy payload so the cascade can use it as-is.
@@ -410,7 +410,7 @@ internal class OperatorConnectionManager(
             Logger.Warn(
                 "No operator currently owns deployment site rtId {DeploymentSiteRtId} for tenant '{TenantId}'; queueing workload-deployed notification for '{WorkloadName}' until the deploymentSite is registered",
                 workload.DeploymentSiteRtId, workload.TenantId, workload.WorkloadName);
-            return;
+            return WorkloadDeployNotificationOutcome.Queued;
         }
 
         // A kind an owner did not declare is never sent to it: an operator that pre-dates the kind would deploy it under
@@ -426,7 +426,7 @@ internal class OperatorConnectionManager(
             targetConnections = targetConnections.Except(unsupported).ToArray();
             if (targetConnections.Count == 0)
             {
-                return;
+                return WorkloadDeployNotificationOutcome.NotSent;
             }
         }
 
@@ -435,12 +435,14 @@ internal class OperatorConnectionManager(
             targetConnections.Count, workload.TenantId, workload.DeploymentSiteRtId,
             workload.WorkloadName, workload.WorkloadRtId, workload.ChartName, workload.ChartVersion);
 
+        var sent = 0;
         foreach (var connectionId in targetConnections)
         {
             try
             {
                 await hubContext.Clients.Client(connectionId)
                     .SendAsync(nameof(IOperatorHubCallbacks.WorkloadDeployedAsync), workload);
+                sent++;
             }
             catch (Exception ex)
             {
@@ -449,6 +451,8 @@ internal class OperatorConnectionManager(
                     connectionId, workload.TenantId, workload.DeploymentSiteRtId, workload.WorkloadName);
             }
         }
+
+        return sent > 0 ? WorkloadDeployNotificationOutcome.Sent : WorkloadDeployNotificationOutcome.NotSent;
     }
 
     public async Task NotifyPreUpdateTenantAsync(string tenantId)

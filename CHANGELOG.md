@@ -16,8 +16,15 @@
   type, no scope, unknown secret; fail closed); a site undeploy revokes it best effort. A deploy into a tenant without
   the role `AgentSessionReporter` (AI services not enabled) is refused before any client is written ("Enable AI
   services in the tenant first"); a reconciliation writes the refusal as Error. A deploy queued for a site no operator
-  owns keeps the secret only in the controller's process memory, never in a database or the bus. Known limitations:
-  revoked, not deleted; roles sync additively.
+  owns keeps the secret only in the controller's process memory, never in a database or the bus. Deploy, undeploy and
+  the chart version write of one workload are serialised in the controller process, so two deploys cannot rotate twice
+  and arrive in the opposite order. A deploy whose event reaches no operator after the rotation (owner changed, send
+  failed) is reported as Error, not Pending. A site undeploy also revokes agent hosts it knows only from the
+  repository (deployed before a controller restart). A deleted agent host's client is revoked on the next tenant load
+  or site registration (no delete hook in the controller). An identity answer `SuccessIdentityDataSeedPending` (client
+  without its role) and a failed `HostClientId` write are refusals. Known limitations: revoked, not deleted; roles and
+  MayActAs edges sync additively; an operator-side refusal after the rotation breaks the running pod until the next
+  successful deploy (keeping the old secret valid needs identity changes).
 - **AB#10626, AB#10627** (Feature AB#8585, security) — System.Communication **4.28.0** adds the optional plain
   `AiConfiguration.BaseUrl` (provider endpoint next to the write-only `ApiKey`) and the type `McpConfiguration`
   (`ServerUrl`, `ServiceAccountConfigurationName`, `AllowCallerDelegation`, `AllowAllTools`, `AllowedToolNames`, the

@@ -4946,6 +4946,30 @@ internal class CommunicationRepository : ICommunicationRepository
     }
 
     /// <inheritdoc />
+    public async Task<IReadOnlyCollection<RtEntity>> GetClientsByIdPrefixAsync(string tenantId, string clientIdPrefix)
+    {
+        var tenantRepository = await _systemContext.FindTenantRepositoryAsync(tenantId);
+
+        using var session = await tenantRepository.GetSessionAsync();
+        try
+        {
+            // Filtered in memory: a tenant holds a few dozen clients, and an ordinal prefix match needs no
+            // pattern escaping.
+            var resultSet = await tenantRepository.GetRtEntitiesByTypeAsync(session,
+                SystemIdentityCkIds.RtCkClientTypeId, RtEntityQueryOptions.Create());
+
+            return resultSet.Items
+                .Where(c => c.GetAttributeStringValueOrDefault("ClientId")
+                    ?.StartsWith(clientIdPrefix, StringComparison.Ordinal) ?? false)
+                .ToList();
+        }
+        catch (Exception e)
+        {
+            throw CommunicationRepositoryException.CommonFailedGettingClients(tenantId, e);
+        }
+    }
+
+    /// <inheritdoc />
     public async Task<IReadOnlyCollection<RtPipelineRoleGrant>> GetPipelineRoleGrantsAsync(string tenantId)
     {
         var tenantRepository = await _systemContext.FindTenantRepositoryAsync(tenantId);

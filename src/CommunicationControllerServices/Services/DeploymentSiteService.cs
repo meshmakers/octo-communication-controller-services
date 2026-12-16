@@ -38,6 +38,7 @@ internal class DeploymentSiteService : IDeploymentSiteService
     private readonly IWorkloadHostnameClaimGuard _hostnameClaimGuard;
     private readonly IWorkloadAllowListGuard _allowListGuard;
     private readonly IAgentHostClientProvisioningService _agentHostClientProvisioningService;
+    private readonly WorkloadOperationLock _workloadOperationLock;
 
     /// <summary>
     /// Helm values path carrying the adapter's own OAuth client id (AB#5072). Must stay in lockstep
@@ -75,6 +76,7 @@ internal class DeploymentSiteService : IDeploymentSiteService
     /// <param name="secretDefaultProvisioningService">Projects an Application's SecretDefaults into the tenants it serves</param>
     /// <param name="shutdownState">Lets the offline-reconciliation sweep stop writing once the host is stopping (AB#6418)</param>
     /// <param name="agentHostClientProvisioningService">Rotates an agent host workload's own host client on deploy and revokes it on undeploy (AB#11118)</param>
+    /// <param name="workloadOperationLock">Serialises deploy, undeploy and chart version writes per workload (AB#11118); default: the process-wide instance</param>
     /// <param name="timeProvider">Clock; its start reading is the proof horizon of the offline-reconciliation sweep (AB#7056)</param>
     /// <param name="hostnameClaimGuard">Refuses a deploy whose public hostname another tenant owns or that is reserved for another tenant (AB#10305)</param>
     /// <param name="allowListGuard">Checks the final deploy event against the cluster's allow-list of Helm repositories, image registries and cluster-secret charts</param>
@@ -94,8 +96,10 @@ internal class DeploymentSiteService : IDeploymentSiteService
         IWorkloadHostnameClaimGuard hostnameClaimGuard,
         IWorkloadAllowListGuard allowListGuard,
         IAgentHostClientProvisioningService agentHostClientProvisioningService,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        WorkloadOperationLock? workloadOperationLock = null)
     {
+        _workloadOperationLock = workloadOperationLock ?? WorkloadOperationLock.Shared;
         _startedAt = (timeProvider ?? TimeProvider.System).GetUtcNow();
         _communicationRepository = communicationRepository;
         _deploymentSiteCache = poolCache;
@@ -242,6 +246,9 @@ internal class DeploymentSiteService : IDeploymentSiteService
             _semaphore.Release();
         }
 
+        // AB#11118: a tenant load is the other point where host clients of deleted agent hosts are revoked.
+        await RevokeOrphanedAgentHostClientsAsync(tenantId);
+
         // Outside the semaphore: recompute DeploymentState across all deploymentSites /
         // workloads / pipelines / triggers. This is the catch-all backfill that
         // keeps the DB in sync with the Disabled rules whenever a tenant is
@@ -304,6 +311,14 @@ internal class DeploymentSiteService : IDeploymentSiteService
     /// <inheritdoc />
     public async Task<string?> DeployWorkloadAsync(string tenantId, OctoObjectId workloadRtId,
         bool isReconciliation = false)
+    {
+        // AB#11118: one deploy, undeploy or chart version write per workload at a time (WorkloadOperationLock).
+        using var _ = await _workloadOperationLock.AcquireAsync(tenantId, workloadRtId);
+        return await DeployWorkloadCoreAsync(tenantId, workloadRtId, isReconciliation);
+    }
+
+    private async Task<string?> DeployWorkloadCoreAsync(string tenantId, OctoObjectId workloadRtId,
+        bool isReconciliation)
     {
         Logger.Info("[{TenantId}] Deploying workload '{WorkloadRtId}'", tenantId, workloadRtId);
 
@@ -425,10 +440,13 @@ internal class DeploymentSiteService : IDeploymentSiteService
         // workload's state: the release that runs keeps running, and the caller gets the rule in the message.
         EnsureWorkloadIsOnAllowList(tenantId, workload, built.Dto);
 
-        // AB#11118: the agent host's own host client gets its new secret only here, after every check that can refuse
-        // the deploy (Helm fields, kind, allow-list): a refused deploy leaves the running pod's secret valid. The
-        // values it adds are host-client and identity paths, never an image path, so the allow-list verdict on the
-        // event above holds for the event sent below.
+        // AB#11118: the agent host's own host client gets its new secret only here, after every controller-side check
+        // that can refuse the deploy (Helm fields, kind, allow-list; the role check inside RotateAsync): a
+        // controller-side refusal keeps the running secret. An operator-side refusal after this point (its allow-list,
+        // the Helm repository, the dry-run) breaks the running pod until the next successful deploy - keeping the old
+        // secret valid until the operator succeeds needs identity changes (known limitation, docs). The values it adds
+        // are host-client and identity paths, never an image path, so the allow-list verdict on the event above holds
+        // for the event sent below.
         // When no operator owns the site, the event with the secret waits in OperatorConnectionManager's in-memory
         // queue until one registers; it is never written to a database or the message bus (see that queue's comment).
         var deployDto = built.Dto;
@@ -437,7 +455,20 @@ internal class DeploymentSiteService : IDeploymentSiteService
             deployDto = await WithAgentHostClientAsync(tenantId, workload, deployDto, isReconciliation);
         }
 
-        await _operatorConnectionManager.NotifyWorkloadDeployedAsync(deployDto);
+        var delivery = await _operatorConnectionManager.NotifyWorkloadDeployedAsync(deployDto);
+        if (workload is RtAgentHostWorkload && delivery == WorkloadDeployNotificationOutcome.NotSent)
+        {
+            // AB#11118: the secret is rotated, the event that carries it was dropped (the owner of the site changed
+            // between the kind check and the send, or every send failed). Neither "Pending" nor success would be
+            // true: the running pod holds a secret that is no longer valid. Error says so until the next deploy.
+            var notDelivered = DeploymentSiteServiceException.AgentHostDeployNotDeliveredMessage(workload.Name,
+                workload.RtId);
+            Logger.Error("[{TenantId}] Deploy of agent host workload '{WorkloadName}' ({WorkloadRtId}) not delivered: {Reason}",
+                tenantId, workload.Name, workload.RtId, notDelivered);
+            await SetWorkloadDeploymentStateAsync(tenantId, workload, RtDeploymentStateEnum.Error, notDelivered);
+            await _eventService.StoreErrorEventAsync(tenantId, notDelivered);
+            throw DeploymentSiteServiceException.AgentHostDeployNotDelivered(tenantId, workload.RtId, workload.Name);
+        }
 
         // AB#7428: an explicit Helm value overrode a typed CPU/memory setting — say so on the entity
         // (LastDeploymentWarning, cleared again by the next conflict-free deploy), in the log and to the caller.
@@ -579,6 +610,9 @@ internal class DeploymentSiteService : IDeploymentSiteService
             return;
         }
 
+        // AB#11118: host clients of agent hosts deleted while their client was valid.
+        await RevokeOrphanedAgentHostClientsAsync(tenantId);
+
         // AB#11118: retry the revoke of host clients an earlier site undeploy left valid. A Pending agent host is
         // re-dispatched below instead: its deploy rotates the client anyway.
         foreach (var workload in workloads.Where(w =>
@@ -586,7 +620,15 @@ internal class DeploymentSiteService : IDeploymentSiteService
         {
             try
             {
-                await RetryAgentHostRevokeAsync(tenantId, workload);
+                // Under the workload's lock and on a fresh read: a deploy that ran since the list was read has
+                // rotated the client and cleared the mark, and its new secret must stay valid.
+                using var _ = await _workloadOperationLock.AcquireAsync(tenantId, workload.RtId);
+                var current = await _communicationRepository.GetWorkloadByRtIdAsync(tenantId, workload.RtId);
+                if (current != null && current.DeploymentState != RtDeploymentStateEnum.Pending &&
+                    HasUnrevokedHostClient(current))
+                {
+                    await RetryAgentHostRevokeAsync(tenantId, current);
+                }
             }
             catch (Exception e)
             {
@@ -913,6 +955,13 @@ internal class DeploymentSiteService : IDeploymentSiteService
     /// <inheritdoc />
     public async Task UndeployWorkloadAsync(string tenantId, OctoObjectId workloadRtId)
     {
+        // AB#11118: never interleaved with a deploy of the same workload (WorkloadOperationLock).
+        using var _ = await _workloadOperationLock.AcquireAsync(tenantId, workloadRtId);
+        await UndeployWorkloadCoreAsync(tenantId, workloadRtId);
+    }
+
+    private async Task UndeployWorkloadCoreAsync(string tenantId, OctoObjectId workloadRtId)
+    {
         Logger.Info("[{TenantId}] Undeploying workload '{WorkloadRtId}'", tenantId, workloadRtId);
 
         var workload = await _communicationRepository.GetWorkloadByRtIdAsync(tenantId, workloadRtId);
@@ -1231,6 +1280,11 @@ internal class DeploymentSiteService : IDeploymentSiteService
             .Where(w => w.DeploymentSiteRtId == poolRtIdString)
             .ToArray();
 
+        // AB#11118: the in-memory tracking forgets every deploy of an earlier controller process, so an agent host
+        // deployed before a controller restart is not in it. Its host client must go with the site all the same: the
+        // repository names every agent host of the site that still holds a client id.
+        await RevokeUntrackedAgentHostClientsAsync(tenantId, deploymentSiteRtId, deploymentSiteName, tracked);
+
         if (tracked.Length == 0)
         {
             return;
@@ -1252,6 +1306,69 @@ internal class DeploymentSiteService : IDeploymentSiteService
                     "[{TenantId}] Failed to undeploy workload '{WorkloadName}' of deploymentSite '{DeploymentSiteName}'",
                     tenantId, workload.WorkloadName, deploymentSiteName);
             }
+        }
+    }
+
+    /// <summary>
+    ///     AB#11118: deleting an <c>AgentHostWorkload</c> entity goes through the asset repository, and the controller
+    ///     has no delete hook or validation that could refuse it. So the host client of a deleted agent host is
+    ///     revoked afterwards, on the next tenant load and the next registration of any of the tenant's sites. Best
+    ///     effort: this runs on those paths and must never fail them.
+    /// </summary>
+    private async Task RevokeOrphanedAgentHostClientsAsync(string tenantId)
+    {
+        try
+        {
+            var revoked = await _agentHostClientProvisioningService.RevokeOrphanedAsync(tenantId);
+            foreach (var clientId in revoked)
+            {
+                await _eventService.StoreWarningEventAsync(tenantId,
+                    $"The host client '{clientId}' was revoked: its agent host workload was deleted.");
+            }
+        }
+        catch (Exception e)
+        {
+            Logger.Warn(
+                "[{TenantId}] Host clients of deleted agent host workloads could not be checked; the next tenant load or site registration retries: {Reason}",
+                tenantId, e.Message);
+        }
+    }
+
+    /// <summary>
+    ///     AB#11118: revokes the host client of every agent host of the site that the repository shows with a client id
+    ///     and that the in-memory tracking does not list (deployed by an earlier controller process). Same rules as for
+    ///     the tracked ones (<see cref="RevokeAgentHostClientBestEffortAsync" />). A repository that cannot be read
+    ///     (tenant delete tears it down in parallel) skips this step with a warning; the tracked workloads are still
+    ///     undeployed.
+    /// </summary>
+    private async Task RevokeUntrackedAgentHostClientsAsync(string tenantId, OctoObjectId deploymentSiteRtId,
+        string deploymentSiteName, IReadOnlyCollection<WorkloadUndeployedDto> tracked)
+    {
+        IReadOnlyCollection<RtDeployableWorkload> workloads;
+        try
+        {
+            workloads = await _communicationRepository.GetWorkloadsForDeploymentSiteAsync(tenantId, deploymentSiteRtId);
+        }
+        catch (Exception e)
+        {
+            Logger.Warn(
+                "[{TenantId}] The agent hosts of deploymentSite '{DeploymentSiteName}' could not be read from the repository; only the host clients of tracked workloads are revoked: {Reason}",
+                tenantId, deploymentSiteName, e.Message);
+            return;
+        }
+
+        var trackedRtIds = tracked.Select(w => w.WorkloadRtId).ToHashSet(StringComparer.Ordinal);
+        foreach (var workload in workloads.OfType<RtAgentHostWorkload>()
+                     .Where(w => !string.IsNullOrEmpty(w.HostClientId) && !trackedRtIds.Contains(w.RtId.ToString())))
+        {
+            await RevokeAgentHostClientBestEffortAsync(tenantId, new WorkloadUndeployedDto
+            {
+                TenantId = tenantId,
+                DeploymentSiteRtId = deploymentSiteRtId.ToString(),
+                WorkloadRtId = workload.RtId.ToString(),
+                WorkloadName = workload.Name ?? string.Empty,
+                WorkloadType = WorkloadTypeDto.AgentHost
+            }, deploymentSiteName);
         }
     }
 
@@ -1280,6 +1397,8 @@ internal class DeploymentSiteService : IDeploymentSiteService
 
         try
         {
+            // Under the workload's lock, so a deploy running right now cannot hand out a secret after this revoke.
+            using var _ = await _workloadOperationLock.AcquireAsync(tenantId, workloadRtId);
             await _agentHostClientProvisioningService.RevokeAsync(tenantId, workloadRtId);
             return;
         }

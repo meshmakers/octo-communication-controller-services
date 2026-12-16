@@ -3,6 +3,7 @@ using Meshmakers.Octo.Backend.CommunicationControllerServices.Repository;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
 using Meshmakers.Octo.Common.DistributionEventHub.Services;
 using Meshmakers.Octo.ConstructionKit.Contracts;
+using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.System.Communication.v4;
 using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
@@ -227,7 +228,8 @@ internal class AgentHostClientProvisioningServiceTests
         try
         {
             ArrangeIdentity(CreateIdentityDataResult.SuccessIdentityDataSeedPending);
-            await _sut.RotateAsync(TenantId, WorkloadRtId);
+            var refusal = await Assert.ThrowsAsync<AgentHostClientProvisioningException>(() =>
+                _sut.RotateAsync(TenantId, WorkloadRtId));
             await _sut.RevokeAsync(TenantId, WorkloadRtId);
 
             var secrets = SentClients().Select(c => c.ClientSecret!).ToList();
@@ -235,10 +237,117 @@ internal class AgentHostClientProvisioningServiceTests
             await Assert.That(memoryTarget.Logs.Count).IsGreaterThan(0);
             await Assert.That(memoryTarget.Logs.Any(l => secrets.Any(s => l.Contains(s, StringComparison.Ordinal))))
                 .IsFalse();
+            await Assert.That(secrets.Any(s => refusal!.Message.Contains(s, StringComparison.Ordinal))).IsFalse();
         }
         finally
         {
             NLog.LogManager.Configuration = previousConfiguration;
         }
+    }
+
+    [Test]
+    public async Task AbuseCase_SeedPendingOnRotate_IsARefusal_NoClientHandedOutWithoutTheRole()
+    {
+        ArrangeIdentity(CreateIdentityDataResult.SuccessIdentityDataSeedPending);
+
+        var e = await Assert.ThrowsAsync<AgentHostClientProvisioningException>(() =>
+            _sut.RotateAsync(TenantId, WorkloadRtId));
+
+        using var _ = Assert.Multiple();
+        await Assert.That(e!.Message).Contains("without role 'AgentSessionReporter'");
+        await _repository.DidNotReceive().SetAgentHostWorkloadHostClientIdAsync(Arg.Any<string>(),
+            Arg.Any<OctoObjectId>(), Arg.Any<string?>());
+    }
+
+    [Test]
+    public async Task SeedPendingOnRevoke_IsStillARevoke()
+    {
+        ArrangeIdentity(CreateIdentityDataResult.SuccessIdentityDataSeedPending);
+
+        await _sut.RevokeAsync(TenantId, WorkloadRtId);
+
+        await _repository.Received(1).SetAgentHostWorkloadHostClientIdAsync(TenantId, WorkloadRtId, null);
+    }
+
+    [Test]
+    public async Task Rotate_HostClientIdWriteFails_IsReportedAsAProvisioningRefusalWithoutTheSecret()
+    {
+        _repository.SetAgentHostWorkloadHostClientIdAsync(TenantId, WorkloadRtId, Arg.Any<string?>())
+            .ThrowsAsync(new InvalidOperationException("mongo down"));
+
+        var e = await Assert.ThrowsAsync<AgentHostClientProvisioningException>(() =>
+            _sut.RotateAsync(TenantId, WorkloadRtId));
+
+        var secret = SentClients().Single().ClientSecret!;
+        using var _ = Assert.Multiple();
+        await Assert.That(e!.Message).Contains("could not be written on agent host workload");
+        await Assert.That(e.Message.Contains(secret, StringComparison.Ordinal)).IsFalse();
+        await Assert.That(e.InnerException).IsTypeOf<InvalidOperationException>();
+    }
+
+    [Test]
+    public async Task Revoke_HostClientIdWriteFails_IsReportedAsAProvisioningRefusal()
+    {
+        _repository.SetAgentHostWorkloadHostClientIdAsync(TenantId, WorkloadRtId, null)
+            .ThrowsAsync(new InvalidOperationException("mongo down"));
+
+        var e = await Assert.ThrowsAsync<AgentHostClientProvisioningException>(() =>
+            _sut.RevokeAsync(TenantId, WorkloadRtId));
+
+        await Assert.That(e!.Message).Contains("was revoked in identity");
+    }
+
+    private static RtEntity Client(string clientId, params string[] grantTypes)
+    {
+        var client = new RtEntity { RtId = OctoObjectId.GenerateNewId() };
+        client.SetAttributeValue("ClientId", AttributeValueTypesDto.String, clientId);
+        client.SetAttributeValue("AllowedGrantTypes", AttributeValueTypesDto.StringArray, grantTypes.ToList());
+        return client;
+    }
+
+    [Test]
+    public async Task RevokeOrphaned_RevokesOnlyValidClientsOfDeletedAgentHosts()
+    {
+        var deleted = OctoObjectId.GenerateNewId();
+        var existing = OctoObjectId.GenerateNewId();
+        var alreadyRevoked = OctoObjectId.GenerateNewId();
+        _repository.GetClientsByIdPrefixAsync(TenantId, "octo-agent-host-workload-").Returns([
+            Client($"octo-agent-host-workload-{deleted}", "client_credentials"),
+            Client($"octo-agent-host-workload-{existing}", "client_credentials"),
+            Client($"octo-agent-host-workload-{alreadyRevoked}"),
+            Client("octo-agent-host-workload-not-an-id", "client_credentials")
+        ]);
+        _repository.GetWorkloadByRtIdAsync(TenantId, deleted).Returns((RtDeployableWorkload?)null);
+        _repository.GetWorkloadByRtIdAsync(TenantId, existing).Returns(new RtAgentHostWorkload { RtId = existing });
+
+        var revoked = await _sut.RevokeOrphanedAsync(TenantId);
+
+        var sent = SentClients();
+        using var _ = Assert.Multiple();
+        await Assert.That(revoked).IsEquivalentTo(new[] { $"octo-agent-host-workload-{deleted}" });
+        await Assert.That(sent.Count).IsEqualTo(1);
+        await Assert.That(sent[0].ClientId).IsEqualTo($"octo-agent-host-workload-{deleted}");
+        await Assert.That(sent[0].AllowedGrantTypes).IsEmpty();
+        await Assert.That(sent[0].AllowedScopes).IsEmpty();
+        await Assert.That(sent[0].AssignedRoleNames).IsNull();
+        await _repository.DidNotReceive().SetAgentHostWorkloadHostClientIdAsync(Arg.Any<string>(),
+            Arg.Any<OctoObjectId>(), Arg.Any<string?>());
+    }
+
+    [Test]
+    public async Task AbuseCase_RevokeOrphaned_AFailedWorkloadReadIsNoOrphan()
+    {
+        // A tenant that reloads its CK cache must not look like a tenant without agent hosts.
+        var live = OctoObjectId.GenerateNewId();
+        _repository.GetClientsByIdPrefixAsync(TenantId, "octo-agent-host-workload-").Returns([
+            Client($"octo-agent-host-workload-{live}", "client_credentials")
+        ]);
+        _repository.GetWorkloadByRtIdAsync(TenantId, live).ThrowsAsync(new InvalidOperationException("reloading"));
+
+        var revoked = await _sut.RevokeOrphanedAsync(TenantId);
+
+        using var _ = Assert.Multiple();
+        await Assert.That(revoked).IsEmpty();
+        await Assert.That(SentClients()).IsEmpty();
     }
 }

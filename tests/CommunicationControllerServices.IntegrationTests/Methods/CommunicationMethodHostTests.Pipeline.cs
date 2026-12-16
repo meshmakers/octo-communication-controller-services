@@ -408,6 +408,25 @@ public sealed partial class CommunicationMethodHostTests
     }
 
     [Fact]
+    public async Task SetChartVersion_WaitsForARunningDeployOrUndeployOfTheWorkload()
+    {
+        // AB#11118: the chart version write is serialised with deploy and undeploy of the same workload.
+        var workloadRtId = ArrangeWorkload();
+        _repository.UpdateWorkloadChartVersionAsync(TenantId, workloadRtId, "3.1.0").Returns("1.0.0");
+
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var held = await WorkloadOperationLock.Shared.AcquireAsync(TenantId, workloadRtId, cancellationToken);
+        var method = InvokeAsync(SystemCommunicationCkIds.DeployableWorkloadSetChartVersionMethodId,
+            workloadRtId.ToString(), new { chartVersion = "3.1.0" });
+        await Task.Delay(300, cancellationToken);
+        await _repository.DidNotReceive().UpdateWorkloadChartVersionAsync(TenantId, workloadRtId, "3.1.0");
+
+        held.Dispose();
+        (await method.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken)).Success.Should().BeTrue();
+        await _repository.Received(1).UpdateWorkloadChartVersionAsync(TenantId, workloadRtId, "3.1.0");
+    }
+
+    [Fact]
     public async Task SetChartVersion_AFailedWrite_IsTheDeclaredError_NotTargetNotFound()
     {
         var workloadRtId = ArrangeWorkload();

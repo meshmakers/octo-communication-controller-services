@@ -135,6 +135,21 @@ internal class DeploymentSiteServiceException : Exception
             $"client could not be provisioned, so nothing was sent to the operator. {reason}");
     }
 
+    /// <summary>AB#11118: the deploy text of <see cref="AgentHostDeployNotDelivered" />, also written as the workload's Error message.</summary>
+    internal static string AgentHostDeployNotDeliveredMessage(string? workloadName, OctoObjectId workloadRtId) =>
+        $"The host client of agent host workload '{workloadName ?? workloadRtId.ToString()}' got a new secret, but no " +
+        "operator received the deploy: the operator that owns the deploymentSite changed and does not run agent " +
+        "hosts, or the send failed. The running release still holds the replaced secret, which is no longer valid. " +
+        "Deploy the workload again once an operator that runs agent hosts owns the site.";
+
+    internal static Exception AgentHostDeployNotDelivered(string tenantId, OctoObjectId workloadRtId,
+        string? workloadName)
+    {
+        return new DeploymentSiteServiceException(
+            $"[{tenantId}] Deploy of agent host workload '{workloadName ?? workloadRtId.ToString()}' failed. " +
+            AgentHostDeployNotDeliveredMessage(workloadName, workloadRtId));
+    }
+
     internal static Exception AgentHostClientNotRevoked(string tenantId, OctoObjectId workloadRtId,
         string? workloadName, string reason)
     {
