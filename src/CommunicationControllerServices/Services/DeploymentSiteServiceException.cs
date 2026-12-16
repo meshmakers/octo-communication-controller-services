@@ -127,6 +127,23 @@ internal class DeploymentSiteServiceException : Exception
             "workload kind the Communication Operator knows, so it is never deployed (in particular not as an adapter).");
     }
 
+    internal static Exception AgentHostClientNotProvisioned(string tenantId, OctoObjectId workloadRtId,
+        string? workloadName, string reason)
+    {
+        return new DeploymentSiteServiceException(
+            $"[{tenantId}] Cannot deploy agent host workload '{workloadName ?? workloadRtId.ToString()}': its host " +
+            $"client could not be provisioned, so nothing was sent to the operator. {reason}");
+    }
+
+    internal static Exception AgentHostClientNotRevoked(string tenantId, OctoObjectId workloadRtId,
+        string? workloadName, string reason)
+    {
+        return new DeploymentSiteServiceException(
+            $"[{tenantId}] Cannot undeploy agent host workload '{workloadName ?? workloadRtId.ToString()}': its host " +
+            $"client could not be revoked, so the workload keeps running. Try again once the identity service " +
+            $"answers. {reason}");
+    }
+
     internal static Exception WorkloadKindNotSupportedBySite(string tenantId, OctoObjectId workloadRtId,
         string? workloadName, string refusal)
     {

@@ -9,6 +9,12 @@
   a deploy of a kind the site's operator did not declare is refused with a message (a reconciliation writes it as
   Error), and neither the live send nor the replay of queued notifications sends it. `ReceivesClusterSecrets` is forced
   off for agent hosts. Deployment state, warnings, lifecycle writes and operator reports cover the new type.
+  Every deploy of an agent host rotates its own host client `octo-agent-host-workload-<rtId>` (client_credentials,
+  `octo_api`, role `AgentSessionReporter`, no MayActAs) after every check that can refuse it, sends id and secret only
+  secret-flagged (`secrets.hostClientId`, `secrets.hostClientSecret`) plus `agentHost.tenantId`, `agentHost.hostId`
+  and `agentHost.kind`, and stores only the client id in `HostClientId`. Undeploy revokes the client first (no grant
+  type, no scope, unknown secret; fail closed); a site undeploy revokes it best effort. Known limitations: revoked, not
+  deleted; roles sync additively.
 - **AB#10626, AB#10627** (Feature AB#8585, security) — System.Communication **4.28.0** adds the optional plain
   `AiConfiguration.BaseUrl` (provider endpoint next to the write-only `ApiKey`) and the type `McpConfiguration`
   (`ServerUrl`, `ServiceAccountConfigurationName`, `AllowCallerDelegation`, `AllowAllTools`, `AllowedToolNames`, the

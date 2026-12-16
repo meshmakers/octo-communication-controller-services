@@ -58,6 +58,10 @@ internal abstract class PoolServiceTestsBase
     protected readonly WorkloadAllowListOptions AllowList = new();
 
     protected readonly IWorkloadAllowListGuard AllowListGuard;
+
+    /// <summary>AB#11118: the host client of an agent host workload.</summary>
+    protected readonly IAgentHostClientProvisioningService AgentHostClientProvisioning =
+        Substitute.For<IAgentHostClientProvisioningService>();
     protected readonly IDeploymentSiteCachePublish PoolCachePublish;
     protected readonly DeploymentSiteTenant DeploymentSiteTenant;
     protected readonly DeploymentSiteService DeploymentSiteService;
@@ -150,7 +154,8 @@ internal abstract class PoolServiceTestsBase
             SecretDefaultProvisioningService,
             ShutdownState,
             HostnameClaimGuard,
-            AllowListGuard);
+            AllowListGuard,
+            AgentHostClientProvisioning);
     }
 
     [SuppressMessage("Non-substitutable member", "NS1004:Argument matcher used with a non-virtual member of a class.")]

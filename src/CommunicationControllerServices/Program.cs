@@ -122,6 +122,8 @@ try
         .AddSingleton<IPipelineServiceAccountProvisioningService, PipelineServiceAccountProvisioningService>();
     builder.Services
         .AddSingleton<IServiceAccountImpersonationSwitchService, ServiceAccountImpersonationSwitchService>();
+    // AB#11118 - the per-workload host client of an agent host workload: rotated on deploy, revoked on undeploy.
+    builder.Services.AddSingleton<IAgentHostClientProvisioningService, AgentHostClientProvisioningService>();
 
     // AB#5271 - keeps each borrowing tenant's LentAdapterPool mirrors in step with what its
     // ancestors and siblings lend it. Singleton and stateless, next to the service-account

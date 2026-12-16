@@ -314,6 +314,29 @@ it with the message. `NotifyWorkloadDeployedAsync` skips undeclared owners as a 
 receives `ReceivesClusterSecrets` (forced off like for an adapter pool; the operator gives it only the trust anchor).
 Tests: `Hubs/OperatorConnectionManagerTests` (workload kinds section), `Services/WorkloadWireMappingTests`.
 
+**Agent host host client (AB#11118).** An `AgentHostWorkload` runs only with its own host client
+`octo-agent-host-workload-<rtId>` (client_credentials, scope `octo_api`, role `AgentSessionReporter`, nobody may act as
+it), written over the identity bus by `AgentHostClientProvisioningService`.
+
+- *Deploy* (explicit and reconciliation): the client gets a new secret on every dispatch, but only after every check
+  that can refuse it (Helm fields, workload kind, allow-list), so a refused deploy leaves the running pod's secret
+  valid. The deploy event then carries `secrets.hostClientId` and `secrets.hostClientSecret` secret-flagged (operator
+  Secret tier, `{release}-octo-secrets`; the chart mounts them as a file, never as an environment variable) and
+  `agentHost.tenantId`, `agentHost.hostId` (= rtId) and `agentHost.kind` (`Container`) as plain values. A value of the
+  entity on one of these five paths is dropped with a warning. The client id (never the secret) is stored in the
+  MethodOnly attribute `HostClientId`; the AI service checks it at the host's enrolment. When the identity service
+  does not answer or refuses, nothing is sent: an explicit deploy gets the error, a reconciliation writes Error.
+- *Undeploy*: the client is revoked before the release is removed (a new secret nobody knows, no grant type, no scope,
+  `HostClientId` cleared). Fail closed: when the revoke fails, nothing is undeployed and the caller retries. A site
+  undeploy revokes the client of every agent host it takes down; a failed revoke there is an Error event naming the
+  client, the site undeploy goes on.
+- *Scale* (0 or 1, the lifecycle verb) does not touch the client.
+
+Known limitations: the client is revoked, not deleted (the identity bus has no delete command); roles sync additively
+outside the `octo-pipeline-sa-` prefix, so a role an administrator added to the client by hand stays until removed by
+hand. The secret never reaches a log line, an event, the state message or an exception text.
+Tests: `Services/AgentHostClientProvisioningServiceTests`, `Services/DeploymentSiteServiceTests/AgentHostWorkloadDeploymentTests`.
+
 **Operator-mode enforcement at registration.** `IOperatorHub.RegisterOperatorAsync(bool? autoManageDeploymentSites)`
 carries the calling operator's mode (true = central / Cloud-only,
 false = edge / Edge-only, null = legacy build pre-dating the

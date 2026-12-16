@@ -1,0 +1,355 @@
+using Meshmakers.Octo.Backend.CommunicationControllerServices.Hubs;
+using Meshmakers.Octo.Backend.CommunicationControllerServices.Options;
+using Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
+using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
+using Meshmakers.Octo.ConstructionKit.Contracts;
+using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.System.Communication.v4;
+using Meshmakers.Octo.Runtime.Contracts;
+using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
+using NSubstitute;
+using NSubstitute.ExceptionExtensions;
+
+namespace Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Services.DeploymentSiteServiceTests;
+
+/// <summary>
+///     AB#11118: an agent host workload runs only with its own host client. The controller rotates the client on every
+///     deploy that passed every check, never on a refused one (a refusal must not invalidate the running pod's
+///     secret), puts id and secret only secret-flagged on the deploy event, revokes the client on undeploy and never
+///     lets the secret reach a log, an event, a state message or an exception text.
+/// </summary>
+/// <remarks>The chart paths are asserted as literals: they are the contract with the agent host chart (AB#11119).</remarks>
+internal class AgentHostWorkloadDeploymentTests : PoolServiceTestsBase
+{
+    private const string Secret = "agent-host-plaintext-secret-value-0123456789";
+    private const string Refusal = "the operator of deploymentSite 'cloud-site' did not declare the workload kind AgentHost";
+
+    private readonly RtDeploymentSite _site = new()
+    {
+        RtId = OctoObjectId.GenerateNewId(),
+        CkTypeId = SystemCommunicationCkIds.RtCkDeploymentSiteTypeId,
+        Name = "cloud-site",
+        Environment = RtEnvironmentEnum.Cloud
+    };
+
+    private RtAgentHostWorkload ArrangeAgentHost(string? chartName = "octo-agent-host")
+    {
+        var workload = new RtAgentHostWorkload
+        {
+            RtId = OctoObjectId.GenerateNewId(),
+            CkTypeId = SystemCommunicationCkIds.RtCkAgentHostWorkloadTypeId,
+            Name = "agents",
+            ChartName = chartName,
+            ChartVersion = "0.1.0",
+            DeploymentState = RtDeploymentStateEnum.Deployed
+        };
+
+        CommunicationRepository.GetWorkloadByRtIdAsync(TenantId, workload.RtId).Returns(workload);
+        CommunicationRepository.GetDeploymentSiteForWorkloadAsync(TenantId, workload.RtId).Returns(_site);
+        CommunicationRepository.GetHelmRepositoryForWorkloadAsync(TenantId, workload.RtId)
+            .Returns(new RtHelmRepositoryConfiguration
+            {
+                RtId = OctoObjectId.GenerateNewId(),
+                CkTypeId = SystemCommunicationCkIds.RtCkHelmRepositoryConfigurationTypeId,
+                RepositoryUrl = "https://meshmakers.github.io/charts"
+            });
+        OperatorConnectionManager.GetWorkloadTypeRefusal(TenantId, _site.RtId.ToString(), WorkloadTypeDto.AgentHost)
+            .Returns((string?)null);
+        AgentHostClientProvisioning.RotateAsync(TenantId, workload.RtId)
+            .Returns(new AgentHostClientCredentials(AgentHostClientProvisioningService.ClientIdFor(workload.RtId),
+                Secret));
+        return workload;
+    }
+
+    private WorkloadDeployedDto SentDeploy()
+    {
+        return (WorkloadDeployedDto)OperatorConnectionManager.ReceivedCalls()
+            .Single(c => c.GetMethodInfo().Name == nameof(IOperatorConnectionManager.NotifyWorkloadDeployedAsync))
+            .GetArguments()[0]!;
+    }
+
+    private async Task AssertNothingRotatedOrSent()
+    {
+        await AgentHostClientProvisioning.DidNotReceive().RotateAsync(Arg.Any<string>(), Arg.Any<OctoObjectId>());
+        await OperatorConnectionManager.DidNotReceive().NotifyWorkloadDeployedAsync(Arg.Any<WorkloadDeployedDto>());
+    }
+
+    private Task ReceivedAgentHostState(RtDeploymentStateEnum state, string? message) =>
+        CommunicationRepository.Received(1).SetAgentHostWorkloadDeploymentStateAsync(TenantId,
+            Arg.Any<RtEntityId>(), state, message);
+
+    [Test]
+    public async Task Deploy_RotatesTheClientAndSendsItOnlySecretFlagged_WithTheIdentityValues()
+    {
+        var workload = ArrangeAgentHost();
+
+        await DeploymentSiteService.DeployWorkloadAsync(TenantId, workload.RtId);
+
+        var dto = SentDeploy();
+        var values = dto.Values.ToDictionary(v => v.Path);
+        using var _ = Assert.Multiple();
+        await Assert.That(dto.WorkloadType).IsEqualTo(WorkloadTypeDto.AgentHost);
+        await Assert.That(values["secrets.hostClientId"].Value)
+            .IsEqualTo($"octo-agent-host-workload-{workload.RtId}");
+        await Assert.That(values["secrets.hostClientId"].IsSecret).IsTrue();
+        await Assert.That(values["secrets.hostClientSecret"].Value).IsEqualTo(Secret);
+        await Assert.That(values["secrets.hostClientSecret"].IsSecret).IsTrue();
+        await Assert.That(values["agentHost.tenantId"].Value).IsEqualTo(TenantId);
+        await Assert.That(values["agentHost.hostId"].Value).IsEqualTo(workload.RtId.ToString());
+        await Assert.That(values["agentHost.kind"].Value).IsEqualTo("Container");
+        await AgentHostClientProvisioning.Received(1).RotateAsync(TenantId, workload.RtId);
+        await ReceivedAgentHostState(RtDeploymentStateEnum.Pending, null);
+    }
+
+    [Test]
+    public async Task Redeploy_RotatesAgain()
+    {
+        var workload = ArrangeAgentHost();
+
+        await DeploymentSiteService.DeployWorkloadAsync(TenantId, workload.RtId);
+        await DeploymentSiteService.DeployWorkloadAsync(TenantId, workload.RtId, isReconciliation: true);
+
+        await AgentHostClientProvisioning.Received(2).RotateAsync(TenantId, workload.RtId);
+    }
+
+    [Test]
+    public async Task AbuseCase_EntityValuesOnTheReservedPaths_AreDropped()
+    {
+        var workload = ArrangeAgentHost();
+        workload.Values = new AttributeRecordValueList<RtValueOverrideRecord>
+        {
+            new() { Path = "secrets.hostClientId", Value = "octo-pipeline-sa-foreign", IsSecret = true },
+            new() { Path = "Secrets.HostClientSecret ", Value = "foreign-secret", IsSecret = true },
+            new() { Path = "agentHost.hostId", Value = "another-host", IsSecret = false },
+            new() { Path = "agentHost.slotLimit", Value = "4", IsSecret = false }
+        };
+
+        await DeploymentSiteService.DeployWorkloadAsync(TenantId, workload.RtId);
+
+        var values = SentDeploy().Values;
+        using var _ = Assert.Multiple();
+        await Assert.That(values.Count(v => AgentHostWorkloadValues.IsReserved(v.Path))).IsEqualTo(5);
+        await Assert.That(values.Any(v => v.Value is "octo-pipeline-sa-foreign" or "foreign-secret" or "another-host"))
+            .IsFalse();
+        await Assert.That(values.Single(v => v.Path == "agentHost.slotLimit").Value).IsEqualTo("4");
+    }
+
+    [Test]
+    public async Task AbuseCase_ReceivesClusterSecretsOnTheEntity_IsNotSent()
+    {
+        var workload = ArrangeAgentHost();
+        workload.ReceivesClusterSecrets = true;
+
+        await DeploymentSiteService.DeployWorkloadAsync(TenantId, workload.RtId);
+
+        await Assert.That(SentDeploy().ReceivesClusterSecrets).IsFalse();
+    }
+
+    [Test]
+    public async Task Refusal_ExplicitDeployToASiteWithoutTheKind_ThrowsLeavesStateAndClientAlone()
+    {
+        var workload = ArrangeAgentHost();
+        OperatorConnectionManager.GetWorkloadTypeRefusal(TenantId, _site.RtId.ToString(), WorkloadTypeDto.AgentHost)
+            .Returns(Refusal);
+
+        var e = await Assert.ThrowsAsync<DeploymentSiteServiceException>(() =>
+            DeploymentSiteService.DeployWorkloadAsync(TenantId, workload.RtId));
+
+        using var _ = Assert.Multiple();
+        await Assert.That(e!.Message).Contains(Refusal);
+        await AssertNothingRotatedOrSent();
+        await CommunicationRepository.DidNotReceive().SetAgentHostWorkloadDeploymentStateAsync(Arg.Any<string>(),
+            Arg.Any<RtEntityId>(), Arg.Any<RtDeploymentStateEnum>(), Arg.Any<string?>());
+    }
+
+    [Test]
+    public async Task Refusal_ReconciliationToASiteWithoutTheKind_WritesErrorWithoutRotating()
+    {
+        var workload = ArrangeAgentHost();
+        OperatorConnectionManager.GetWorkloadTypeRefusal(TenantId, _site.RtId.ToString(), WorkloadTypeDto.AgentHost)
+            .Returns(Refusal);
+
+        await Assert.ThrowsAsync<DeploymentSiteServiceException>(() =>
+            DeploymentSiteService.DeployWorkloadAsync(TenantId, workload.RtId, isReconciliation: true));
+
+        using var _ = Assert.Multiple();
+        await AssertNothingRotatedOrSent();
+        await ReceivedAgentHostState(RtDeploymentStateEnum.Error, Refusal);
+    }
+
+    [Test]
+    public async Task Refusal_PendingReconcileOfARefusedKind_WritesErrorAndContinues()
+    {
+        var workload = ArrangeAgentHost();
+        workload.DeploymentState = RtDeploymentStateEnum.Pending;
+        CommunicationRepository.GetWorkloadsForDeploymentSiteAsync(TenantId, _site.RtId).Returns([workload]);
+        OperatorConnectionManager.GetWorkloadTypeRefusal(TenantId, _site.RtId.ToString(), WorkloadTypeDto.AgentHost)
+            .Returns(Refusal);
+
+        await DeploymentSiteService.ReconcilePendingWorkloadsAsync(TenantId, _site.RtId);
+
+        using var _ = Assert.Multiple();
+        await AssertNothingRotatedOrSent();
+        await ReceivedAgentHostState(RtDeploymentStateEnum.Error, Refusal);
+    }
+
+    [Test]
+    public async Task Refusal_ByTheAllowList_DoesNotRotate()
+    {
+        var workload = ArrangeAgentHost();
+        AllowList.Mode = WorkloadAllowListMode.Enforce;
+        AllowList.HelmRepositories = ["https://charts.example.com/only-this"];
+
+        await Assert.ThrowsAsync<DeploymentSiteServiceException>(() =>
+            DeploymentSiteService.DeployWorkloadAsync(TenantId, workload.RtId));
+
+        await AssertNothingRotatedOrSent();
+    }
+
+    [Test]
+    public async Task Refusal_ForAMissingChart_DoesNotRotate()
+    {
+        var workload = ArrangeAgentHost(chartName: null);
+
+        await Assert.ThrowsAsync<DeploymentSiteServiceException>(() =>
+            DeploymentSiteService.DeployWorkloadAsync(TenantId, workload.RtId));
+
+        await AssertNothingRotatedOrSent();
+    }
+
+    [Test]
+    public async Task IdentityUnavailable_ExplicitDeploy_ThrowsAndSendsNothing()
+    {
+        var workload = ArrangeAgentHost();
+        AgentHostClientProvisioning.RotateAsync(TenantId, workload.RtId)
+            .ThrowsAsync(new AgentHostClientProvisioningException("identity did not answer"));
+
+        var e = await Assert.ThrowsAsync<DeploymentSiteServiceException>(() =>
+            DeploymentSiteService.DeployWorkloadAsync(TenantId, workload.RtId));
+
+        using var _ = Assert.Multiple();
+        await Assert.That(e!.Message).Contains("identity did not answer");
+        await OperatorConnectionManager.DidNotReceive().NotifyWorkloadDeployedAsync(Arg.Any<WorkloadDeployedDto>());
+        await CommunicationRepository.DidNotReceive().SetAgentHostWorkloadDeploymentStateAsync(Arg.Any<string>(),
+            Arg.Any<RtEntityId>(), Arg.Any<RtDeploymentStateEnum>(), Arg.Any<string?>());
+    }
+
+    [Test]
+    public async Task IdentityUnavailable_Reconciliation_WritesError()
+    {
+        var workload = ArrangeAgentHost();
+        AgentHostClientProvisioning.RotateAsync(TenantId, workload.RtId)
+            .ThrowsAsync(new AgentHostClientProvisioningException("identity did not answer"));
+
+        await Assert.ThrowsAsync<DeploymentSiteServiceException>(() =>
+            DeploymentSiteService.DeployWorkloadAsync(TenantId, workload.RtId, isReconciliation: true));
+
+        await ReceivedAgentHostState(RtDeploymentStateEnum.Error, "identity did not answer");
+    }
+
+    [Test]
+    public async Task Undeploy_RevokesTheClientBeforeTheReleaseGoes()
+    {
+        var workload = ArrangeAgentHost();
+
+        await DeploymentSiteService.UndeployWorkloadAsync(TenantId, workload.RtId);
+
+        using var _ = Assert.Multiple();
+        Received.InOrder(() =>
+        {
+            AgentHostClientProvisioning.RevokeAsync(TenantId, workload.RtId);
+            OperatorConnectionManager.NotifyWorkloadUndeployedAsync(Arg.Is<WorkloadUndeployedDto>(d =>
+                d.WorkloadType == WorkloadTypeDto.AgentHost));
+        });
+        await ReceivedAgentHostState(RtDeploymentStateEnum.Undeployed, null);
+    }
+
+    [Test]
+    public async Task Undeploy_WhenTheRevokeFails_UndeploysNothing()
+    {
+        var workload = ArrangeAgentHost();
+        AgentHostClientProvisioning.RevokeAsync(TenantId, workload.RtId)
+            .ThrowsAsync(new AgentHostClientProvisioningException("identity did not answer"));
+
+        var e = await Assert.ThrowsAsync<DeploymentSiteServiceException>(() =>
+            DeploymentSiteService.UndeployWorkloadAsync(TenantId, workload.RtId));
+
+        using var _ = Assert.Multiple();
+        await Assert.That(e!.Message).Contains("could not be revoked");
+        await OperatorConnectionManager.DidNotReceive().NotifyWorkloadUndeployedAsync(Arg.Any<WorkloadUndeployedDto>());
+        await CommunicationRepository.DidNotReceive().SetAgentHostWorkloadDeploymentStateAsync(Arg.Any<string>(),
+            Arg.Any<RtEntityId>(), Arg.Any<RtDeploymentStateEnum>(), Arg.Any<string?>());
+    }
+
+    [Test]
+    public async Task SiteUndeploy_RevokesAgentHostClients_AndAFailureIsAnErrorEventNotAStop()
+    {
+        var agentHostRtId = OctoObjectId.GenerateNewId();
+        var adapterRtId = OctoObjectId.GenerateNewId();
+        _site.DeploymentState = RtDeploymentStateEnum.Deployed;
+        CommunicationRepository.GetDeploymentSitesAsync(TenantId).Returns([_site]);
+        OperatorConnectionManager.GetDeployedWorkloadsForTenant(TenantId).Returns([
+            new WorkloadUndeployedDto
+            {
+                TenantId = TenantId, DeploymentSiteRtId = _site.RtId.ToString(), WorkloadRtId = agentHostRtId.ToString(),
+                WorkloadName = "agents", WorkloadType = WorkloadTypeDto.AgentHost
+            },
+            new WorkloadUndeployedDto
+            {
+                TenantId = TenantId, DeploymentSiteRtId = _site.RtId.ToString(), WorkloadRtId = adapterRtId.ToString(),
+                WorkloadName = "adapter", WorkloadType = WorkloadTypeDto.Adapter
+            }
+        ]);
+        AgentHostClientProvisioning.RevokeAsync(TenantId, agentHostRtId)
+            .ThrowsAsync(new AgentHostClientProvisioningException("identity did not answer"));
+
+        await DeploymentSiteService.UndeployDeploymentSiteAsync(TenantId, _site.RtId);
+
+        using var _ = Assert.Multiple();
+        await AgentHostClientProvisioning.Received(1).RevokeAsync(TenantId, agentHostRtId);
+        await AgentHostClientProvisioning.DidNotReceive().RevokeAsync(TenantId, adapterRtId);
+        await OperatorConnectionManager.Received(2).NotifyWorkloadUndeployedAsync(Arg.Any<WorkloadUndeployedDto>());
+        await CommunicationEventService.Received(1).StoreErrorEventAsync(TenantId,
+            Arg.Is<string>(m => m.Contains($"octo-agent-host-workload-{agentHostRtId}")), Arg.Any<RtEntityId?>());
+    }
+
+    [Test]
+    [NotInParallel(nameof(NLog.LogManager))]
+    public async Task AbuseCase_TheSecretReachesNoLogEventOrStateMessage()
+    {
+        var memoryTarget = new NLog.Targets.MemoryTarget("agent-host-secret-probe")
+        {
+            Layout = "${message} ${exception:format=tostring}"
+        };
+        var previousConfiguration = NLog.LogManager.Configuration;
+        var probeConfiguration = new NLog.Config.LoggingConfiguration();
+        probeConfiguration.AddRule(NLog.LogLevel.Trace, NLog.LogLevel.Fatal, memoryTarget);
+        NLog.LogManager.Configuration = probeConfiguration;
+        try
+        {
+            var workload = ArrangeAgentHost();
+            workload.Values = new AttributeRecordValueList<RtValueOverrideRecord>
+            {
+                new() { Path = "secrets.hostClientSecret", Value = "x", IsSecret = true }
+            };
+
+            await DeploymentSiteService.DeployWorkloadAsync(TenantId, workload.RtId);
+            await DeploymentSiteService.DeployWorkloadAsync(TenantId, workload.RtId, isReconciliation: true);
+            await DeploymentSiteService.UndeployWorkloadAsync(TenantId, workload.RtId);
+
+            var writtenTexts = CommunicationRepository.ReceivedCalls()
+                .Concat(CommunicationEventService.ReceivedCalls())
+                .SelectMany(c => c.GetArguments())
+                .OfType<string>()
+                .ToList();
+
+            using var _ = Assert.Multiple();
+            await Assert.That(memoryTarget.Logs.Count).IsGreaterThan(0);
+            await Assert.That(memoryTarget.Logs.Any(l => l.Contains(Secret, StringComparison.Ordinal))).IsFalse();
+            await Assert.That(writtenTexts.Any(t => t.Contains(Secret, StringComparison.Ordinal))).IsFalse();
+        }
+        finally
+        {
+            NLog.LogManager.Configuration = previousConfiguration;
+        }
+    }
+}
