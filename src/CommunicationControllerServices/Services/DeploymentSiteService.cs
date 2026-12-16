@@ -429,10 +429,9 @@ internal class DeploymentSiteService : IDeploymentSiteService
             return;
         }
 
-        var enforcedViolations = check.EnforcedViolations;
+        var outcome = check.Enforced ? "refused" : "would be refused in Enforce";
         foreach (var violation in check.Violations)
         {
-            var outcome = enforcedViolations.Contains(violation) ? "refused" : "would be refused in Enforce";
             Logger.Warn(
                 "[{TenantId}] Workload allow-list ({Mode}): workload '{WorkloadName}' ({WorkloadRtId}) {Outcome} - {Rule}: {Detail}",
                 tenantId, check.Mode, workload.Name, workload.RtId.ToString(), outcome, violation.Rule, violation.Detail);
@@ -441,7 +440,7 @@ internal class DeploymentSiteService : IDeploymentSiteService
         if (check.Refused)
         {
             throw DeploymentSiteServiceException.WorkloadNotOnAllowList(tenantId, workload.RtId, workload.Name,
-                enforcedViolations);
+                check.EnforcedViolations);
         }
     }
 

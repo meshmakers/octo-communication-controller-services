@@ -213,4 +213,87 @@ internal class DeployWorkloadAllowListTests : PoolServiceTestsBase
 
         await OperatorConnectionManager.Received(1).NotifyWorkloadDeployedAsync(Arg.Any<WorkloadDeployedDto>());
     }
+
+    [Test]
+    [NotInParallel(nameof(NLog.LogManager))]
+    public async Task Log_AuditWithoutClusterSecrets_SaysWouldBeRefusedInEnforce()
+    {
+        var app = ArrangeApplication(Repo(ForeignUrl, RtHelmRepositoryPurposeEnum.Applications));
+        app.Name = "audit-log-probe";
+
+        var lines = await CaptureAllowListLogLines(app.Name,
+            () => DeploymentSiteService.DeployWorkloadAsync(TenantId, app.RtId));
+
+        using var _ = Assert.Multiple();
+        await Assert.That(lines).IsNotEmpty();
+        await Assert.That(lines.All(line => line.Contains(") would be refused in Enforce - "))).IsTrue();
+    }
+
+    [Test]
+    [NotInParallel(nameof(NLog.LogManager))]
+    public async Task Log_Enforce_SaysRefused()
+    {
+        GivenEnforce();
+        var app = ArrangeApplication(Repo(ForeignUrl, RtHelmRepositoryPurposeEnum.Applications));
+        app.Name = "enforce-log-probe";
+
+        var lines = await CaptureAllowListLogLines(app.Name,
+            async () => await Assert.ThrowsAsync<DeploymentSiteServiceException>(() =>
+                DeploymentSiteService.DeployWorkloadAsync(TenantId, app.RtId)));
+
+        await AssertEveryLineSaysRefused(lines);
+    }
+
+    [Test]
+    [NotInParallel(nameof(NLog.LogManager))]
+    public async Task Log_AuditWithClusterSecrets_SaysRefused()
+    {
+        var app = ArrangeApplication(Repo(ForeignUrl, RtHelmRepositoryPurposeEnum.Applications));
+        app.ReceivesClusterSecrets = true;
+        app.Name = "cluster-secrets-log-probe";
+
+        var lines = await CaptureAllowListLogLines(app.Name,
+            async () => await Assert.ThrowsAsync<DeploymentSiteServiceException>(() =>
+                DeploymentSiteService.DeployWorkloadAsync(TenantId, app.RtId)));
+
+        await AssertEveryLineSaysRefused(lines);
+    }
+
+    private static async Task AssertEveryLineSaysRefused(IReadOnlyList<string> lines)
+    {
+        using var _ = Assert.Multiple();
+        await Assert.That(lines).IsNotEmpty();
+        await Assert.That(lines.All(line => line.Contains(") refused - "))).IsTrue();
+        await Assert.That(lines.Any(line => line.Contains("would be refused"))).IsFalse();
+    }
+
+    private static async Task<IReadOnlyList<string>> CaptureAllowListLogLines(string workloadName, Func<Task> deploy)
+    {
+        var target = new CollectingTarget { Name = "allow-list-log-probe" };
+        var previousConfiguration = NLog.LogManager.Configuration;
+        var probeConfiguration = new NLog.Config.LoggingConfiguration();
+        probeConfiguration.AddRule(NLog.LogLevel.Trace, NLog.LogLevel.Fatal, target);
+        NLog.LogManager.Configuration = probeConfiguration;
+        try
+        {
+            await deploy();
+        }
+        finally
+        {
+            NLog.LogManager.Configuration = previousConfiguration;
+        }
+
+        return target.Messages
+            .Where(message => message.Contains("Workload allow-list") && message.Contains($"'{workloadName}'"))
+            .ToList();
+    }
+
+    private sealed class CollectingTarget : NLog.Targets.TargetWithLayout
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<string> _messages = new();
+
+        public IReadOnlyList<string> Messages => _messages.ToArray();
+
+        protected override void Write(NLog.LogEventInfo logEvent) => _messages.Enqueue(logEvent.FormattedMessage);
+    }
 }

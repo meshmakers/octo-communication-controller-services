@@ -24,18 +24,14 @@ internal sealed record WorkloadAllowListCheck(WorkloadAllowListMode Mode,
     IReadOnlyList<WorkloadAllowListViolation> Violations, bool ReceivesClusterSecrets)
 {
     /// <summary>
-    ///     The violations that refuse the deploy: every violation when the mode is not Audit (any other value, also one
-    ///     outside the enum, enforces) or when the deploy receives the cluster secrets, which no mode relaxes; none in
-    ///     Audit otherwise.
+    ///     True when every violation refuses the deploy: the mode is not Audit (any other value, also one outside the
+    ///     enum, enforces) or the deploy receives the cluster secrets, which no mode relaxes. False in Audit otherwise,
+    ///     where a violation is only logged.
     /// </summary>
-    public IReadOnlyList<WorkloadAllowListViolation> EnforcedViolations
-    {
-        get
-        {
-            var enforcesEveryRule = Mode != WorkloadAllowListMode.Audit || ReceivesClusterSecrets;
-            return enforcesEveryRule ? Violations : [];
-        }
-    }
+    public bool Enforced => Mode != WorkloadAllowListMode.Audit || ReceivesClusterSecrets;
+
+    /// <summary>The violations that refuse the deploy: all of them when <see cref="Enforced" />, none otherwise.</summary>
+    public IReadOnlyList<WorkloadAllowListViolation> EnforcedViolations => Enforced ? Violations : [];
 
     /// <summary>True when the deploy must be refused: it breaks a rule that is enforced in this mode.</summary>
     public bool Refused => EnforcedViolations.Count > 0;

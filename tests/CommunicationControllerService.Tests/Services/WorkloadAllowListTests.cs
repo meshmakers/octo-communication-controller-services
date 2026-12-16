@@ -526,6 +526,24 @@ internal class WorkloadAllowListTests
         await Assert.That(check.Refused).IsTrue();
     }
 
+    [Test]
+    [Arguments(WorkloadAllowListMode.Audit, false, false)]
+    [Arguments(WorkloadAllowListMode.Audit, true, true)]
+    [Arguments(WorkloadAllowListMode.Enforce, false, true)]
+    [Arguments(WorkloadAllowListMode.Enforce, true, true)]
+    [Arguments((WorkloadAllowListMode)2, false, true)]
+    public async Task Check_Enforced_FollowsModeAndClusterSecrets(WorkloadAllowListMode mode,
+        bool receivesClusterSecrets, bool expectedEnforced)
+    {
+        var violation = new WorkloadAllowListViolation(WorkloadAllowList.HelmRepositoriesRule, "foreign repository");
+        var check = new WorkloadAllowListCheck(mode, [violation], receivesClusterSecrets);
+
+        using var _ = Assert.Multiple();
+        await Assert.That(check.Enforced).IsEqualTo(expectedEnforced);
+        await Assert.That(check.Refused).IsEqualTo(expectedEnforced);
+        await Assert.That(check.EnforcedViolations.Count).IsEqualTo(expectedEnforced ? 1 : 0);
+    }
+
     // ---------------------------------------------------------------- normalisation
 
     [Test]
