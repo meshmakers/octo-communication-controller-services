@@ -27,6 +27,9 @@ internal static class SystemIdentityCkIds
     /// <summary>The <c>System.Identity/Role</c> entity type.</summary>
     public static readonly RtCkId<CkTypeId> RtCkRoleTypeId = new("System.Identity/Role");
 
+    /// <summary>The <c>System.Identity/Client</c> entity type (AB#11118: agent host clients of deleted workloads).</summary>
+    public static readonly RtCkId<CkTypeId> RtCkClientTypeId = new("System.Identity/Client");
+
     /// <summary>The DataPolicy → DataPermission edge (origin: policy).</summary>
     public static readonly RtCkId<CkAssociationRoleId> RtCkPolicyPermissionRoleId =
         new("System.Identity/PolicyPermission");

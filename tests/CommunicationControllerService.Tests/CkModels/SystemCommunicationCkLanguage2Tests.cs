@@ -43,8 +43,9 @@ internal class SystemCommunicationCkLanguage2Tests
         // 4.24.0 (AB#9387) the optional trigger selection parameters of PipelineTrigger.DeployAll / UndeployAll,
         // 4.25.0 (AB#10362) the DeploymentState value Paused, 4.26.0 the role WorkloadDeployment on
         // DeployableWorkload.SetChartVersion-1 and Deploy-1, 4.27.0 the type PipelineRoleGrant (blueprint role grants for
-        // pipeline service accounts), 4.28.0 the optional plain AiConfiguration.BaseUrl and the type McpConfiguration.
-        await Assert.That(root.ModelId.ToString()).IsEqualTo("System.Communication-4.28.0");
+        // pipeline service accounts), 4.28.0 the optional plain AiConfiguration.BaseUrl and the type McpConfiguration, 4.29.0
+        // the type AgentHostWorkload with its MethodOnly attribute HostClientId.
+        await Assert.That(root.ModelId.ToString()).IsEqualTo("System.Communication-4.29.0");
         await Assert.That(root.CkLanguage).IsEqualTo(2);
         // The compiler stamps minEngineVersion for a ckLanguage 2 model; the sources never set it. It is the maximum of
         // the model's own features and of its dependencies (CatalogModelResolver). System.Communication itself needs
@@ -80,7 +81,9 @@ internal class SystemCommunicationCkLanguage2Tests
         // 4.27.0
         "PipelineRoleGrant",
         // 4.28.0
-        "McpConfiguration"
+        "McpConfiguration",
+        // 4.29.0
+        "AgentHostWorkload"
     ];
 
     [Test]
@@ -161,9 +164,12 @@ internal class SystemCommunicationCkLanguage2Tests
             .ToList();
         // AB#10273 (4.23.0): DeployedChartVersion is new and MethodOnly from its first version (no tightening of a
         // published attribute): only the controller writes it, so the version MCP records cannot be forged.
+        // 4.29.0: AgentHostWorkload.HostClientId is new and MethodOnly from its first version as well: only the
+        // controller writes it, so a tenant writer cannot point the AI service's enrolment check at another client.
         await Assert.That(tightened).IsEquivalentTo(new[]
         {
-            "SecretDefault.Value:Hidden", "DeployableWorkload.DeployedChartVersion:MethodOnly"
+            "SecretDefault.Value:Hidden", "DeployableWorkload.DeployedChartVersion:MethodOnly",
+            "AgentHostWorkload.HostClientId:MethodOnly"
         });
 
         var sensitive = (root.Attributes ?? []).Where(a => a.SecuritySensitive == true)

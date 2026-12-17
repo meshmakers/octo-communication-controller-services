@@ -230,6 +230,18 @@ public class OperatorHub : Hub, IOperatorHub
     }
 
     /// <inheritdoc />
+    public Task DeclareSupportedWorkloadTypesAsync(IReadOnlyList<WorkloadTypeDto> workloadTypes)
+    {
+        // Narrows or widens only what this connection is sent; it grants nothing else. A connection that claims a kind
+        // it cannot deploy hurts only its own sites, and the operator refuses an unknown kind itself.
+        var declared = workloadTypes ?? [];
+        _connectionManager.SetSupportedWorkloadTypes(Context.ConnectionId, declared);
+        Logger.Info("Operator connection '{ConnectionId}' declared the workload kinds {WorkloadTypes}",
+            Context.ConnectionId, string.Join(", ", declared));
+        return Task.CompletedTask;
+    }
+
+    /// <inheritdoc />
     public async Task ReportDeployedStateAsync(IReadOnlyList<OperatorDeployedDeploymentSiteReportDto> deployedDeploymentSites)
     {
         var operatorMode = _connectionManager.GetOperatorMode(Context.ConnectionId);
@@ -564,6 +576,22 @@ public class OperatorHub : Hub, IOperatorHub
 
                         break;
                     }
+                case RtAgentHostWorkload:
+                    {
+                        var rtEntityId = new RtEntityId(SystemCommunicationCkIds.RtCkAgentHostWorkloadTypeId, workloadRtId);
+                        if (status.Success)
+                        {
+                            await _communicationRepository.SetAgentHostWorkloadDeployedFromReportAsync(
+                                status.TenantId, rtEntityId, installedChartVersion);
+                        }
+                        else
+                        {
+                            await _communicationRepository.SetAgentHostWorkloadDeploymentStateAsync(
+                                status.TenantId, rtEntityId, newState, status.StatusMessage);
+                        }
+
+                        break;
+                    }
                 // 🔴 AB#4924 — before RtAdapter, and present at all. An adapter pool is the third
                 // DeployableWorkload and this switch only ever knew two: its helm release rolled
                 // out, its pod came up, its member registered, and the entity sat at Pending for
@@ -720,6 +748,13 @@ public class OperatorHub : Hub, IOperatorHub
                     {
                         var rtEntityId = new RtEntityId(SystemCommunicationCkIds.RtCkApplicationTypeId, workloadRtId);
                         await _communicationRepository.SetApplicationDeploymentStateAsync(
+                            progress.TenantId, rtEntityId, RtDeploymentStateEnum.Pending, progress.Message);
+                        break;
+                    }
+                case RtAgentHostWorkload:
+                    {
+                        var rtEntityId = new RtEntityId(SystemCommunicationCkIds.RtCkAgentHostWorkloadTypeId, workloadRtId);
+                        await _communicationRepository.SetAgentHostWorkloadDeploymentStateAsync(
                             progress.TenantId, rtEntityId, RtDeploymentStateEnum.Pending, progress.Message);
                         break;
                     }
