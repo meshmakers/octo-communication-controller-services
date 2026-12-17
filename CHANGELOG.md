@@ -5,14 +5,17 @@
 - **Security: cluster secrets only for listed charts and images, in every allow-list mode.** A deploy with
   `ReceivesClusterSecrets` is held to every rule of the workload allow-list (`helmRepositories`, `imageRegistries`,
   `clusterSecretCharts`) in `Audit` as well and refused before the operator is told, so the flag no longer hands the
-  cluster's shared MongoDB and CrateDB credentials and its secret key ring to an unlisted chart or image in any mode.
+  cluster's shared MongoDB and CrateDB credentials and its secret key ring to an unlisted chart, or to an image from an
+  unlisted registry set in the workload's values, in any mode.
   Deploys without the flag keep the mode; which Secrets a workload's pod references is not checked here (see *Not
   covered* in the docs). **Rollout precondition:** before this
   version reaches a cluster, its `services.communication.workloadAllowList` lists every flagged workload's repository
   URL (`helmRepositories`), image registries (`imageRegistries`) and (repository, chart) pair (`clusterSecretCharts`),
-  at least `octo-mesh-adapter` and `octo-eda-adapter`. **After the upgrade:** look for
-  `refused - WorkloadAllowList:` warnings of flagged workloads (and earlier Audit warnings for them), undeploy those
-  releases and rotate the MongoDB, CrateDB and key-ring secrets if one ran. Docs: `docs/helm-workload-deploy.md`.
+  at least `octo-mesh-adapter` and `octo-eda-adapter`. **After the upgrade:** take an
+  inventory of every workload with `ReceivesClusterSecrets` in every tenant, also archived ones and ones that are never
+  redeployed (query and steps in the docs), and compare it with the three lists; undeploy or correct every release
+  outside them and rotate the MongoDB, CrateDB and key-ring secrets if one ran. `refused - WorkloadAllowList:` warnings
+  are only a second source. Docs: `docs/helm-workload-deploy.md`.
 
 - **AB#11118** (Feature AB#11020, in progress) — System.Communication **4.29.0** adds the final type `AgentHostWorkload`
   (a pod that hosts AI agent sessions) with the MethodOnly runtime-state attribute `HostClientId`; additive minor on

@@ -251,11 +251,57 @@ the tenants' `HelmRepositoryConfiguration` with purpose `Adapters`, or of an exp
 deploy, also the reconciliation after a controller restart, is refused; the release that runs keeps running.
 
 **After the upgrade**, a release that received the credentials without being listed keeps running and keeps them: its
-next deploy or reconciliation is only refused. Look for controller warnings
-`Workload allow-list (<mode>): workload '<name>' (<rtId>) refused - WorkloadAllowList:...` of workloads with
-`ReceivesClusterSecrets` (and, from before the upgrade, `would be refused in Enforce` warnings for them), undeploy those
-releases, and when one of them was not the platform's own, rotate the cluster's MongoDB and CrateDB credentials and the
-secret key ring.
+next deploy or reconciliation is only refused, and a release that is never deployed again is never checked. So a
+platform administrator takes an inventory of every workload with the flag:
+
+1. List every tenant of the installation: `octo-cli -c GetTenants --all` in the context of the system tenant (without
+   `--all` only its direct children are returned). Add the system tenant itself.
+2. Run this query against the GraphQL endpoint of each of these tenants. `DeployableWorkload` is the base type, so it
+   returns adapters and applications alike, whatever their deployment state; archived workloads are included because
+   deleting a workload entity does not remove its release. Page on while `hasNextPage` is true. A tenant that cannot be
+   read stays on the list as open.
+
+   ```graphql
+   query ClusterSecretWorkloads($after: String) {
+     runtime {
+       systemCommunicationDeployableWorkload(
+         first: 100
+         after: $after
+         options: { includeArchivedEntities: true }
+         fieldFilter: [{ attributePath: "receivesClusterSecrets", operator: EQUALS, comparisonValue: true }]
+       ) {
+         totalCount
+         pageInfo { hasNextPage endCursor }
+         items {
+           rtId
+           ckTypeId
+           name
+           deploymentState
+           chartName
+           chartVersion
+           valuesYaml
+           values { path isSecret }
+         }
+       }
+     }
+   }
+   ```
+
+3. Compare each workload with the cluster's three lists: its Helm repository (the linked `HelmRepositoryConfiguration`,
+   otherwise the tenant's one for that purpose), its (repository URL, chart name) pair and the images its values set.
+   The query leaves the override values out, because some are secrets: read the value of an override on an image path on
+   the workload itself. Adapter pools and agent hosts never received the credentials, whatever their flag says.
+4. The query shows the workload as it is now, not as it was deployed. Compare it with `helm list` of the namespaces the
+   operator deploys to (release name `<tenantId>-<workload rtId>`, shortened when too long): a release whose workload is
+   missing from the tenant, or was changed after its last deploy, is judged by the chart and images that release runs.
+5. Every release outside the lists is undeployed (with `helm uninstall` when its workload is gone), or corrected to a
+   listed chart and image and deployed again. It could read the shared credentials while it ran, also when it is
+   undeployed by now, so rotate the cluster's MongoDB and CrateDB credentials and the secret key ring.
+
+The controller log is only a second source: warnings
+`Workload allow-list (<mode>): workload '<name>' (<rtId>) refused - WorkloadAllowList:...` of workloads with the flag
+(and, from before the upgrade, `would be refused in Enforce`) name releases to check, but a release that was not
+deployed since the allow-list exists, or whose log has rotated, has none.
 
 `Mode` is `Audit` only while it is unset; any other value than `Audit` or `Enforce` (a typo, `""`, `0`, `false`)
 stops the controller at start with a configuration error, and the guard enforces any mode other than `Audit`. In
@@ -293,8 +339,9 @@ services:
 ```
 
 **Not covered:** images a chart renders from its own defaults or templates, image keys under other names, and objects a
-chart renders into another namespace or at cluster scope. Those need the operator's second gate (`helm template` before
-`helm upgrade`). Nor does the controller check, in any mode, which Kubernetes Secrets a workload's pod references;
+chart renders into another namespace or at cluster scope. Those need the operator's second gate (it checks the manifest
+of a dry run before `helm upgrade`), which refuses only in `Enforce` and only logs in `Audit`, also for a deploy with
+`ReceivesClusterSecrets`. Nor does the controller check, in any mode, which Kubernetes Secrets a workload's pod references;
 closing that takes an operator whose Secret-reference check covers every workload kind, not only agent hosts. Applying
 the list also to edge deployment sites is deliberate (one rule set per
 controller); an edge cluster's repositories go on the list of the controller that serves it.
