@@ -4,9 +4,10 @@
 
 - **Security: cluster secrets only for listed charts and images, in every allow-list mode.** A deploy with
   `ReceivesClusterSecrets` is held to every rule of the workload allow-list (`helmRepositories`, `imageRegistries`,
-  `clusterSecretCharts`) in `Audit` as well and refused before the operator is told, so a tenant writer can no longer
-  hand the cluster's shared MongoDB and CrateDB credentials and its secret key ring to a chart or an image of their own
-  while the cluster runs in `Audit`. Deploys without the flag keep the mode. **Rollout precondition:** before this
+  `clusterSecretCharts`) in `Audit` as well and refused before the operator is told, so the flag no longer hands the
+  cluster's shared MongoDB and CrateDB credentials and its secret key ring to an unlisted chart or image in any mode.
+  Deploys without the flag keep the mode; which Secrets a workload's pod references is not checked here (see *Not
+  covered* in the docs). **Rollout precondition:** before this
   version reaches a cluster, its `services.communication.workloadAllowList` lists every flagged workload's repository
   URL (`helmRepositories`), image registries (`imageRegistries`) and (repository, chart) pair (`clusterSecretCharts`),
   at least `octo-mesh-adapter` and `octo-eda-adapter`. **After the upgrade:** look for

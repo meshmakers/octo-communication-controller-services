@@ -232,8 +232,9 @@ repository entity cannot widen them:
 **A deploy with `ReceivesClusterSecrets` is held to all three rules in every mode, `Audit` included.** The flag hands
 the workload the cluster's shared MongoDB and CrateDB credentials and its secret key ring. A tenant writer
 (`TenantManagement`, `CommunicationManagement`, `WorkloadDeployment`) sets the flag, the chart and the values through
-the API, so only the platform administrator's lists decide which repository, chart and images get them: a listed chart
-with an image from an unlisted registry is refused as well. A deploy without the flag follows the mode. The
+the API, so only the platform administrator's lists decide which repository, chart and images the flag hands them to: a
+listed chart with an image from an unlisted registry is refused as well. A deploy without the flag follows the mode; the
+rule covers the flag only, see **Not covered** below. The
 cluster-secret refusal names the rule, the chart and the Helm value to list it under:
   `WorkloadAllowList:ClusterSecretCharts: 'ReceivesClusterSecrets' is set, but the chart '<chart>' of '<repository>'
   may not receive the cluster's shared data-store credentials; list the pair under
@@ -293,7 +294,9 @@ services:
 
 **Not covered:** images a chart renders from its own defaults or templates, image keys under other names, and objects a
 chart renders into another namespace or at cluster scope. Those need the operator's second gate (`helm template` before
-`helm upgrade`). Applying the list also to edge deployment sites is deliberate (one rule set per
+`helm upgrade`). Nor does the controller check, in any mode, which Kubernetes Secrets a workload's pod references;
+closing that takes an operator whose Secret-reference check covers every workload kind, not only agent hosts. Applying
+the list also to edge deployment sites is deliberate (one rule set per
 controller); an edge cluster's repositories go on the list of the controller that serves it.
 
 **Workload event routing.** `NotifyWorkloadDeployedAsync` and
