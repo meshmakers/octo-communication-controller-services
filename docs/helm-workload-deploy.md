@@ -227,7 +227,7 @@ repository entity cannot widen them:
   keys, anchors, aliases, merge keys or explicit tags other than a string tag (Helm decodes `!!binary` keys), or one
   that cannot be parsed.
 - `ClusterSecretCharts`: `ReceivesClusterSecrets = true` only for a listed (repository URL, chart name) pair; adapter
-  pools stay forced to `false`.
+  pools and agent hosts stay forced to `false`, whatever the entity says, so their deploys follow the mode.
 
 **A deploy with `ReceivesClusterSecrets` is held to all three rules in every mode, `Audit` included.** The flag hands
 the workload the cluster's shared MongoDB and CrateDB credentials and its secret key ring. A tenant writer
