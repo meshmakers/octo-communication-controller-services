@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Security: cluster secrets only for listed charts and images, in every allow-list mode.** A deploy with
+  `ReceivesClusterSecrets` is held to every rule of the workload allow-list (`helmRepositories`, `imageRegistries`,
+  `clusterSecretCharts`) in `Audit` as well and refused before the operator is told, so the flag no longer hands the
+  cluster's shared MongoDB and CrateDB credentials and its secret key ring to an unlisted chart, or to an image from an
+  unlisted registry set in the workload's values, in any mode.
+  Deploys without the flag keep the mode; which Secrets a workload's pod references is not checked here (see *Not
+  covered* in the docs). **Rollout precondition:** before this
+  version reaches a cluster, its `services.communication.workloadAllowList` lists every flagged workload's repository
+  URL (`helmRepositories`), image registries (`imageRegistries`) and (repository, chart) pair (`clusterSecretCharts`),
+  at least `octo-mesh-adapter` and `octo-eda-adapter`. **After the upgrade:** find
+  the releases that already hold the credentials and act on them by the steps under *After the upgrade* in
+  `docs/helm-workload-deploy.md`; the controller log alone misses some.
+
 - **AB#11222** (Feature AB#11219, security; **breaking once a cluster enforces**) — the read endpoints of the tenant
   API (`TenantCommunicationApiReadOnlyPolicy`, e.g. `GET DeploymentSite`) require, besides the scope `octo_api` or
   `octo_api.read_only`, one of the reader roles `CommunicationManagement`, `TenantManagement`, `Development`,

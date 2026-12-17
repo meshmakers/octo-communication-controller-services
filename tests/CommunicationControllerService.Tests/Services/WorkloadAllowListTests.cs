@@ -276,6 +276,111 @@ internal class WorkloadAllowListTests
     }
 
     [Test]
+    [Arguments(WorkloadAllowListMode.Audit)]
+    [Arguments(WorkloadAllowListMode.Enforce)]
+    public async Task Guard_ClusterSecretsForAnUnlistedChart_IsRefusedInEveryMode(WorkloadAllowListMode mode)
+    {
+        var options = Options();
+        options.Mode = mode;
+        var deploy = Deploy(repositoryUrl: Apps, chartName: "tenant-chart", receivesClusterSecrets: true);
+
+        var check = new WorkloadAllowListGuard(() => options).Check(deploy);
+
+        using var _ = Assert.Multiple();
+        await Assert.That(check.Refused).IsTrue();
+        await Assert.That(check.EnforcedViolations.Select(violation => violation.Rule))
+            .IsEquivalentTo([WorkloadAllowList.ClusterSecretChartsRule]);
+    }
+
+    [Test]
+    [Arguments(WorkloadAllowListMode.Audit)]
+    [Arguments(WorkloadAllowListMode.Enforce)]
+    public async Task Guard_ClusterSecretsForAListedChart_PassesInEveryMode(WorkloadAllowListMode mode)
+    {
+        var options = Options();
+        options.Mode = mode;
+        var deploy = Deploy(repositoryUrl: Apps, chartName: "listed-app", receivesClusterSecrets: true);
+
+        var check = new WorkloadAllowListGuard(() => options).Check(deploy);
+
+        await Assert.That(check.Refused).IsFalse();
+    }
+
+    [Test]
+    public async Task Guard_Audit_ForeignRepositoryAndImagesWithClusterSecrets_EnforcesEveryRule()
+    {
+        var options = new WorkloadAllowListOptions();
+        var deploy = Deploy("image:\n  repository: attacker/img\n", repositoryUrl: "https://attacker.example/charts",
+            chartName: "tenant-chart", receivesClusterSecrets: true);
+
+        var check = new WorkloadAllowListGuard(() => options).Check(deploy);
+
+        using var _ = Assert.Multiple();
+        await Assert.That(check.Refused).IsTrue();
+        await Assert.That(check.EnforcedViolations.Select(violation => violation.Rule)).IsEquivalentTo([
+            WorkloadAllowList.HelmRepositoriesRule, WorkloadAllowList.ImageRegistriesRule,
+            WorkloadAllowList.ClusterSecretChartsRule
+        ]);
+    }
+
+    [Test]
+    public async Task Guard_Audit_ListedChartWithForeignImageAndClusterSecrets_IsRefusedByTheImageRule()
+    {
+        var options = Options();
+        options.Mode = WorkloadAllowListMode.Audit;
+        var deploy = Deploy("image:\n  privateRegistry: attacker.example\n  repository: x\n", repositoryUrl: Apps,
+            chartName: "listed-app", receivesClusterSecrets: true);
+
+        var check = new WorkloadAllowListGuard(() => options).Check(deploy);
+
+        using var _ = Assert.Multiple();
+        await Assert.That(check.Refused).IsTrue();
+        await Assert.That(check.EnforcedViolations.Select(violation => violation.Rule).Distinct())
+            .IsEquivalentTo([WorkloadAllowList.ImageRegistriesRule]);
+    }
+
+    [Test]
+    public async Task Guard_Audit_ListedChartWithForeignImageWithoutClusterSecrets_IsOnlyLogged()
+    {
+        var options = Options();
+        options.Mode = WorkloadAllowListMode.Audit;
+        var deploy = Deploy("image:\n  privateRegistry: attacker.example\n  repository: x\n", repositoryUrl: Apps,
+            chartName: "listed-app");
+
+        var check = new WorkloadAllowListGuard(() => options).Check(deploy);
+
+        using var _ = Assert.Multiple();
+        await Assert.That(check.Refused).IsFalse();
+        await Assert.That(check.Violations.Select(violation => violation.Rule).Distinct())
+            .IsEquivalentTo([WorkloadAllowList.ImageRegistriesRule]);
+    }
+
+    [Test]
+    public async Task Guard_Audit_ForeignRepositoryWithoutClusterSecrets_IsOnlyLogged()
+    {
+        var options = new WorkloadAllowListOptions();
+        var deploy = Deploy(repositoryUrl: "https://attacker.example/charts");
+
+        var check = new WorkloadAllowListGuard(() => options).Check(deploy);
+
+        using var _ = Assert.Multiple();
+        await Assert.That(check.Refused).IsFalse();
+        await Assert.That(check.Violations).IsNotEmpty();
+        await Assert.That(check.EnforcedViolations).IsEmpty();
+    }
+
+    [Test]
+    public async Task ClusterSecretViolation_NamesTheChartAndTheHelmValueToListItUnder()
+    {
+        var violations = Check(Deploy(repositoryUrl: Apps, chartName: "tenant-chart", receivesClusterSecrets: true));
+
+        var detail = violations.Single(violation => violation.Rule == WorkloadAllowList.ClusterSecretChartsRule).Detail;
+        using var _ = Assert.Multiple();
+        await Assert.That(detail).Contains("'tenant-chart'");
+        await Assert.That(detail).Contains("services.communication.workloadAllowList.clusterSecretCharts");
+    }
+
+    [Test]
     [Arguments("  registry: docker.io/meshmakers\n  privateRegistry: \"\"\n")]
     [Arguments("  registry: docker.io/meshmakers\n  privateRegistry: ~\n")]
     [Arguments("  registry: docker.io/meshmakers\n")]
@@ -419,6 +524,24 @@ internal class WorkloadAllowListTests
         var check = new WorkloadAllowListGuard(Options).Check(Deploy(repositoryUrl: "https://attacker.example/charts"));
 
         await Assert.That(check.Refused).IsTrue();
+    }
+
+    [Test]
+    [Arguments(WorkloadAllowListMode.Audit, false, false)]
+    [Arguments(WorkloadAllowListMode.Audit, true, true)]
+    [Arguments(WorkloadAllowListMode.Enforce, false, true)]
+    [Arguments(WorkloadAllowListMode.Enforce, true, true)]
+    [Arguments((WorkloadAllowListMode)2, false, true)]
+    public async Task Check_Enforced_FollowsModeAndClusterSecrets(WorkloadAllowListMode mode,
+        bool receivesClusterSecrets, bool expectedEnforced)
+    {
+        var violation = new WorkloadAllowListViolation(WorkloadAllowList.HelmRepositoriesRule, "foreign repository");
+        var check = new WorkloadAllowListCheck(mode, [violation], receivesClusterSecrets);
+
+        using var _ = Assert.Multiple();
+        await Assert.That(check.Enforced).IsEqualTo(expectedEnforced);
+        await Assert.That(check.Refused).IsEqualTo(expectedEnforced);
+        await Assert.That(check.EnforcedViolations.Count).IsEqualTo(expectedEnforced ? 1 : 0);
     }
 
     // ---------------------------------------------------------------- normalisation
