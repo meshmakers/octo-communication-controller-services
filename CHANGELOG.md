@@ -11,11 +11,9 @@
   covered* in the docs). **Rollout precondition:** before this
   version reaches a cluster, its `services.communication.workloadAllowList` lists every flagged workload's repository
   URL (`helmRepositories`), image registries (`imageRegistries`) and (repository, chart) pair (`clusterSecretCharts`),
-  at least `octo-mesh-adapter` and `octo-eda-adapter`. **After the upgrade:** take an
-  inventory of every workload with `ReceivesClusterSecrets` in every tenant, also archived ones and ones that are never
-  redeployed (query and steps in the docs), and compare it with the three lists; undeploy or correct every release
-  outside them and rotate the MongoDB, CrateDB and key-ring secrets if one ran. `refused - WorkloadAllowList:` warnings
-  are only a second source. Docs: `docs/helm-workload-deploy.md`.
+  at least `octo-mesh-adapter` and `octo-eda-adapter`. **After the upgrade:** find
+  the releases that already hold the credentials and act on them by the steps under *After the upgrade* in
+  `docs/helm-workload-deploy.md`; the controller log alone misses some.
 
 - **AB#11118** (Feature AB#11020, in progress) — System.Communication **4.29.0** adds the final type `AgentHostWorkload`
   (a pod that hosts AI agent sessions) with the MethodOnly runtime-state attribute `HostClientId`; additive minor on
