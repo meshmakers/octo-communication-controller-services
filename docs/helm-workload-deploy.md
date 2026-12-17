@@ -401,8 +401,12 @@ receives `ReceivesClusterSecrets` (forced off like for an adapter pool; the oper
 Tests: `Hubs/OperatorConnectionManagerTests` (workload kinds section), `Services/WorkloadWireMappingTests`.
 
 **Agent host host client (AB#11118).** An `AgentHostWorkload` runs only with its own host client
-`octo-agent-host-workload-<rtId>` (client_credentials, scope `octo_api`, role `AgentSessionReporter`, nobody may act as
-it), written over the identity bus by `AgentHostClientProvisioningService`. The plaintext secret crosses two hops: the
+`octo-agent-host-workload-<rtId>` (client_credentials, scope `octo_agent_host` only, role `AgentSessionReporter`, nobody
+may act as it), written over the identity bus by `AgentHostClientProvisioningService`. The scope `octo_agent_host`
+(AB#11225, System.Identity.Bootstrap 1.17.0, on the octoAPI resource only) opens nothing but the host channel of the AI
+service (heartbeat, session reports, commands and inbox); the asset repository, MCP, this controller (read and write
+endpoints, in every mode of both gates) and every other AI service route refuse it. Before AB#11225 the client got
+`octo_api`; its secret lives on customer or edge machines, so that opened every scope-only API of the tenant. The plaintext secret crosses two hops: the
 identity command bus (`CreateIdentityDataCommandRequest` over RabbitMQ to the identity service, which stores only its
 hash) and the deploy event to the operator (below), which keeps it only in the release's Kubernetes Secret.
 
@@ -436,7 +440,20 @@ hash) and the deploy event to the operator (below), which keeps it only in the r
   `AgentSessionReporter` (the AI service creates it when AI services are enabled, `EnableAi`). The identity service
   would create the client without a missing role and still answer `Success`. Without the role, or when the roles
   cannot be read, no client is created or rotated and nothing is sent; the message says "Enable AI services in the
-  tenant first". Explicit deploy and reconciliation handle it like the other refusals.
+  tenant first". Explicit deploy and reconciliation handle it like the other refusals. The same holds for the scope
+  (AB#11225): without an enabled API scope `octo_agent_host` in the tenant, or when the scopes cannot be read, the
+  deploy is refused before any client is written ("Update the tenant's identity blueprint (System.Identity.Bootstrap
+  1.17.0 or later)"); the identity service would store the unknown scope, answer `Success`, and the pod would get no
+  token.
+- *Scope migration* (AB#11225): the sweep below (every tenant load and every pending-workload reconcile) also re-scopes
+  the host client of every **live** agent host that still carries another scope than `octo_agent_host` (before:
+  `octo_api`) to exactly `octo_agent_host`, with the role `AgentSessionReporter` and **without a new secret**: the
+  request carries no secret, and the identity service keeps the stored one, so the running pod keeps working (its next
+  token carries only the new scope). Idempotent: a client with exactly `octo_agent_host` is not touched. Agent clients
+  (scope `octo_agent`) and revoked clients (no grant type) are left alone. While the tenant has no enabled scope
+  `octo_agent_host` (or its scopes cannot be read) nothing is re-scoped and one warning per sweep says so. Each re-scope
+  is logged with the client id and the old scopes; a failed one is logged and retried on the next sweep. A redeploy
+  rotates as before.
 - *Queued deploy*: when no operator owns the site, the deploy event (with the secret) waits in
   `OperatorConnectionManager`'s in-memory queue until an operator registers the site. It lives only in the controller's
   process memory, never in MongoDB, RabbitMQ or another store (SignalR has no backplane); a controller restart drops it,
@@ -458,7 +475,7 @@ hash) and the deploy event to the operator (below), which keeps it only in the r
   default delete of GraphQL, Studio and MCP is ARCHIVE, a soft delete that keeps the document (`rtState` Archived,
   `rtArchivedDateTime` set) and is still returned by rtId, so an archived agent host counts as deleted. A workload read
   that fails is never taken for a deleted workload. A client under the prefix that carries scope `octo_agent` is no
-  host client and is left alone. Until the next of these points the client stays valid.
+  host client and is left alone (neither revoked nor re-scoped). Until the next of these points the client stays valid.
 - *Agent client under the id*: before a rotation the controller reads the tenant's clients and refuses when a client
   with the host client's id carries scope `octo_agent`. The identity service would treat such a request as edges-only,
   change nothing and still answer `Success`, so the pod would get a secret identity never stored. A client list that

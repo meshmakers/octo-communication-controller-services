@@ -30,6 +30,9 @@ internal static class SystemIdentityCkIds
     /// <summary>The <c>System.Identity/Client</c> entity type (AB#11118: agent host clients of deleted workloads).</summary>
     public static readonly RtCkId<CkTypeId> RtCkClientTypeId = new("System.Identity/Client");
 
+    /// <summary>The <c>System.Identity/ApiScope</c> entity type (AB#11225: the host client's scope must exist in the tenant).</summary>
+    public static readonly RtCkId<CkTypeId> RtCkApiScopeTypeId = new("System.Identity/ApiScope");
+
     /// <summary>The DataPolicy → DataPermission edge (origin: policy).</summary>
     public static readonly RtCkId<CkAssociationRoleId> RtCkPolicyPermissionRoleId =
         new("System.Identity/PolicyPermission");

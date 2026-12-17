@@ -199,6 +199,27 @@ internal class CommunicationReadAuthorizationHttpTests
         await Assert.That(host.Reads).IsEqualTo(0);
     }
 
+    // AB#11225 abuse case: the token of an agent host workload's host client (scope octo_agent_host only, role
+    // AgentSessionReporter; its secret lives on customer or edge machines) reads nothing here, in every mode - also
+    // when a reader role was added to the client by hand.
+    [Test]
+    [Arguments("Off", null)]
+    [Arguments("AuditOnly", null)]
+    [Arguments("Enforce", null)]
+    [Arguments("Off", CommonConstants.TenantReaderRole)]
+    [Arguments("Enforce", CommonConstants.CommunicationManagementRole)]
+    public async Task AgentHostToken_Is403InEveryMode(string mode, string? extraRole)
+    {
+        await using var host = await GateHost.StartAsync(mode);
+        var roles = extraRole == null ? new[] { "AgentSessionReporter" } : new[] { "AgentSessionReporter", extraRole };
+
+        var response = await host.SendAsync(
+            Caller.Service("octo-agent-host-workload-6600000000000000000000aa", roles).WithScope("octo_agent_host"));
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+        await Assert.That(host.Reads).IsEqualTo(0);
+    }
+
     // Fail closed: a host that registers the policies but not the read handler refuses every read.
     [Test]
     public async Task WithoutTheReadHandler_EveryReadIsRefused()

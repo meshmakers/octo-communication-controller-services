@@ -58,6 +58,11 @@ internal interface IAgentHostClientProvisioningService
     ///     Revokes every host client of the tenant whose agent host workload no longer exists (the entity was deleted
     ///     while its client was valid; the controller has no delete hook). A client that is already revoked (no grant
     ///     type) is left alone. Best effort per client: a failed revoke is logged and retried on the next sweep.
+    ///     AB#11225: the same sweep re-scopes the host client of every live agent host that still carries another scope
+    ///     than <c>octo_agent_host</c> (before: <c>octo_api</c>) to exactly that scope, with the role
+    ///     <c>AgentSessionReporter</c> and <b>without a new secret</b> (identity keeps the stored secret when the request
+    ///     carries none), so the running pod keeps working. Idempotent; agent clients (<c>octo_agent</c>) and revoked
+    ///     clients are left alone; nothing is re-scoped while the tenant has no enabled scope <c>octo_agent_host</c>.
     /// </summary>
     /// <returns>The client ids that were revoked.</returns>
     /// <exception cref="Exception">The tenant's clients could not be read.</exception>
@@ -91,6 +96,14 @@ internal sealed class AgentHostClientProvisioningService(
     /// </summary>
     internal const string ReporterRoleName = "AgentSessionReporter";
 
+    /// <summary>
+    ///     AB#11225: the only scope the host client gets. It opens nothing but the host channel of the AI service
+    ///     (heartbeat, session reports, commands and inbox); asset repository, MCP, this controller and every other
+    ///     AI service route refuse it. Seeded by System.Identity.Bootstrap 1.17.0 on the octoAPI resource only. The
+    ///     secret of a host client lives on customer or edge machines, so it never carries <c>octo_api</c>.
+    /// </summary>
+    internal const string HostScope = "octo_agent_host";
+
     private static readonly TimeSpan IdentityCommandTimeout = TimeSpan.FromSeconds(30);
 
     internal static string ClientIdFor(OctoObjectId workloadRtId) => $"{ClientIdPrefix}{workloadRtId}";
@@ -100,13 +113,14 @@ internal sealed class AgentHostClientProvisioningService(
     {
         var clientId = ClientIdFor(workloadRtId);
         await EnsureReporterRoleExistsAsync(tenantId, clientId);
+        await EnsureHostScopeExistsAsync(tenantId, clientId);
         await EnsureNoAgentClientUnderTheIdAsync(tenantId, clientId);
 
         var secret = PipelineServiceAccountProvisioningService.GenerateSecret();
 
         await SendClientAsync(tenantId, clientId, $"Agent host workload {workloadRtId}", secret,
             allowedGrantTypes: [OidcConstants.GrantTypes.ClientCredentials],
-            allowedScopes: [CommonConstants.OctoApiFullAccess],
+            allowedScopes: [HostScope],
             assignedRoleNames: [ReporterRoleName], action: "create or rotate");
 
         await WriteHostClientIdAsync(tenantId, workloadRtId, clientId, "rotated");
@@ -156,6 +170,7 @@ internal sealed class AgentHostClientProvisioningService(
     {
         var clients = await communicationRepository.GetClientsByIdPrefixAsync(tenantId, ClientIdPrefix);
         var revoked = new List<string>();
+        bool? hostScopeExists = null;
         foreach (var client in clients)
         {
             var clientId = client.GetAttributeStringValueOrDefault("ClientId");
@@ -166,26 +181,48 @@ internal sealed class AgentHostClientProvisioningService(
                 continue;
             }
 
+            if (IsAgentClient(client))
+            {
+                // Not a host client this service wrote: identity would take a request for it as edges-only and answer
+                // Success without changing anything, so it is neither revoked nor re-scoped.
+                Logger.Warn(
+                    "[{TenantId}] Client '{ClientId}' carries scope '{AgentScope}' and is no host client; the sweep leaves it alone",
+                    tenantId, clientId, AgentTokens.AgentScope);
+                continue;
+            }
+
+            bool live;
             try
             {
                 // Only a successful read is evidence: an exception (tenant reloading) skips the client. A workload
                 // that is gone or archived is deleted - the default delete of GraphQL, Studio and MCP is ARCHIVE, a
                 // soft delete that leaves the document in place, and the repository still returns it by rtId.
-                if (IsLiveAgentHost(await communicationRepository.GetWorkloadByRtIdAsync(tenantId, workloadRtId)))
+                live = IsLiveAgentHost(await communicationRepository.GetWorkloadByRtIdAsync(tenantId, workloadRtId));
+            }
+            catch (Exception e)
+            {
+                Logger.Warn(
+                    "[{TenantId}] The agent host workload of host client '{ClientId}' could not be read; the next sweep retries: {Reason}",
+                    tenantId, clientId, e.Message);
+                continue;
+            }
+
+            if (live)
+            {
+                if (NeedsRescope(client))
                 {
-                    continue;
+                    hostScopeExists ??= await HostScopeExistsForSweepAsync(tenantId);
+                    if (hostScopeExists == true)
+                    {
+                        await RescopeBestEffortAsync(tenantId, clientId, workloadRtId, ScopesOf(client));
+                    }
                 }
 
-                if (IsAgentClient(client))
-                {
-                    // Not a host client this service wrote: identity would take the request as edges-only and answer
-                    // Success without revoking anything, so it is not reported as revoked.
-                    Logger.Warn(
-                        "[{TenantId}] Client '{ClientId}' carries scope '{AgentScope}' and is no host client; the sweep leaves it alone",
-                        tenantId, clientId, AgentTokens.AgentScope);
-                    continue;
-                }
+                continue;
+            }
 
+            try
+            {
                 await SendClientAsync(tenantId, clientId, $"Agent host workload {workloadRtId} (revoked, deleted)",
                     PipelineServiceAccountProvisioningService.GenerateSecret(),
                     allowedGrantTypes: [], allowedScopes: [], assignedRoleNames: null, action: "revoke");
@@ -203,6 +240,60 @@ internal sealed class AgentHostClientProvisioningService(
         }
 
         return revoked;
+    }
+
+    /// <summary>
+    ///     AB#11225 migration of one live host client to <see cref="HostScope" />. No secret is sent: the identity
+    ///     service keeps the stored secret of an existing client when the request carries none, so the pod's secret stays
+    ///     valid. Grant type, role and the empty lists are the ones <see cref="RotateAsync" /> sends (the consumer
+    ///     replaces them wholesale). Best effort: a failure is logged and the next sweep retries.
+    /// </summary>
+    private async Task RescopeBestEffortAsync(string tenantId, string clientId, OctoObjectId workloadRtId,
+        IReadOnlyCollection<string> previousScopes)
+    {
+        try
+        {
+            await SendClientAsync(tenantId, clientId, $"Agent host workload {workloadRtId}", secret: null,
+                allowedGrantTypes: [OidcConstants.GrantTypes.ClientCredentials],
+                allowedScopes: [HostScope],
+                assignedRoleNames: [ReporterRoleName], action: "re-scope");
+            Logger.Info(
+                "[{TenantId}] Host client '{ClientId}' of agent host workload {WorkloadRtId} re-scoped from [{PreviousScopes}] to [{HostScope}]; its secret is unchanged",
+                tenantId, clientId, workloadRtId, string.Join(", ", previousScopes), HostScope);
+        }
+        catch (Exception e)
+        {
+            Logger.Warn(
+                "[{TenantId}] Host client '{ClientId}' was not re-scoped to '{HostScope}'; the next sweep retries: {Reason}",
+                tenantId, clientId, HostScope, e.Message);
+        }
+    }
+
+    /// <summary>
+    ///     Read once per sweep. Fail closed: a missing, disabled or unreadable scope re-scopes nothing (the client keeps
+    ///     working with its old scope until the tenant's identity blueprint is updated), with one warning per sweep.
+    /// </summary>
+    private async Task<bool> HostScopeExistsForSweepAsync(string tenantId)
+    {
+        try
+        {
+            if (HasHostScope(await communicationRepository.GetApiScopesAsync(tenantId)))
+            {
+                return true;
+            }
+
+            Logger.Warn(
+                "[{TenantId}] The tenant has no enabled API scope '{HostScope}'; host clients are not re-scoped until System.Identity.Bootstrap 1.17.0 or later is installed",
+                tenantId, HostScope);
+        }
+        catch (Exception e)
+        {
+            Logger.Warn(
+                "[{TenantId}] The API scopes of the tenant could not be read; host clients are not re-scoped, the next sweep retries: {Reason}",
+                tenantId, e.Message);
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -282,6 +373,56 @@ internal sealed class AgentHostClientProvisioningService(
             $"'{clientId}'. Enable AI services in the tenant first (octo-cli EnableAi), then deploy again.");
     }
 
+    /// <summary>
+    ///     AB#11225: the identity service stores a client with a scope the tenant does not know and still answers
+    ///     <c>Success</c>; the token endpoint would then refuse every token request of the pod. Checked here instead,
+    ///     fail closed like the role: a missing, disabled or unreadable scope refuses the deploy before any client is
+    ///     written.
+    /// </summary>
+    private async Task EnsureHostScopeExistsAsync(string tenantId, string clientId)
+    {
+        bool exists;
+        try
+        {
+            exists = HasHostScope(await communicationRepository.GetApiScopesAsync(tenantId));
+        }
+        catch (Exception e)
+        {
+            throw new AgentHostClientProvisioningException(
+                $"[{tenantId}] The API scopes of the tenant could not be read to check scope '{HostScope}' before " +
+                $"creating the host client '{clientId}': {e.GetType().Name}.", e);
+        }
+
+        if (!exists)
+        {
+            throw new AgentHostClientProvisioningException(
+                $"[{tenantId}] The tenant has no enabled API scope '{HostScope}', the only scope of the host client " +
+                $"'{clientId}'. Update the tenant's identity blueprint (System.Identity.Bootstrap 1.17.0 or later), " +
+                "then deploy again.");
+        }
+    }
+
+    private static bool HasHostScope(IEnumerable<RtEntity> apiScopes)
+    {
+        return apiScopes.Any(s =>
+            string.Equals(s.GetAttributeStringValueOrDefault("Name"), HostScope, StringComparison.Ordinal) &&
+            s.GetAttributeValueOrDefault("Enabled") is not false);
+    }
+
+    private static IReadOnlyCollection<string> ScopesOf(RtEntity client)
+    {
+        return client.GetAttributeStringValuesOrDefault("AllowedScopes")?.ToList() ?? [];
+    }
+
+    /// <summary>
+    ///     A live host client still needs the migration of AB#11225 while it carries any scope other than
+    ///     <see cref="HostScope" /> (before: <c>octo_api</c>). A client with exactly that scope is done (idempotent).
+    /// </summary>
+    internal static bool NeedsRescope(RtEntity client)
+    {
+        return ScopesOf(client).Any(s => !string.Equals(s, HostScope, StringComparison.Ordinal));
+    }
+
     private static bool IsReporterRole(RtEntity role)
     {
         return string.Equals(role.GetAttributeStringValueOrDefault("NormalizedName"),
@@ -290,7 +431,8 @@ internal sealed class AgentHostClientProvisioningService(
                    StringComparison.OrdinalIgnoreCase);
     }
 
-    private async Task SendClientAsync(string tenantId, string clientId, string displayName, string secret,
+    // secret: the new plaintext secret; null keeps the client's stored secret (re-scope only).
+    private async Task SendClientAsync(string tenantId, string clientId, string displayName, string? secret,
         string[] allowedGrantTypes, string[] allowedScopes, string[]? assignedRoleNames, string action)
     {
         var request = new CreateIdentityDataCommandRequest(tenantId)

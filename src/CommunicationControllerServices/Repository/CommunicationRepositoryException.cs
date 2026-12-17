@@ -546,6 +546,11 @@ internal class CommunicationRepositoryException : Exception
         return new CommunicationRepositoryException($"[{tenantId}] Failed to get clients", exception);
     }
 
+    internal static Exception CommonFailedGettingApiScopes(string tenantId, Exception exception)
+    {
+        return new CommunicationRepositoryException($"[{tenantId}] Failed to get API scopes", exception);
+    }
+
     internal static Exception CommonFailedGettingPipelineRoleGrants(string tenantId, Exception exception)
     {
         return new CommunicationRepositoryException($"[{tenantId}] Failed to get pipeline role grants", exception);
