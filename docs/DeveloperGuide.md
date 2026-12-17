@@ -140,7 +140,7 @@ Tokens must be obtained from the configured OAuth2/OIDC authority (Central Autho
 |--------|----------------|-------------|
 | `SystemCommunicationApiPolicy` | `communication:system` | System-level operations (enable/disable tenants) |
 | `TenantCommunicationApiReadWritePolicy` | `communication:tenant` | Full access to tenant resources |
-| `TenantCommunicationApiReadOnlyPolicy` | `communication:tenant:read` | Read-only access to tenant resources |
+| `TenantCommunicationApiReadOnlyPolicy` | `communication:tenant:read` | Read-only access to tenant resources; needs a reader role once `CommunicationReadAuthorization:Mode` is `Enforce` (`docs/hub-authorization-gates.md`) |
 
 ### SignalR Authentication
 
