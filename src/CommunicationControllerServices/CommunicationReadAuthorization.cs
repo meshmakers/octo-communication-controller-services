@@ -86,7 +86,7 @@ public static class CommunicationReadAuthorization
                     o.Mode = mode;
                 }
             })
-            .Validate(_ => TryParseMode(section[nameof(CommunicationReadAuthorizationOptions.Mode)], out _),
+            .Validate(_ => TryParseMode(section[nameof(CommunicationReadAuthorizationOptions.Mode)], out var _),
                 InvalidModeMessage)
             .ValidateOnStart();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IAuthorizationHandler, CommunicationReadRoleHandler>());
