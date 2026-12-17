@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- AB#11227 Refactor: the reader roles of the read authorization (AB#11222) use `CommonConstants.TenantReaderRole` of
+  octo-sdk instead of the controller's own `CommunicationReadAuthorization.TenantReaderRole` (removed; same value
+  "TenantReader"). The chart value for the mode is `communicationReadAuthorization.mode` of octo-helm-core (AB#11227).
+
 - **Security: cluster secrets only for listed charts and images, in every allow-list mode.** A deploy with
   `ReceivesClusterSecrets` is held to every rule of the workload allow-list (`helmRepositories`, `imageRegistries`,
   `clusterSecretCharts`) in `Audit` as well and refused before the operator is told, so the flag no longer hands the
