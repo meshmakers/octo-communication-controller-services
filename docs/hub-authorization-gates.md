@@ -16,7 +16,7 @@ applies_to: "**/Hubs/**, **/Options/*HubAuthorizationOptions.cs, **/Options/Oper
   - `TenantCommunicationWorkloadDeployPolicy` - the two CD endpoints `PATCH Workload/{id}/chart-version` and
     `POST DeploymentSite/workloads/deploy` only: like the write policy, and the narrow CD role `WorkloadDeployment` passes
     too (same staging, below)
-  - `TenantCommunicationApiReadOnlyPolicy` - tenant reads: scope `octo_api` or `octo_api_read` **and** a reader role
+  - `TenantCommunicationApiReadOnlyPolicy` - tenant reads: scope `octo_api` or `octo_api.read_only` **and** a reader role
     (staged, see "The reader role of the read policy" below)
   - `TenantCommunicationCapabilityTogglePolicy` - enable/disable: scope plus `TenantManagement`
 - Scopes and role names defined in `CommonConstants` from the Contracts library
@@ -61,8 +61,8 @@ relies on the tenant gate as for the write policy. `CommunicationReadRoleHandler
 | scope, no reader role | allowed, no log line | **allowed**, warning `Communication read call without a reader role would be refused ...` with caller kind, `client_id`, token tenant, roles and route (never the `sub` or the token) | refused: `403` `{"message": ..., "code": "CommunicationReaderRoleRequired"}`, warning `Refused a communication read call without a reader role: ...` |
 | scope and a reader role | allowed | allowed | allowed |
 
-The mode is set per environment by configuration (`OCTO_COMMUNICATIONREADAUTHORIZATION__MODE`, a chart value next to
-the write mode), never in code. `AuditOnly` is the enum's zero value, so an unbound section surveys. Arm `Enforce` only
+The mode is set per environment by configuration (`OCTO_COMMUNICATIONREADAUTHORIZATION__MODE`; the octo-mesh chart
+value next to `communicationWriteAuthorization.mode` follows in octo-helm-core), never in code. `AuditOnly` is the enum's zero value, so an unbound section surveys. Arm `Enforce` only
 after the `AuditOnly` warnings show no legitimate reader without a reader role, or the missing roles (usually
 `TenantReader`) were granted. `Off` is only a way back when the survey lines are too noisy. The handler is registered by
 `AddCommunicationReadAuthorization`; without it every read is refused (fail closed). Tests:

@@ -4,7 +4,7 @@
 
 - **AB#11222** (Feature AB#11219, security; **breaking once a cluster enforces**) — the read endpoints of the tenant
   API (`TenantCommunicationApiReadOnlyPolicy`, e.g. `GET DeploymentSite`) require, besides the scope `octo_api` or
-  `octo_api_read`, one of the reader roles `CommunicationManagement`, `TenantManagement`, `Development`,
+  `octo_api.read_only`, one of the reader roles `CommunicationManagement`, `TenantManagement`, `Development`,
   `WorkloadDeployment` or `TenantReader` (the new read-only role of System.Identity.Bootstrap). Staged by
   `CommunicationReadAuthorization:Mode` (`OCTO_COMMUNICATIONREADAUTHORIZATION__MODE`): `AuditOnly` (default) lets a
   role-less reader pass and logs `Communication read call without a reader role would be refused …` (caller kind,
