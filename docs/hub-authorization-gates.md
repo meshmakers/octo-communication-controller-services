@@ -62,8 +62,14 @@ relies on the tenant gate as for the write policy. `CommunicationReadRoleHandler
 | scope and a reader role | allowed | allowed | allowed |
 
 The mode is set per environment by configuration (`OCTO_COMMUNICATIONREADAUTHORIZATION__MODE`; the octo-mesh chart
-value next to `communicationWriteAuthorization.mode` follows in octo-helm-core), never in code. `AuditOnly` is the enum's zero value, so an unbound section surveys. Arm `Enforce` only
-after the `AuditOnly` warnings show no legitimate reader without a reader role, or the missing roles (usually
+value next to `communicationWriteAuthorization.mode` follows in octo-helm-core), never in code. `AuditOnly` is the enum's zero value, so an unbound (or blank) value surveys. Only the names
+`AuditOnly`, `Enforce` and `Off` (any case) are accepted: any other value - a typo such as `Enforced`, the write check's
+`LogOnly`, a number - stops the service at start with `CommunicationReadAuthorization:Mode ... must be AuditOnly,
+Enforce or Off`, so a typo never leaves the gate silently open; a value outside the enum refuses like `Enforce` (fail
+closed). Arm read `Enforce` only on a cluster whose write check (`CommunicationWriteAuthorization:Mode`) is already
+`Enforce`: under the write check's `LogOnly` a role-less `octo_api` token still reaches the write actions, and some of
+them return tenant data (reconcile and lease results), so read `Enforce` alone does not close "no reader role, no data".
+Arm it only after the `AuditOnly` warnings show no legitimate reader without a reader role, or the missing roles (usually
 `TenantReader`) were granted. `Off` is only a way back when the survey lines are too noisy. The handler is registered by
 `AddCommunicationReadAuthorization`; without it every read is refused (fail closed). Tests:
 `CommunicationReadAuthorizationHttpTests` (one per mode and abuse case).

@@ -62,16 +62,60 @@ public static class CommunicationReadAuthorization
     }
 
     /// <summary>
-    ///     Registers the handler of the reader requirement and binds <see cref="CommunicationReadAuthorizationOptions" />.
-    ///     Without the handler the requirement fails every call (fail closed).
+    ///     The start error for a mode that is not one of the three names: a typo such as <c>Enforced</c> must stop the
+    ///     service, never leave the gate silently in another mode.
+    /// </summary>
+    internal const string InvalidModeMessage =
+        "CommunicationReadAuthorization:Mode (OCTO_COMMUNICATIONREADAUTHORIZATION__MODE) must be AuditOnly, Enforce or " +
+        "Off; leave it unset for AuditOnly";
+
+    /// <summary>
+    ///     Registers the handler of the reader requirement and binds <see cref="CommunicationReadAuthorizationOptions" />,
+    ///     validated at start: any mode text other than the three names (numbers included) stops the host with
+    ///     <see cref="InvalidModeMessage" />. Without the handler the requirement fails every call (fail closed).
     /// </summary>
     public static IServiceCollection AddCommunicationReadAuthorization(this IServiceCollection services,
         IConfiguration configuration)
     {
-        services.Configure<CommunicationReadAuthorizationOptions>(
-            configuration.GetSection(CommunicationReadAuthorizationOptions.SectionName));
+        var section = configuration.GetSection(CommunicationReadAuthorizationOptions.SectionName);
+        services.AddOptions<CommunicationReadAuthorizationOptions>()
+            .Configure(o =>
+            {
+                if (TryParseMode(section[nameof(CommunicationReadAuthorizationOptions.Mode)], out var mode))
+                {
+                    o.Mode = mode;
+                }
+            })
+            .Validate(_ => TryParseMode(section[nameof(CommunicationReadAuthorizationOptions.Mode)], out _),
+                InvalidModeMessage)
+            .ValidateOnStart();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IAuthorizationHandler, CommunicationReadRoleHandler>());
         return services;
+    }
+
+    /// <summary>
+    ///     A missing or blank value is <see cref="CommunicationReadAuthorizationMode.AuditOnly" />; otherwise only the names
+    ///     AuditOnly, Enforce and Off (any case, surrounding blanks) parse. Numbers and every other text do not.
+    /// </summary>
+    internal static bool TryParseMode(string? raw, out CommunicationReadAuthorizationMode mode)
+    {
+        mode = CommunicationReadAuthorizationMode.AuditOnly;
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return true;
+        }
+
+        var text = raw.Trim();
+        foreach (var name in Enum.GetNames<CommunicationReadAuthorizationMode>())
+        {
+            if (text.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                mode = Enum.Parse<CommunicationReadAuthorizationMode>(name);
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -143,7 +187,8 @@ internal sealed class CommunicationReadRoleHandler(IOptionsMonitor<Communication
         // Same caller description as the write check: kind, client_id, token tenant, roles, method and path; never the
         // sub, a token or a header.
         var caller = CommunicationWriteRoleHandler.Describe(context.User, context.Resource);
-        if (mode == CommunicationReadAuthorizationMode.Enforce)
+        // Fail closed: only AuditOnly lets a role-less reader pass; Enforce and any value outside the enum refuse.
+        if (mode != CommunicationReadAuthorizationMode.AuditOnly)
         {
             Logger.Warn("Refused a communication read call without a reader role: {Caller}", caller);
             context.Fail(new TenantRoleAuthorizationFailureReason(ReasonHandler, requirement.MissingRoleMessage,

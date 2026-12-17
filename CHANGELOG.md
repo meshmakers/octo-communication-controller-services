@@ -9,8 +9,10 @@
   `CommunicationReadAuthorization:Mode` (`OCTO_COMMUNICATIONREADAUTHORIZATION__MODE`): `AuditOnly` (default) lets a
   role-less reader pass and logs `Communication read call without a reader role would be refused …` (caller kind,
   `client_id`, token tenant, roles, route; never the `sub` or the token); `Enforce` refuses it with `403` and code
-  `CommunicationReaderRoleRequired`; `Off` keeps the scope-only behaviour. **Operators:** grant `TenantReader` (or another
-  reader role) to every reader the survey lines name before switching a cluster to `Enforce`. Docs:
+  `CommunicationReaderRoleRequired`; `Off` keeps the scope-only behaviour. Any other mode value (a typo such as `Enforced`, a number) stops the service at
+  start with a clear error. **Operators:** grant `TenantReader` (or another
+  reader role) to every reader the survey lines name before switching a cluster to `Enforce`, and arm read `Enforce`
+  only where the write check is already `Enforce`. Docs:
   `docs/hub-authorization-gates.md`.
 - **AB#11118** (Feature AB#11020, in progress) — System.Communication **4.29.0** adds the final type `AgentHostWorkload`
   (a pod that hosts AI agent sessions) with the MethodOnly runtime-state attribute `HostClientId`; additive minor on

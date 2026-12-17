@@ -211,6 +211,50 @@ internal class CommunicationReadAuthorizationHttpTests
         await Assert.That(host.Reads).IsEqualTo(0);
     }
 
+    // ---- Mode validation ----
+
+    // Abuse case: a typo (Enforced, the write check's word LogOnly) or a number must stop the host at start with a clear
+    // error instead of leaving the gate silently in another mode.
+    [Test]
+    [Arguments("Enforced")]
+    [Arguments("LogOnly")]
+    [Arguments("Audit")]
+    [Arguments("1")]
+    [Arguments("3")]
+    public async Task UnknownMode_StopsTheHostAtStart(string mode)
+    {
+        var start = async () => { await using var host = await GateHost.StartAsync(mode); };
+
+        var error = await Assert.That(start).Throws<OptionsValidationException>();
+        await Assert.That(error!.Message).Contains(CommunicationReadAuthorization.InvalidModeMessage);
+    }
+
+    [Test]
+    [Arguments(null, CommunicationReadAuthorizationMode.AuditOnly)]
+    [Arguments("", CommunicationReadAuthorizationMode.AuditOnly)]
+    [Arguments(" enforce ", CommunicationReadAuthorizationMode.Enforce)]
+    [Arguments("OFF", CommunicationReadAuthorizationMode.Off)]
+    [Arguments("AuditOnly", CommunicationReadAuthorizationMode.AuditOnly)]
+    public async Task KnownMode_Parses(string? raw, CommunicationReadAuthorizationMode expected)
+    {
+        await Assert.That(CommunicationReadAuthorization.TryParseMode(raw, out var mode)).IsTrue();
+        await Assert.That(mode).IsEqualTo(expected);
+    }
+
+    // Fail closed: a mode outside the enum (set past the validation) refuses a role-less reader like Enforce.
+    [Test]
+    public async Task ModeOutsideTheEnum_RefusesLikeEnforce()
+    {
+        await using var host = await GateHost.StartAsync(null, configure: services =>
+            services.PostConfigure<CommunicationReadAuthorizationOptions>(o =>
+                o.Mode = (CommunicationReadAuthorizationMode)3));
+
+        var response = await host.SendAsync(Caller.Service("roleless-client"));
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+        await Assert.That(host.Reads).IsEqualTo(0);
+    }
+
     // ---- Wiring ----
 
     [Test]
@@ -388,7 +432,8 @@ internal class CommunicationReadAuthorizationHttpTests
 
         public int Reads => _reads;
 
-        public static async Task<GateHost> StartAsync(string? mode, bool registerReadHandler = true)
+        public static async Task<GateHost> StartAsync(string? mode, bool registerReadHandler = true,
+            Action<IServiceCollection>? configure = null)
         {
             var builder = WebApplication.CreateBuilder();
             builder.WebHost.UseTestServer();
@@ -409,6 +454,8 @@ internal class CommunicationReadAuthorizationHttpTests
             {
                 builder.Services.AddCommunicationReadAuthorization(builder.Configuration);
             }
+
+            configure?.Invoke(builder.Services);
 
             var app = builder.Build();
             var host = new GateHost(app);
