@@ -88,8 +88,8 @@ internal class CommunicationReadAuthorizationHttpTests
     [Arguments(CommonConstants.TenantManagementRole, CommonConstants.OctoApiFullAccess)]
     [Arguments(CommonConstants.DevelopmentRole, CommonConstants.OctoApiFullAccess)]
     [Arguments(CommonConstants.WorkloadDeploymentRole, CommonConstants.OctoApiFullAccess)]
-    [Arguments(CommunicationReadAuthorization.TenantReaderRole, CommonConstants.OctoApiFullAccess)]
-    [Arguments(CommunicationReadAuthorization.TenantReaderRole, CommonConstants.OctoApiReadOnly)]
+    [Arguments(CommonConstants.TenantReaderRole, CommonConstants.OctoApiFullAccess)]
+    [Arguments(CommonConstants.TenantReaderRole, CommonConstants.OctoApiReadOnly)]
     public async Task ReaderRole_Enforce_Passes(string role, string scope)
     {
         await using var host = await GateHost.StartAsync("Enforce");
@@ -107,7 +107,7 @@ internal class CommunicationReadAuthorizationHttpTests
         await using var host = await GateHost.StartAsync("Enforce");
 
         var caller = Caller.User("user-2");
-        caller.Add(new Claim(ClaimTypes.Role, CommunicationReadAuthorization.TenantReaderRole));
+        caller.Add(new Claim(ClaimTypes.Role, CommonConstants.TenantReaderRole));
         var response = await host.SendAsync(caller);
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
@@ -153,7 +153,7 @@ internal class CommunicationReadAuthorizationHttpTests
     public async Task ReaderRole_AuditOnly_LogsNothing()
     {
         var lines = await CollectReadLogLinesAsync("AuditOnly",
-            Caller.Service("tenant-reader-client", CommunicationReadAuthorization.TenantReaderRole));
+            Caller.Service("tenant-reader-client", CommonConstants.TenantReaderRole));
 
         await Assert.That(lines.Count).IsEqualTo(0);
     }
@@ -193,7 +193,7 @@ internal class CommunicationReadAuthorizationHttpTests
         await using var host = await GateHost.StartAsync(mode);
 
         var response = await host.SendAsync(
-            Caller.Service("other-scope", CommunicationReadAuthorization.TenantReaderRole).WithScope("openid"));
+            Caller.Service("other-scope", CommonConstants.TenantReaderRole).WithScope("openid"));
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
         await Assert.That(host.Reads).IsEqualTo(0);
@@ -336,7 +336,7 @@ internal class CommunicationReadAuthorizationHttpTests
         await Assert.That(json.RootElement.GetProperty("code").GetString())
             .IsEqualTo(CommunicationReadAuthorization.RoleRequiredErrorCode);
         var message = json.RootElement.GetProperty("message").GetString()!;
-        await Assert.That(message).Contains(CommunicationReadAuthorization.TenantReaderRole);
+        await Assert.That(message).Contains(CommonConstants.TenantReaderRole);
         await Assert.That(message).Contains(CommonConstants.CommunicationManagementRole);
     }
 

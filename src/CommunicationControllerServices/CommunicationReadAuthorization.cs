@@ -37,18 +37,13 @@ public static class CommunicationReadAuthorization
     public const string RoleRequiredErrorCode = "CommunicationReaderRoleRequired";
 
     /// <summary>
-    ///     The well-known read-only tenant role (seeded by System.Identity.Bootstrap). It grants no write right anywhere.
-    /// </summary>
-    public const string TenantReaderRole = "TenantReader";
-
-    /// <summary>
     ///     The tenant roles that may call the read surface; any one of them suffices. The writer roles, the developers,
     ///     the narrow CD role (the CD reads the deployment sites and workloads it deploys to) and the read-only role.
     /// </summary>
     public static readonly IReadOnlyList<string> ReaderRoles =
     [
         CommonConstants.CommunicationManagementRole, CommonConstants.TenantManagementRole,
-        CommonConstants.DevelopmentRole, CommonConstants.WorkloadDeploymentRole, TenantReaderRole
+        CommonConstants.DevelopmentRole, CommonConstants.WorkloadDeploymentRole, CommonConstants.TenantReaderRole
     ];
 
     /// <summary>
@@ -141,7 +136,7 @@ public sealed class CommunicationReadRoleRequirement : IAuthorizationRequirement
         MissingRoleMessage = "Access is denied: reading this resource requires one of the roles " +
                              string.Join(", ", roles.Select(r => "'" + r + "'")) + " in the tenant. " +
                              "The token carries none of them; ask a tenant administrator to grant one, " +
-                             $"for read-only access '{CommunicationReadAuthorization.TenantReaderRole}'.";
+                             $"for read-only access '{CommonConstants.TenantReaderRole}'.";
     }
 
     /// <summary>The tenant roles of which the caller must hold one (any-of).</summary>
