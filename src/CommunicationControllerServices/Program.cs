@@ -435,13 +435,18 @@ try
     builder.Services.AddAuthentication().AddJwtBearer();
 
 
-    // The four policies of the service (CommunicationWriteAuthorization.AddCommunicationAuthorizationPolicies): the
+    // The policies of the service (CommunicationWriteAuthorization.AddCommunicationAuthorizationPolicies): the
     // tenant write policy requires scope octo_api plus CommunicationManagement or TenantManagement, the role half staged
-    // by CommunicationWriteAuthorization:Mode (LogOnly by default, Enforce per cluster by configuration).
+    // by CommunicationWriteAuthorization:Mode (LogOnly by default, Enforce per cluster by configuration); the read
+    // policy requires either API scope plus a reader role, staged by CommunicationReadAuthorization:Mode (AuditOnly by
+    // default).
     builder.Services.AddAuthorization(options => options.AddCommunicationAuthorizationPolicies());
     // AB#7319: handler and 403 reason writer of the central tenant role policy.
     builder.Services.AddOctoTenantRoleAuthorization();
     builder.Services.AddCommunicationWriteAuthorization(builder.Configuration);
+    // The read policy's staged reader check (CommunicationReadAuthorization:Mode, AuditOnly by default). Without this
+    // handler every read endpoint is refused (fail closed).
+    builder.Services.AddCommunicationReadAuthorization(builder.Configuration);
 
     builder.Services.AddOctoApiVersioningAndDocumentation(options =>
     {

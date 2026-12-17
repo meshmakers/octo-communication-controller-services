@@ -112,7 +112,8 @@ internal class CommunicationWriteAuthorizationHttpTests
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
     }
 
-    // Read endpoints stay as they are: a role-less token (full or read-only scope) still reads.
+    // The write mode does not reach the read endpoints: under write Enforce a role-less token (full or read-only scope)
+    // still reads while the read check is in its default AuditOnly (CommunicationReadAuthorizationHttpTests).
     [Test]
     [Arguments(CommonConstants.OctoApiFullAccess)]
     [Arguments(CommonConstants.OctoApiReadOnly)]
@@ -512,6 +513,7 @@ internal class CommunicationWriteAuthorizationHttpTests
             builder.Services.AddAuthorization(o => o.AddCommunicationAuthorizationPolicies());
             builder.Services.AddOctoTenantRoleAuthorization();
             builder.Services.AddCommunicationWriteAuthorization(builder.Configuration);
+            builder.Services.AddCommunicationReadAuthorization(builder.Configuration);
 
             var app = builder.Build();
             var host = new GateHost(app);

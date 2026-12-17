@@ -1,6 +1,6 @@
 ---
 description: "Authentication and authorization: tenant gate, the staged SignalR hub gates and the adapter hub gate"
-applies_to: "**/Hubs/**, **/Options/*HubAuthorizationOptions.cs, **/Options/OperatorHubIdentityOptions.cs, **/OperatorHubIdentityAuthorization.cs, **/CommunicationWriteAuthorization.cs, **/Options/CommunicationWriteAuthorizationOptions.cs"
+applies_to: "**/Hubs/**, **/Options/*HubAuthorizationOptions.cs, **/Options/OperatorHubIdentityOptions.cs, **/OperatorHubIdentityAuthorization.cs, **/CommunicationWriteAuthorization.cs, **/Options/CommunicationWriteAuthorizationOptions.cs, **/CommunicationReadAuthorization.cs, **/Options/CommunicationReadAuthorizationOptions.cs"
 ---
 
 ### Authentication & Authorization
@@ -16,7 +16,8 @@ applies_to: "**/Hubs/**, **/Options/*HubAuthorizationOptions.cs, **/Options/Oper
   - `TenantCommunicationWorkloadDeployPolicy` - the two CD endpoints `PATCH Workload/{id}/chart-version` and
     `POST DeploymentSite/workloads/deploy` only: like the write policy, and the narrow CD role `WorkloadDeployment` passes
     too (same staging, below)
-  - `TenantCommunicationApiReadOnlyPolicy` - tenant reads (scope `octo_api` or `octo_api_read`)
+  - `TenantCommunicationApiReadOnlyPolicy` - tenant reads: scope `octo_api` or `octo_api.read_only` **and** a reader role
+    (staged, see "The reader role of the read policy" below)
   - `TenantCommunicationCapabilityTogglePolicy` - enable/disable: scope plus `TenantManagement`
 - Scopes and role names defined in `CommonConstants` from the Contracts library
 
@@ -44,6 +45,35 @@ read-only policy (`GET pipeline/status` included); `CommunicationWriteEndpointIn
 leaves the write policy or a read action joins it. Tests: `CommunicationWriteAuthorizationHttpTests` (one per abuse
 case), `CommunicationWriteRoleHubTests`.
 
+#### The reader role of the read policy
+
+Invariant: once `CommunicationReadAuthorization:Mode` is `Enforce`, a principal without one of the reader roles in the
+tenant reads nothing through a read endpoint of the tenant API (every action under
+`TenantCommunicationApiReadOnlyPolicy`, e.g. `GET DeploymentSite` - the deployment site list). The reader roles
+(`CommunicationReadAuthorization.ReaderRoles`, any one suffices): `CommunicationManagement`, `TenantManagement`,
+`Development`, `WorkloadDeployment` (the CD clients read the sites and workloads they deploy to) and `TenantReader`, the
+read-only role seeded in every tenant by System.Identity.Bootstrap, which grants no write right. "In the tenant"
+relies on the tenant gate as for the write policy. `CommunicationReadRoleHandler` evaluates it:
+
+| Token | `CommunicationReadAuthorization:Mode` = `Off` | `AuditOnly` (default) | `Enforce` |
+|---|---|---|---|
+| neither API scope | refused (`403`, reason names both scopes) | refused | refused |
+| scope, no reader role | allowed, no log line | **allowed**, warning `Communication read call without a reader role would be refused ...` with caller kind, `client_id`, token tenant, roles and route (never the `sub` or the token) | refused: `403` `{"message": ..., "code": "CommunicationReaderRoleRequired"}`, warning `Refused a communication read call without a reader role: ...` |
+| scope and a reader role | allowed | allowed | allowed |
+
+The mode is set per environment by configuration (`OCTO_COMMUNICATIONREADAUTHORIZATION__MODE`; the octo-mesh chart
+value next to `communicationWriteAuthorization.mode` follows in octo-helm-core), never in code. `AuditOnly` is the enum's zero value, so an unbound (or blank) value surveys. Only the names
+`AuditOnly`, `Enforce` and `Off` (any case) are accepted: any other value - a typo such as `Enforced`, the write check's
+`LogOnly`, a number - stops the service at start with `CommunicationReadAuthorization:Mode ... must be AuditOnly,
+Enforce or Off`, so a typo never leaves the gate silently open; a value outside the enum refuses like `Enforce` (fail
+closed). Arm read `Enforce` only on a cluster whose write check (`CommunicationWriteAuthorization:Mode`) is already
+`Enforce`: under the write check's `LogOnly` a role-less `octo_api` token still reaches the write actions, and some of
+them return tenant data (reconcile and lease results), so read `Enforce` alone does not close "no reader role, no data".
+Arm it only after the `AuditOnly` warnings show no legitimate reader without a reader role, or the missing roles (usually
+`TenantReader`) were granted. `Off` is only a way back when the survey lines are too noisy. The handler is registered by
+`AddCommunicationReadAuthorization`; without it every read is refused (fail closed). Tests:
+`CommunicationReadAuthorizationHttpTests` (one per mode and abuse case).
+
 #### The CD role on the two deploy endpoints
 
 Invariant: a token whose only role is `WorkloadDeployment` passes exactly two REST **write** actions,
@@ -51,7 +81,8 @@ Invariant: a token whose only role is `WorkloadDeployment` passes exactly two RE
 `DeploymentSiteController.DeployWorkloadAsync` (`POST DeploymentSite/workloads/deploy`), the facades of
 `DeployableWorkload.SetChartVersion-1` / `Deploy-1`, which accept the role since System.Communication 4.26.0. Every other
 write action and both hubs keep the write policy and refuse it under `Enforce`. The actions behind
-`TenantCommunicationApiReadOnlyPolicy` check only the scope, so such a token still reaches every read.
+`TenantCommunicationApiReadOnlyPolicy` admit `WorkloadDeployment` as a reader role, so such a token still reaches
+every read.
 `POST Pipeline/execute` (`PipelineController.ExecutePipeline`) is no read: since AB#10479 it carries the write policy
 (see "Pipeline execute is a write" below), so the CD role is refused there under `Enforce` too. The two actions carry
 `TenantCommunicationWorkloadDeployPolicy`: the same `CommunicationWriteRoleHandler`, the same `Mode`, the role set
