@@ -558,6 +558,20 @@ public interface ICommunicationRepository
     /// <param name="warning">The warning text, or <c>null</c> to clear it</param>
     Task SetWorkloadDeploymentWarningAsync(string tenantId, RtDeployableWorkload workload, string? warning);
 
+    /// <summary>Sets the deployment state of an agent host workload (same tracking as an application).</summary>
+    Task SetAgentHostWorkloadDeploymentStateAsync(string tenantId, RtEntityId agentHostRtEntityId,
+        RtDeploymentStateEnum deploymentState, string? stateMessage = null);
+
+    /// <summary>Deployed plus the installed chart version of the operator report, in one update.</summary>
+    Task SetAgentHostWorkloadDeployedFromReportAsync(string tenantId, RtEntityId agentHostRtEntityId,
+        string? installedChartVersion);
+
+    /// <summary>
+    ///     Writes the client id of the workload's host client (<c>null</c> clears it). Only the id: the secret is
+    ///     never stored on the entity.
+    /// </summary>
+    Task SetAgentHostWorkloadHostClientIdAsync(string tenantId, OctoObjectId agentHostRtId, string? hostClientId);
+
     /// <summary>
     /// AB#10273: the operator's report of a successful deploy of an Application: sets <c>Deployed</c> (with
     /// <c>LastSuccessfulStatusAt</c>, as <see cref="SetApplicationDeploymentStateAsync(string, RtEntityId, RtDeploymentStateEnum, string?)" />)
@@ -1162,6 +1176,13 @@ public interface ICommunicationRepository
     /// name resolves to exactly one entity and which blueprint seeded it.
     /// </summary>
     Task<IReadOnlyCollection<RtEntity>> GetRolesAsync(string tenantId);
+
+    /// <summary>
+    /// AB#11118: the <c>System.Identity/Client</c> entities of the tenant whose client id starts with
+    /// <paramref name="clientIdPrefix"/> (ordinal), read untyped (see <see cref="SystemIdentityCkIds" />). The agent
+    /// host provisioning finds the host clients whose workload was deleted with it.
+    /// </summary>
+    Task<IReadOnlyCollection<RtEntity>> GetClientsByIdPrefixAsync(string tenantId, string clientIdPrefix);
 
     /// <summary>
     /// AB#6550: all <c>System.Communication/PipelineRoleGrant</c> entities of the tenant (blueprint role grants for the

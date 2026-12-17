@@ -334,6 +334,98 @@ tenant-delete cascade sees consistent state whether or not the notification
 was queued. Tests: `Hubs/OperatorConnectionManagerTests` (pending-queue
 section).
 
+**Workload kinds per operator.** Every `DeployableWorkload` subtype maps to its own wire kind in
+`WorkloadWireMapping` (Adapter, Application, AdapterPool, AgentHost); a subtype without one is refused, never sent as an
+Adapter. An operator declares the kinds it deploys with `IOperatorHub.DeclareSupportedWorkloadTypesAsync` right after
+`RegisterOperatorAsync`; `OperatorConnectionManager` keeps the list per connection, and a connection that never declared
+counts as Adapter, Application and AdapterPool only (an older operator would deploy a later kind under a default, an
+agent host as an adapter). `DeployWorkloadAsync` asks `GetWorkloadTypeRefusal` after it has read the workload and its
+site and checked the Helm fields (`EnsureWorkloadIsHelmDeployableAsync`), and before any provisioning, allow-list check,
+client rotation or send: when an operator owns the site and none of its owners declared the kind, the deploy is refused
+with a message
+(`WorkloadKindNotSupportedBySite`); an explicit deploy leaves the state alone, a reconciliation writes Error with the
+message. A site without an operator queues the deploy as before; `FlushPendingWorkloadNotificationsAsync` does not
+replay a queued deploy of an undeclared kind, and the pending-workload reconcile of the same registration then refuses
+it with the message. `NotifyWorkloadDeployedAsync` skips undeclared owners as a second gate. An agent host never
+receives `ReceivesClusterSecrets` (forced off like for an adapter pool; the operator gives it only the trust anchor).
+Tests: `Hubs/OperatorConnectionManagerTests` (workload kinds section), `Services/WorkloadWireMappingTests`.
+
+**Agent host host client (AB#11118).** An `AgentHostWorkload` runs only with its own host client
+`octo-agent-host-workload-<rtId>` (client_credentials, scope `octo_api`, role `AgentSessionReporter`, nobody may act as
+it), written over the identity bus by `AgentHostClientProvisioningService`. The plaintext secret crosses two hops: the
+identity command bus (`CreateIdentityDataCommandRequest` over RabbitMQ to the identity service, which stores only its
+hash) and the deploy event to the operator (below), which keeps it only in the release's Kubernetes Secret.
+
+- *Deploy* (explicit and reconciliation): the client gets a new secret on every dispatch, but only after every
+  controller-side check that can refuse it (Helm fields, workload kind, allow-list, the role prerequisite below). A
+  controller-side refusal keeps the running secret. An operator-side refusal after the rotation (its own allow-list,
+  the Helm repository, the dry-run, a failed `helm upgrade`) breaks the running pod until the next successful deploy:
+  the controller has already replaced the secret the pod holds. The same holds when the identity service writes the
+  client but cannot assign the role (`SuccessIdentityDataSeedPending`, the deploy is refused and the new secret is
+  dropped) and when the client id cannot be written on the entity after the rotation (refused like the others).
+  Keeping the old secret valid until the operator reports success needs a second secret slot in identity and is out of
+  scope (known limitation below).
+- *One operation per workload*: deploy, undeploy and the chart version write (`DeployableWorkload.SetChartVersion`,
+  REST and CK method) of one workload never run at the same time in the controller process (`WorkloadOperationLock`);
+  a second one waits. Two deploys can therefore not rotate twice and reach the operator in the opposite order. Other
+  workloads are not held up.
+- *Not delivered*: when the deploy event that carries the new secret reaches no operator - the operator that owns the
+  site changed after the kind check and does not run agent hosts, or every send failed - the deploy does not report
+  success or Pending: the workload goes to Error with the message "... got a new secret, but no operator received the
+  deploy ...", an Error event is written, and an explicit deploy gets the error. A queued deploy (no operator owns the
+  site) stays Pending, see below.
+- *Delivered*: the deploy event then carries `secrets.hostClientId` and `secrets.hostClientSecret` secret-flagged (operator
+  Secret tier, `{release}-octo-secrets`; the chart mounts them as a file, never as an environment variable) and
+  `agentHost.tenantId`, `agentHost.hostId` (= rtId) and `agentHost.kind` (`Container`) as plain values. A value of the
+  entity on one of these five paths is dropped; the warning names the dropped paths (never a value), is logged, stored
+  as `LastDeploymentWarning` and returned to the caller (REST `200 {"warning"}`), joined to a typed sizing warning
+  when there is one (AB#7428); the next deploy without such a value clears it. The client id (never the secret) is stored in the
+  MethodOnly attribute `HostClientId`; the AI service checks it at the host's enrolment. When the identity service
+  does not answer or refuses, nothing is sent: an explicit deploy gets the error, a reconciliation writes Error.
+- *Prerequisite, fail closed*: before it writes the client the controller checks that the tenant has the role
+  `AgentSessionReporter` (the AI service creates it when AI services are enabled, `EnableAi`). The identity service
+  would create the client without a missing role and still answer `Success`. Without the role, or when the roles
+  cannot be read, no client is created or rotated and nothing is sent; the message says "Enable AI services in the
+  tenant first". Explicit deploy and reconciliation handle it like the other refusals.
+- *Queued deploy*: when no operator owns the site, the deploy event (with the secret) waits in
+  `OperatorConnectionManager`'s in-memory queue until an operator registers the site. It lives only in the controller's
+  process memory, never in MongoDB, RabbitMQ or another store (SignalR has no backplane); a controller restart drops it,
+  and the re-dispatch of the still-Pending workload rotates a new secret.
+- *Undeploy*: the client is revoked before the release is removed (a new secret nobody knows, no grant type, no scope,
+  `HostClientId` cleared). Fail closed: when the revoke fails, nothing is undeployed and the caller retries. A site
+  undeploy revokes the client of every agent host it takes down; a failed revoke there does not stop the site undeploy
+  but never stays silent: `HostClientId` is kept, the workload gets the `LastDeploymentWarning`
+  `Host client not revoked: …`, a warning is logged and an Error event names the client. The retry: the next undeploy
+  of the workload (also when it already rests as Undeployed/Disabled with a client id) and the next pending-workload
+  reconcile of its site revoke the client and clear the warning; a deploy rotates the client and clears it as well.
+  The site undeploy reads the site's agent hosts from the repository as well, not only the in-memory tracking: an
+  agent host deployed by an earlier controller process (before a restart) is revoked the same way when it still holds
+  a `HostClientId`. When the repository cannot be read (tenant delete), only the tracked workloads are handled.
+- *Entity deleted*: deleting an `AgentHostWorkload` goes through the asset repository, and the controller has no delete
+  hook or validation that could refuse it. The controller revokes the client afterwards instead: on every tenant load
+  and every pending-workload reconcile (site registration) it lists the `octo-agent-host-workload-` clients that still
+  have a grant type and revokes those whose workload no longer exists or is archived; a warning event names each. The
+  default delete of GraphQL, Studio and MCP is ARCHIVE, a soft delete that keeps the document (`rtState` Archived,
+  `rtArchivedDateTime` set) and is still returned by rtId, so an archived agent host counts as deleted. A workload read
+  that fails is never taken for a deleted workload. A client under the prefix that carries scope `octo_agent` is no
+  host client and is left alone. Until the next of these points the client stays valid.
+- *Agent client under the id*: before a rotation the controller reads the tenant's clients and refuses when a client
+  with the host client's id carries scope `octo_agent`. The identity service would treat such a request as edges-only,
+  change nothing and still answer `Success`, so the pod would get a secret identity never stored. A client list that
+  cannot be read refuses too; nothing is sent.
+- *Scale* (0 or 1, the lifecycle verb) does not touch the client.
+
+Known limitations: the client is revoked, not deleted (the identity bus has no delete command); roles sync additively
+outside the `octo-pipeline-sa-` prefix, so a role an administrator added to the client by hand stays until removed by
+hand. `MayActAs` edges behave the same: the identity consumer only adds edges (a null and an empty list both change
+nothing), so an edge added to the client by hand is not removed by the controller. The old secret is replaced at the
+rotation, before the operator has deployed the new one (see *Deploy*); keeping both valid until success needs identity
+changes. The lock is per controller process (one replica). The secret never reaches a log line, an event, the state
+message or an exception text.
+Tests: `Services/AgentHostClientProvisioningServiceTests`, `Services/DeploymentSiteServiceTests/AgentHostWorkloadDeploymentTests`,
+`Services/WorkloadOperationLockTests`, `Hubs/OperatorConnectionManagerTests` (deploy outcome),
+`Methods/CommunicationMethodHostTests.Pipeline` (chart version waits for the lock).
+
 **Operator-mode enforcement at registration.** `IOperatorHub.RegisterOperatorAsync(bool? autoManageDeploymentSites)`
 carries the calling operator's mode (true = central / Cloud-only,
 false = edge / Edge-only, null = legacy build pre-dating the

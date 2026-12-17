@@ -4,6 +4,8 @@ using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.Syst
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
+using Meshmakers.Octo.Runtime.Contracts;
+using Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
 
 namespace Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Services.DeploymentSiteServiceTests;
 
@@ -203,5 +205,95 @@ internal class ReconcilePendingWorkloadsAsyncTests : PoolServiceTestsBase
 
         await OperatorConnectionManager.Received(1).NotifyWorkloadDeployedAsync(
             Arg.Is<WorkloadDeployedDto>(w => !w.IsReconciliation));
+    }
+
+    [Test]
+    [Arguments("Adapter", true, false)]
+    [Arguments("Adapter", false, true)]
+    [Arguments("Application", true, true)]
+    [Arguments("AdapterPool", true, false)]
+    [Arguments("AgentHost", false, true)]
+    public async Task ArchivedPendingWorkload_IsNotRedispatched(string kind, bool archivedState, bool archivedTime)
+    {
+        // K-m1 (AB#11118): a GraphQL delete archives the entity and the site's workload list still holds it. Its deploy
+        // is refused as WorkloadNotFound, so a re-dispatch would only log a warning and store an event on every site
+        // registration. Every kind is skipped before the deploy call.
+        GivenPoolWithAdapterInState(RtDeploymentStateEnum.Deployed);
+        var archived = NewWorkload(kind);
+        archived.DeploymentState = RtDeploymentStateEnum.Pending;
+        archived.RtState = archivedState ? RtState.Archived : RtState.Active;
+        archived.RtArchivedDateTime = archivedTime ? DateTime.UtcNow : null;
+        CommunicationRepository.GetWorkloadsForDeploymentSiteAsync(TenantId, DeploymentSiteRtId)
+            .Returns(new[] { archived });
+        CommunicationRepository.GetWorkloadByRtIdAsync(TenantId, archived.RtId).Returns(archived);
+
+        await DeploymentSiteService.ReconcilePendingWorkloadsAsync(TenantId, DeploymentSiteRtId);
+
+        using var _ = Assert.Multiple();
+        await CommunicationRepository.DidNotReceive().GetWorkloadByRtIdAsync(TenantId, archived.RtId);
+        await OperatorConnectionManager.DidNotReceive().NotifyWorkloadDeployedAsync(Arg.Any<WorkloadDeployedDto>());
+        await ServiceAccountProvisioningService.DidNotReceive()
+            .EnsureAdapterProvisionedAsync(Arg.Any<string>(), Arg.Any<RtAdapter>());
+        await CommunicationEventService.DidNotReceive().StoreWarningEventAsync(
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<RtEntityId?>());
+        await CommunicationEventService.DidNotReceive().StoreInformationEventAsync(
+            Arg.Any<string>(), Arg.Is<string>(m => m.Contains("re-dispatched")), Arg.Any<RtEntityId?>());
+    }
+
+    [Test]
+    [Arguments(true, false)]
+    [Arguments(false, true)]
+    [Arguments(true, true)]
+    public async Task AbuseCase_DeployOfAnArchivedAdapter_IsWorkloadNotFound_AndProvisionsAndSendsNothing(
+        bool archivedState, bool archivedTime)
+    {
+        // K-m2 (AB#11118): the archived check runs for every kind, before the adapter's service-account provisioning
+        // and before any deploy notification.
+        var adapter = GivenPoolWithAdapterInState(RtDeploymentStateEnum.Pending);
+        adapter.RtState = archivedState ? RtState.Archived : RtState.Active;
+        adapter.RtArchivedDateTime = archivedTime ? DateTime.UtcNow : null;
+
+        foreach (var isReconciliation in new[] { false, true })
+        {
+            var e = await Assert.ThrowsAsync<DeploymentSiteServiceException>(() =>
+                DeploymentSiteService.DeployWorkloadAsync(TenantId, adapter.RtId, isReconciliation));
+            await Assert.That(e!.Message).Contains("not found");
+        }
+
+        using var _ = Assert.Multiple();
+        await ServiceAccountProvisioningService.DidNotReceive()
+            .EnsureAdapterProvisionedAsync(Arg.Any<string>(), Arg.Any<RtAdapter>());
+        await OperatorConnectionManager.DidNotReceive().NotifyWorkloadDeployedAsync(Arg.Any<WorkloadDeployedDto>());
+        await CommunicationRepository.DidNotReceive().SetAdapterDeploymentStateAsync(Arg.Any<string>(),
+            Arg.Any<RtEntityId>(), Arg.Any<RtDeploymentStateEnum>(), Arg.Any<string?>());
+    }
+
+    private static RtDeployableWorkload NewWorkload(string kind)
+    {
+        var rtId = OctoObjectId.GenerateNewId();
+        return kind switch
+        {
+            "Adapter" => new RtAdapter
+            {
+                RtId = rtId, CkTypeId = SystemCommunicationCkIds.RtCkAdapterTypeId, Name = "archived-adapter",
+                ChartName = "octo-mesh-adapter", ChartVersion = "0.1.1", ValuesYaml = string.Empty,
+            },
+            "Application" => new RtApplication
+            {
+                RtId = rtId, CkTypeId = SystemCommunicationCkIds.RtCkApplicationTypeId, Name = "archived-app",
+                ChartName = "app", ChartVersion = "0.1.1", ValuesYaml = string.Empty,
+            },
+            "AdapterPool" => new RtAdapterPool
+            {
+                RtId = rtId, CkTypeId = SystemCommunicationCkIds.RtCkAdapterPoolTypeId, Name = "archived-pool",
+                ChartName = "octo-mesh-adapter", ChartVersion = "0.1.1", ValuesYaml = string.Empty,
+            },
+            "AgentHost" => new RtAgentHostWorkload
+            {
+                RtId = rtId, CkTypeId = SystemCommunicationCkIds.RtCkAgentHostWorkloadTypeId, Name = "archived-host",
+                ChartName = "octo-agent-host", ChartVersion = "0.1.1", ValuesYaml = string.Empty,
+            },
+            _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null),
+        };
     }
 }

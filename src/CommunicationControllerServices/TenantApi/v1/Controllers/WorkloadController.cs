@@ -33,14 +33,17 @@ public class WorkloadController : ControllerBase
     private readonly ILogger<WorkloadController> _logger;
     private readonly ICommunicationRepository _communicationRepository;
     private readonly ICommunicationEventService _eventService;
+    private readonly WorkloadOperationLock _workloadOperationLock;
 
     /// <summary>
     /// Constructor.
     /// </summary>
     public WorkloadController(ILogger<WorkloadController> logger,
         ICommunicationRepository communicationRepository,
-        ICommunicationEventService eventService)
+        ICommunicationEventService eventService,
+        WorkloadOperationLock? workloadOperationLock = null)
     {
+        _workloadOperationLock = workloadOperationLock ?? WorkloadOperationLock.Shared;
         _logger = logger;
         _communicationRepository = communicationRepository;
         _eventService = eventService;
@@ -137,8 +140,13 @@ public class WorkloadController : ControllerBase
 
                 try
                 {
-                    var previousVersion = await _communicationRepository
-                        .UpdateWorkloadChartVersionAsync(tenantId, workloadRtId, normalisedChartVersion);
+                    string? previousVersion;
+                    // AB#11118: not in the middle of a deploy or undeploy of the same workload.
+                    using (await _workloadOperationLock.AcquireAsync(tenantId, workloadRtId))
+                    {
+                        previousVersion = await _communicationRepository
+                            .UpdateWorkloadChartVersionAsync(tenantId, workloadRtId, normalisedChartVersion);
+                    }
 
                     // Audit trail: operators inspect this in the event log when a CI
                     // rollout misbehaves. Source tag distinguishes CI/CD-driven changes

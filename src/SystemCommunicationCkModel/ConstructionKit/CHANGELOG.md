@@ -1,5 +1,24 @@
 # Changelog
 
+## 4.29.0 - 2026-12-16
+
+_Required bump level: minor._
+
+### Added
+
+- Type 'AgentHostWorkload-1' added _(minor — purely additive element)_
+- Attribute 'HostClientId-1' added _(minor — purely additive element)_
+
+### Changed
+
+- Dependency 'System.Bot': version changed '3.9.0' → '3.10.0' _(none — resolved dependency System.Bot moved 3.9.0 -> 3.10.0 inside its declared range [3.4,4.0) of a range-retaining model; the closure is compiler-set metadata and the model itself is unchanged, no bump needed (row D8))_
+
+AB#11118 (Feature AB#11020): `AgentHostWorkload` (final, derived from `DeployableWorkload`) is a pod that hosts AI
+agent sessions, deployed by the Communication Operator like an adapter or application. Its optional runtime-state
+attribute `HostClientId` (access MethodOnly) holds only the client id of the per-workload host client the controller
+provisions at deploy; the secret is never stored. `ReceivesClusterSecrets` is ignored for this type. Service-managed:
+no catalog import, no migration, no FixAll; dependents in `[4.x,5.0)` keep their ranges.
+
 ## 4.28.0 - 2026-12-07
 
 _Required bump level: minor._

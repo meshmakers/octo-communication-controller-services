@@ -35,6 +35,14 @@ internal class OperatorConnectionManager(
     // that case to keep rolling upgrades safe.
     private readonly ConcurrentDictionary<string, bool> _operatorModeByConnection = new();
 
+    // Workload kinds each connection declared with DeclareSupportedWorkloadTypesAsync. A missing entry is an operator
+    // that pre-dates the declaration: it knows the kinds that existed before it (LegacyWorkloadTypes) and would deploy
+    // any later kind under a default, so it never receives one.
+    private readonly ConcurrentDictionary<string, IReadOnlySet<WorkloadTypeDto>> _workloadTypesByConnection = new();
+
+    internal static readonly IReadOnlySet<WorkloadTypeDto> LegacyWorkloadTypes =
+        new HashSet<WorkloadTypeDto> { WorkloadTypeDto.Adapter, WorkloadTypeDto.Application, WorkloadTypeDto.AdapterPool };
+
     // For each connected operator (by connectionId), the (tenant, deploymentSiteRtId)
     // tuples it has claimed via RegisterDeploymentSiteForConnection. On disconnect we
     // hand these back to DeploymentSiteService so the corresponding deploymentSite entities'
@@ -69,6 +77,10 @@ internal class OperatorConnectionManager(
     // here: a controller restart clears the queue and the operator-side
     // reverse-sync plus the next user-triggered deploy/undeploy re-establish
     // state.
+    // AB#11118: a queued WorkloadDeployedDto of an agent host workload carries its host client's plaintext secret
+    // (secret-flagged value). This map is the only place it waits: process memory, never MongoDB, RabbitMQ or another
+    // store (SignalR runs without a backplane). Keep it that way - persisting this queue would store the secret at
+    // rest. A controller restart drops it; the workload stays Pending and the re-dispatch rotates a new secret.
     private readonly ConcurrentDictionary<(string TenantId, string DeploymentSiteRtId), ConcurrentDictionary<string, object>>
         _pendingWorkloadNotificationsByDeploymentSite = new();
 
@@ -93,6 +105,7 @@ internal class OperatorConnectionManager(
     {
         _connectedOperators.TryRemove(connectionId, out _);
         _operatorModeByConnection.TryRemove(connectionId, out _);
+        _workloadTypesByConnection.TryRemove(connectionId, out _);
         _identityByConnection.TryRemove(connectionId, out _);
         var orphaned = _poolsByConnection.TryRemove(connectionId, out var bucket)
             ? bucket.Keys.ToArray()
@@ -115,6 +128,28 @@ internal class OperatorConnectionManager(
             // returns null and OperatorHub.RegisterDeploymentSiteAsync skips enforcement.
             _operatorModeByConnection.TryRemove(connectionId, out _);
         }
+    }
+
+    public void SetSupportedWorkloadTypes(string connectionId, IReadOnlyCollection<WorkloadTypeDto> workloadTypes)
+    {
+        // Only kinds this controller knows count; an unknown value from a newer operator is meaningless here.
+        _workloadTypesByConnection[connectionId] = workloadTypes.Where(t => Enum.IsDefined(t)).ToHashSet();
+    }
+
+    public bool SupportsWorkloadType(string connectionId, WorkloadTypeDto workloadType) =>
+        (_workloadTypesByConnection.TryGetValue(connectionId, out var declared) ? declared : LegacyWorkloadTypes)
+        .Contains(workloadType);
+
+    public string? GetWorkloadTypeRefusal(string tenantId, string deploymentSiteRtId, WorkloadTypeDto workloadType)
+    {
+        var owners = GetConnectionsForDeploymentSite(tenantId, deploymentSiteRtId);
+        if (owners.Count == 0 || owners.Any(c => SupportsWorkloadType(c, workloadType)))
+        {
+            return null;
+        }
+
+        return $"The operator of this deployment site does not support workloads of the kind {workloadType}; " +
+               "nothing was sent to it. Update the Communication Operator of the site, then deploy again.";
     }
 
     public void SetOperatorIdentity(string connectionId, OperatorIdentity identity)
@@ -340,7 +375,7 @@ internal class OperatorConnectionManager(
         }
     }
 
-    public async Task NotifyWorkloadDeployedAsync(WorkloadDeployedDto workload)
+    public async Task<WorkloadDeployNotificationOutcome> NotifyWorkloadDeployedAsync(WorkloadDeployedDto workload)
     {
         // Track regardless of whether any operator is connected. Stored DTO is
         // the minimal undeploy payload so the cascade can use it as-is.
@@ -375,7 +410,24 @@ internal class OperatorConnectionManager(
             Logger.Warn(
                 "No operator currently owns deployment site rtId {DeploymentSiteRtId} for tenant '{TenantId}'; queueing workload-deployed notification for '{WorkloadName}' until the deploymentSite is registered",
                 workload.DeploymentSiteRtId, workload.TenantId, workload.WorkloadName);
-            return;
+            return WorkloadDeployNotificationOutcome.Queued;
+        }
+
+        // A kind an owner did not declare is never sent to it: an operator that pre-dates the kind would deploy it under
+        // a default (an agent host as an adapter, with the adapter's credentials). The deploy path refuses this case
+        // before it gets here; this is the second gate.
+        var unsupported = targetConnections.Where(c => !SupportsWorkloadType(c, workload.WorkloadType)).ToArray();
+        if (unsupported.Length > 0)
+        {
+            Logger.Error(
+                "Not sending workload '{WorkloadName}' (rtId {WorkloadRtId}, kind {WorkloadType}) of tenant '{TenantId}' to {Count} operator(s) that did not declare the kind",
+                workload.WorkloadName, workload.WorkloadRtId, workload.WorkloadType, workload.TenantId,
+                unsupported.Length);
+            targetConnections = targetConnections.Except(unsupported).ToArray();
+            if (targetConnections.Count == 0)
+            {
+                return WorkloadDeployNotificationOutcome.NotSent;
+            }
         }
 
         Logger.Info(
@@ -383,12 +435,14 @@ internal class OperatorConnectionManager(
             targetConnections.Count, workload.TenantId, workload.DeploymentSiteRtId,
             workload.WorkloadName, workload.WorkloadRtId, workload.ChartName, workload.ChartVersion);
 
+        var sent = 0;
         foreach (var connectionId in targetConnections)
         {
             try
             {
                 await hubContext.Clients.Client(connectionId)
                     .SendAsync(nameof(IOperatorHubCallbacks.WorkloadDeployedAsync), workload);
+                sent++;
             }
             catch (Exception ex)
             {
@@ -397,6 +451,8 @@ internal class OperatorConnectionManager(
                     connectionId, workload.TenantId, workload.DeploymentSiteRtId, workload.WorkloadName);
             }
         }
+
+        return sent > 0 ? WorkloadDeployNotificationOutcome.Sent : WorkloadDeployNotificationOutcome.NotSent;
     }
 
     public async Task NotifyPreUpdateTenantAsync(string tenantId)
@@ -542,6 +598,18 @@ internal class OperatorConnectionManager(
 
         foreach (var (workloadRtId, notification) in pending)
         {
+            // A queued deploy of a kind the registering operator did not declare is dropped, not sent: the workload
+            // stays Pending, and the pending-workload reconcile of this registration re-dispatches it through the
+            // deploy path, which refuses it with a message on the workload.
+            if (notification is WorkloadDeployedDto queuedDeploy &&
+                !SupportsWorkloadType(connectionId, queuedDeploy.WorkloadType))
+            {
+                Logger.Error(
+                    "Not replaying the queued deploy of workload rtId {WorkloadRtId} (kind {WorkloadType}, tenant '{TenantId}') to operator {ConnectionId}, which did not declare the kind",
+                    workloadRtId, queuedDeploy.WorkloadType, tenantId, connectionId);
+                continue;
+            }
+
             var methodName = notification switch
             {
                 WorkloadDeployedDto => nameof(IOperatorHubCallbacks.WorkloadDeployedAsync),
