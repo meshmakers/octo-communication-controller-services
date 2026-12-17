@@ -30,7 +30,8 @@ namespace Meshmakers.Octo.Backend.CommunicationControllerServices;
 ///         <c>DeployableWorkload.SetChartVersion-1</c> / <c>Deploy-1</c> accept since System.Communication 4.26.0. No other
 ///         endpoint and no hub admits that role. Read
 ///         endpoints keep
-///         <see cref="Constants.TenantCommunicationApiReadOnlyPolicy" />; <c>/operatorHub</c> keeps
+///         <see cref="Constants.TenantCommunicationApiReadOnlyPolicy" />, which has its own staged reader check
+///         (<see cref="CommunicationReadAuthorization" />); <c>/operatorHub</c> keeps
 ///         <see cref="Constants.SystemCommunicationApiPolicy" /> plus the operator identity check of AB#10133
 ///         (<see cref="OperatorHubIdentityOptions" />).
 ///     </para>
@@ -69,7 +70,8 @@ public static class CommunicationWriteAuthorization
     ///     <c>TenantManagement</c>), <see cref="Constants.SystemCommunicationApiPolicy" /> (scope only; the operator hub),
     ///     <see cref="Constants.TenantCommunicationApiReadWritePolicy" /> (scope plus a writer role, staged),
     ///     <see cref="Constants.TenantCommunicationWorkloadDeployPolicy" /> (scope plus a writer or the CD role, staged) and
-    ///     <see cref="Constants.TenantCommunicationApiReadOnlyPolicy" /> (either scope) and
+    ///     <see cref="Constants.TenantCommunicationApiReadOnlyPolicy" /> (either scope plus a reader role, staged,
+    ///     <see cref="CommunicationReadAuthorization" />) and
     ///     <see cref="Constants.SystemDiagnosticsPolicy" /> (system tenant and <c>TenantManagement</c>, staged, AB#10133).
     /// </summary>
     public static AuthorizationOptions AddCommunicationAuthorizationPolicies(this AuthorizationOptions options)
@@ -79,9 +81,7 @@ public static class CommunicationWriteAuthorization
             policy => policy.RequireClaim(InfrastructureCommon.ClaimScope, CommonConstants.OctoApiFullAccess));
         options.AddCommunicationWritePolicy();
         options.AddSystemDiagnosticsPolicy();
-        options.AddPolicy(Constants.TenantCommunicationApiReadOnlyPolicy,
-            policy => policy.RequireClaim(InfrastructureCommon.ClaimScope, CommonConstants.OctoApiFullAccess,
-                CommonConstants.OctoApiReadOnly));
+        options.AddCommunicationReadPolicy();
         return options;
     }
 
