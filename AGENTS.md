@@ -134,8 +134,7 @@ These rules bind new and changed code. Known exceptions in existing code are nam
 - **A workload deploy reaches the operator only through `DeploymentSiteService.DeployWorkloadAsync`, which checks the
   final deploy event with `IWorkloadAllowListGuard` right before `NotifyWorkloadDeployedAsync`**: Helm repository,
   image identities in the values and `ReceivesClusterSecrets` against the `WorkloadAllowList` options, never tenant
-  data. `Mode` defaults to `Audit` and is switched to `Enforce` by configuration, never in code; a deploy with
-  `ReceivesClusterSecrets` is held to every rule in every mode, `Audit` included; a refusal leaves the
+  data. `Mode` defaults to `Audit` and is switched to `Enforce` by configuration, never in code; a refusal leaves the
   workload's state alone. `docs/helm-workload-deploy.md`; tests `WorkloadAllowListTests`,
   `DeployWorkloadAllowListTests`.
 - **An endpoint or method that creates operator-managed resources checks `CommunicationEnabledGate.RefusalAsync` and
