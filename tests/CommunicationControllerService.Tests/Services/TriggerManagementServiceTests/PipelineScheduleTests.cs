@@ -8,6 +8,7 @@ using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.System.Communication.v4;
 using Meshmakers.Octo.Services.Contracts.DistributionEventHub.Commands;
 using Meshmakers.Octo.Services.Contracts.DistributionEventHub.Messages;
+using Meshmakers.Octo.Runtime.Contracts.MongoDb;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
 
@@ -831,5 +832,36 @@ internal class PipelineScheduleTests : TriggerManagementServiceTestsBase
             pausedTrigger.RtId, Arg.Any<RtDeploymentStateEnum>());
         await CommunicationRepository.DidNotReceive().SetPipelineTriggerDeploymentStateAsync(TenantId,
             undeployedOnlyTrigger.RtId, Arg.Any<RtDeploymentStateEnum>());
+    }
+
+    private void ArrangeDeletedTrigger() => CommunicationRepository.SetPipelineTriggerDeploymentStateAsync(TenantId,
+            _deployedFlowTrigger.RtId, Arg.Any<RtDeploymentStateEnum>())
+        .ThrowsAsync(EntityNotFoundException.IdNotFound("RtEntity", _deployedFlowTrigger.RtId.ToString()));
+
+    [Test]
+    public async Task UnschedulePipelinesAsync_TriggerDeletedMeanwhile_TheOtherTriggerIsStillUnscheduled()
+    {
+        ArrangeTriggers((_deployedFlowTrigger, [_deployedFlowPipeline]), (_otherFlowTrigger, [_otherFlowPipeline]));
+        ArrangeDeletedTrigger();
+
+        await TriggerManagementService.UnschedulePipelinesAsync(TenantId,
+            [_deployedFlowPipeline.RtId, _otherFlowPipeline.RtId]);
+
+        await CommunicationRepository.Received(1).SetPipelineTriggerDeploymentStateAsync(TenantId,
+            _otherFlowTrigger.RtId, RtDeploymentStateEnum.Undeployed);
+    }
+
+    [Test]
+    public async Task RemoveScheduleAsync_TriggerDeletedMeanwhile_TheOtherIsPausedAndTheJobsAreRemoved()
+    {
+        CommunicationRepository.GetTriggersAsync(TenantId).Returns(new[] { _deployedFlowTrigger, _otherFlowTrigger });
+        ArrangeDeletedTrigger();
+
+        await TriggerManagementService.RemoveScheduleAsync(TenantId);
+
+        await CommunicationRepository.Received(1).SetPipelineTriggerDeploymentStateAsync(TenantId,
+            _otherFlowTrigger.RtId, RtDeploymentStateEnum.Paused);
+        await RemoveRecurringJobsCommandClient.ReceivedWithAnyArgs(1).GetResponseWithRetry<GenericCommandResponse>(
+            default!);
     }
 }

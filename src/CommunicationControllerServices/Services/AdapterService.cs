@@ -451,7 +451,7 @@ internal class AdapterService(
 
                 foreach (var pipelineConfigurationDto in adapter.Configuration.Pipelines)
                 {
-                    await communicationRepository.SetPipelineDeploymentStateAsync(tenantId,
+                    await SetPipelineDeploymentStateUnlessDeletedAsync(tenantId,
                         pipelineConfigurationDto.PipelineRtEntityId, RtDeploymentStateEnum.Pending, null);
                 }
 
@@ -696,7 +696,7 @@ internal class AdapterService(
                 adapterTenant.RemoveConnectionIdIfConnection(adapter.AdapterRtEntityId, connectionId);
                 foreach (var pipelineConfigurationDto in adapter.Configuration.Pipelines)
                 {
-                    await communicationRepository.SetPipelineDeploymentStateAsync(tenantId,
+                    await SetPipelineDeploymentStateUnlessDeletedAsync(tenantId,
                         pipelineConfigurationDto.PipelineRtEntityId, RtDeploymentStateEnum.Pending, null);
                 }
             }
@@ -1126,7 +1126,7 @@ internal class AdapterService(
                     RtConfigurationStateEnum.Pending, null);
                 foreach (var pipelineConfigurationDto in configuration.Pipelines)
                 {
-                    await communicationRepository.SetPipelineDeploymentStateAsync(tenantId,
+                    await SetPipelineDeploymentStateUnlessDeletedAsync(tenantId,
                         pipelineConfigurationDto.PipelineRtEntityId, RtDeploymentStateEnum.Pending, null);
                 }
 
@@ -1272,7 +1272,7 @@ internal class AdapterService(
                 {
                     foreach (var pipelineConfigurationDto in adapter.Configuration.Pipelines)
                     {
-                        await communicationRepository.SetPipelineDeploymentStateAsync(tenantId,
+                        await SetPipelineDeploymentStateUnlessDeletedAsync(tenantId,
                             pipelineConfigurationDto.PipelineRtEntityId, RtDeploymentStateEnum.Pending, null);
                     }
 
@@ -2122,7 +2122,7 @@ internal class AdapterService(
 
                 if (rtAdapter.LifecycleMode == RtLifecycleModeEnum.Leased)
                 {
-                    await communicationRepository.SetPipelineDeploymentStateAsync(tenantId,
+                    await SetPipelineDeploymentStateUnlessDeletedAsync(tenantId,
                         rtUndeployPipeline.ToRtEntityId(), RtDeploymentStateEnum.Undeployed, null);
                     continue;
                 }
@@ -2147,7 +2147,7 @@ internal class AdapterService(
                         }
                         else
                         {
-                            await communicationRepository.SetPipelineDeploymentStateAsync(tenantId,
+                            await SetPipelineDeploymentStateUnlessDeletedAsync(tenantId,
                                 deployedPipelineConfigurationDto.PipelineRtEntityId,
                                 RtDeploymentStateEnum.Undeployed,
                                 null);
@@ -2269,6 +2269,36 @@ internal class AdapterService(
         return true;
     }
 
+    /// <summary>
+    ///     Writes the deployment state of one pipeline of a loop. A pipeline deleted since the loop's input was read is
+    ///     logged and skipped, so it cannot keep the other pipelines from getting their state.
+    /// </summary>
+    private Task SetPipelineDeploymentStateUnlessDeletedAsync(string tenantId, RtEntityId pipelineRtEntityId,
+        RtDeploymentStateEnum deploymentState, string? stateMessage)
+    {
+        return DeletedEntityWrite.TrySkipDeletedAsync(
+            () => communicationRepository.SetPipelineDeploymentStateAsync(tenantId, pipelineRtEntityId,
+                deploymentState, stateMessage),
+            () => Logger.Warn(
+                "[{TenantId}] Pipeline '{PipelineRtEntityId}' is deleted; its deployment state '{State}' is not written",
+                tenantId, pipelineRtEntityId, deploymentState));
+    }
+
+    /// <summary>
+    ///     Writes the configuration state an adapter acknowledged. The adapter may have been deleted while it was
+    ///     connected; its pipelines still get their state.
+    /// </summary>
+    private Task SetAcknowledgedConfigurationStateAsync(string tenantId, RtEntityId adapterRtEntityId,
+        RtConfigurationStateEnum configurationState, string? message)
+    {
+        return DeletedEntityWrite.TrySkipDeletedAsync(
+            () => communicationRepository.SetAdapterConfigurationStateAsync(tenantId, adapterRtEntityId,
+                configurationState, message),
+            () => Logger.Warn(
+                "[{TenantId}] Adapter '{AdapterRtEntityId}' is deleted; its configuration state '{State}' is not written",
+                tenantId, adapterRtEntityId, configurationState));
+    }
+
     public async Task UpdateConfigurationStateAsync(string tenantId, RtEntityId adapterRtEntityId,
         DeploymentResult deploymentResult)
     {
@@ -2289,7 +2319,7 @@ internal class AdapterService(
             {
                 if (deploymentResult.IsSuccess)
                 {
-                    await communicationRepository.SetAdapterConfigurationStateAsync(tenantId, adapterRtEntityId,
+                    await SetAcknowledgedConfigurationStateAsync(tenantId, adapterRtEntityId,
                         RtConfigurationStateEnum.Configured, null);
                     _lastReportedConfigurationState[(tenantId, adapterRtEntityId)] =
                         (RtConfigurationStateEnum.Configured, null);
@@ -2301,7 +2331,7 @@ internal class AdapterService(
 
                     foreach (var pipelineConfigurationDto in adapter.Configuration.Pipelines)
                     {
-                        await communicationRepository.SetPipelineDeploymentStateAsync(tenantId,
+                        await SetPipelineDeploymentStateUnlessDeletedAsync(tenantId,
                             pipelineConfigurationDto.PipelineRtEntityId, RtDeploymentStateEnum.Deployed, null);
                     }
 
@@ -2312,7 +2342,7 @@ internal class AdapterService(
                 else
                 {
                     var message = GenerateAdapterMessages(deploymentResult);
-                    await communicationRepository.SetAdapterConfigurationStateAsync(tenantId, adapterRtEntityId,
+                    await SetAcknowledgedConfigurationStateAsync(tenantId, adapterRtEntityId,
                         RtConfigurationStateEnum.Error, message);
                     _lastReportedConfigurationState[(tenantId, adapterRtEntityId)] =
                         (RtConfigurationStateEnum.Error, message);
@@ -2326,7 +2356,7 @@ internal class AdapterService(
                             state = RtDeploymentStateEnum.Error;
                         }
 
-                        await communicationRepository.SetPipelineDeploymentStateAsync(tenantId,
+                        await SetPipelineDeploymentStateUnlessDeletedAsync(tenantId,
                             pipelineConfigurationDto.PipelineRtEntityId, state, pipelineMessage);
                     }
 
@@ -2767,7 +2797,7 @@ internal class AdapterService(
                         adapter.AdapterRtEntityId, RtConfigurationStateEnum.Pending, null);
                     foreach (var pipelineConfigurationDto in adapterConfigurationDto.Pipelines)
                     {
-                        await communicationRepository.SetPipelineDeploymentStateAsync(tenantId,
+                        await SetPipelineDeploymentStateUnlessDeletedAsync(tenantId,
                             pipelineConfigurationDto.PipelineRtEntityId, RtDeploymentStateEnum.Pending, null);
                     }
 

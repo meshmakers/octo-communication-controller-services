@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- AB#11317 Fix: a state write over several entities skips an entity that was deleted meanwhile, logs it with its rtId and
+  goes on with the others. Covered: the pipelines of an adapter's acknowledged, unregistered, disconnected, pushed or
+  undeployed configuration, the adapter's own state on its acknowledgement, the operator's reverse-sync
+  (`RestoreDeployedStateAsync`), the workloads of the deployment-state recompute and the triggers of a schedule removal.
+  Before, one erased entity stopped the rest of such a loop. The reverse-sync no longer writes an archived workload, but
+  keeps tracking it, so the undeploy of the tenant still reaches its release. **Release order:** this version must run
+  before octo-construction-kit-engine-mongodb refuses updates of archived entities (AB#11317); it works with both
+  engine versions.
+
 - **AB#11225** (Feature AB#11219, security) — the host client `octo-agent-host-workload-<rtId>` of an agent host
   workload gets the scope `octo_agent_host` only, no longer `octo_api`: its secret lives on customer or edge machines,
   and the new scope opens only the AI service's host channel (asset repository, MCP, this controller and the other AI
