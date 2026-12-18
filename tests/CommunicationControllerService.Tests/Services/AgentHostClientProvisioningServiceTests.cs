@@ -17,8 +17,8 @@ using NSubstitute.ExceptionExtensions;
 namespace Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Services;
 
 /// <summary>
-///     AB#11118: the host client of an agent host workload is a client_credentials client with scope octo_api and the
-///     single role AgentSessionReporter, nobody may act as it; every rotation gives it a fresh secret; a revoke leaves
+///     AB#11118: the host client of an agent host workload is a client_credentials client with the single scope
+///     octo_agent_host (AB#11225, before: octo_api) and the single role AgentSessionReporter, nobody may act as it; every rotation gives it a fresh secret; a revoke leaves
 ///     it no grant type and no scope, so the token endpoint issues nothing for it. Literals on purpose: the identity
 ///     side and the AI service's enrolment check rely on them.
 /// </summary>
@@ -38,6 +38,7 @@ internal class AgentHostClientProvisioningServiceTests
     {
         ArrangeIdentity(CreateIdentityDataResult.Success);
         ArrangeRoles(Role("TenantAdministrator"), Role("AgentSessionReporter"));
+        ArrangeApiScopes(ApiScope("octo_api"), ApiScope("octo_agent_host"));
         _repository.GetClientsByIdPrefixAsync(TenantId, Arg.Any<string>()).Returns(Array.Empty<RtEntity>());
         var services = new ServiceCollection();
         services.AddSingleton(_commandClient);
@@ -65,6 +66,23 @@ internal class AgentHostClientProvisioningServiceTests
         return role;
     }
 
+    private static RtEntity ApiScope(string name, bool? enabled = true)
+    {
+        var scope = new RtEntity { RtId = OctoObjectId.GenerateNewId() };
+        scope.SetAttributeValue("Name", AttributeValueTypesDto.String, name);
+        if (enabled != null)
+        {
+            scope.SetAttributeValue("Enabled", AttributeValueTypesDto.Boolean, enabled.Value);
+        }
+
+        return scope;
+    }
+
+    private void ArrangeApiScopes(params RtEntity[] scopes)
+    {
+        _repository.GetApiScopesAsync(TenantId).Returns(scopes);
+    }
+
     private void ArrangeRoles(params RtEntity[] roles)
     {
         _repository.GetRolesAsync(TenantId).Returns(roles);
@@ -79,7 +97,7 @@ internal class AgentHostClientProvisioningServiceTests
     }
 
     [Test]
-    public async Task Rotate_SendsAClientCredentialsClientWithOnlyTheReporterRole_AndStoresOnlyTheId()
+    public async Task Rotate_SendsAClientCredentialsClientWithOnlyTheHostScopeAndTheReporterRole_AndStoresOnlyTheId()
     {
         var credentials = await _sut.RotateAsync(TenantId, WorkloadRtId);
 
@@ -87,7 +105,8 @@ internal class AgentHostClientProvisioningServiceTests
         using var _ = Assert.Multiple();
         await Assert.That(client.ClientId).IsEqualTo($"octo-agent-host-workload-{WorkloadRtId}");
         await Assert.That(client.AllowedGrantTypes).IsEquivalentTo(new[] { "client_credentials" });
-        await Assert.That(client.AllowedScopes).IsEquivalentTo(new[] { "octo_api" });
+        // AB#11225: never octo_api - the secret lives on customer or edge machines.
+        await Assert.That(client.AllowedScopes).IsEquivalentTo(new[] { "octo_agent_host" });
         await Assert.That(client.AssignedRoleNames!).IsEquivalentTo(new[] { "AgentSessionReporter" });
         await Assert.That(client.MayActAsClientIds).IsNull();
         await Assert.That(client.AllowOfflineAccess).IsFalse();
@@ -306,6 +325,13 @@ internal class AgentHostClientProvisioningServiceTests
         return client;
     }
 
+    private static RtEntity HostClient(OctoObjectId workloadRtId, params string[] scopes)
+    {
+        var client = Client($"octo-agent-host-workload-{workloadRtId}", "client_credentials");
+        client.SetAttributeValue("AllowedScopes", AttributeValueTypesDto.StringArray, scopes.ToList());
+        return client;
+    }
+
     [Test]
     public async Task RevokeOrphaned_RevokesOnlyValidClientsOfDeletedAgentHosts()
     {
@@ -459,5 +485,210 @@ internal class AgentHostClientProvisioningServiceTests
         await Assert.ThrowsAsync<AgentHostClientProvisioningException>(() => _sut.RotateAsync(TenantId, WorkloadRtId));
 
         await Assert.That(SentClients()).IsEmpty();
+    }
+
+    // AB#11225: the host client's scope must exist in the tenant before a client gets it (identity would store an
+    // unknown scope and answer Success; the pod's token requests would then fail).
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task AbuseCase_RotateWithoutAnEnabledHostScope_RefusesAndCreatesNoClient(bool presentButDisabled)
+    {
+        if (presentButDisabled)
+        {
+            ArrangeApiScopes(ApiScope("octo_api"), ApiScope("octo_agent_host", enabled: false));
+        }
+        else
+        {
+            ArrangeApiScopes(ApiScope("octo_api"), ApiScope("octo_agent_hostx"));
+        }
+
+        var e = await Assert.ThrowsAsync<AgentHostClientProvisioningException>(() =>
+            _sut.RotateAsync(TenantId, WorkloadRtId));
+
+        using var _ = Assert.Multiple();
+        await Assert.That(e!.Message).Contains("octo_agent_host");
+        await Assert.That(e.Message).Contains("System.Identity.Bootstrap 1.17.0");
+        await Assert.That(SentClients()).IsEmpty();
+        await _repository.DidNotReceive().SetAgentHostWorkloadHostClientIdAsync(Arg.Any<string>(),
+            Arg.Any<OctoObjectId>(), Arg.Any<string?>());
+    }
+
+    [Test]
+    public async Task AbuseCase_RotateWithUnreadableApiScopes_RefusesAndCreatesNoClient()
+    {
+        _repository.GetApiScopesAsync(TenantId).ThrowsAsync(new InvalidOperationException("database down"));
+
+        await Assert.ThrowsAsync<AgentHostClientProvisioningException>(() => _sut.RotateAsync(TenantId, WorkloadRtId));
+
+        await Assert.That(SentClients()).IsEmpty();
+    }
+
+    [Test]
+    public async Task Rotate_HostScopeWithoutAnEnabledAttribute_Provisions()
+    {
+        // An entity without the attribute is not disabled; only an explicit false refuses.
+        ArrangeApiScopes(ApiScope("octo_agent_host", enabled: null));
+
+        await _sut.RotateAsync(TenantId, WorkloadRtId);
+
+        await Assert.That(SentClients().Single().AllowedScopes).IsEquivalentTo(new[] { "octo_agent_host" });
+    }
+
+    private void ArrangeLiveAgentHost(OctoObjectId workloadRtId)
+    {
+        _repository.GetWorkloadByRtIdAsync(TenantId, workloadRtId)
+            .Returns(new RtAgentHostWorkload { RtId = workloadRtId, RtState = RtState.Active });
+    }
+
+    // AB#11225 migration: a live host client that still carries octo_api gets exactly octo_agent_host, its role, and
+    // no secret - identity keeps the stored one, so the running pod keeps working.
+    [Test]
+    [Arguments("octo_api")]
+    [Arguments("octo_api,octo_agent_host")]
+    [Arguments("octo_api.read_only")]
+    public async Task Sweep_LiveHostClientWithAnotherScope_IsRescopedWithoutANewSecret(string scopes)
+    {
+        var live = OctoObjectId.GenerateNewId();
+        _repository.GetClientsByIdPrefixAsync(TenantId, "octo-agent-host-workload-")
+            .Returns([HostClient(live, scopes.Split(','))]);
+        ArrangeLiveAgentHost(live);
+
+        var revoked = await _sut.RevokeOrphanedAsync(TenantId);
+
+        var sent = SentClients();
+        using var _ = Assert.Multiple();
+        await Assert.That(revoked).IsEmpty();
+        await Assert.That(sent.Count).IsEqualTo(1);
+        await Assert.That(sent[0].ClientId).IsEqualTo($"octo-agent-host-workload-{live}");
+        await Assert.That(sent[0].ClientSecret).IsNull();
+        await Assert.That(sent[0].RequireClientSecret).IsTrue();
+        await Assert.That(sent[0].AllowedScopes).IsEquivalentTo(new[] { "octo_agent_host" });
+        await Assert.That(sent[0].AllowedGrantTypes).IsEquivalentTo(new[] { "client_credentials" });
+        await Assert.That(sent[0].AssignedRoleNames!).IsEquivalentTo(new[] { "AgentSessionReporter" });
+        await Assert.That(sent[0].MayActAsClientIds).IsNull();
+        await Assert.That(sent[0].AllowOfflineAccess).IsFalse();
+        await _repository.DidNotReceive().SetAgentHostWorkloadHostClientIdAsync(Arg.Any<string>(),
+            Arg.Any<OctoObjectId>(), Arg.Any<string?>());
+    }
+
+    [Test]
+    public async Task Sweep_HostClientAlreadyOnTheHostScope_SendsNothing()
+    {
+        var live = OctoObjectId.GenerateNewId();
+        _repository.GetClientsByIdPrefixAsync(TenantId, "octo-agent-host-workload-")
+            .Returns([HostClient(live, "octo_agent_host")]);
+        ArrangeLiveAgentHost(live);
+
+        var revoked = await _sut.RevokeOrphanedAsync(TenantId);
+
+        using var _ = Assert.Multiple();
+        await Assert.That(revoked).IsEmpty();
+        await Assert.That(SentClients()).IsEmpty();
+    }
+
+    [Test]
+    public async Task Sweep_TwoRuns_RescopeOnce()
+    {
+        // Idempotent: the second sweep reads the client as identity stored it after the first.
+        var live = OctoObjectId.GenerateNewId();
+        _repository.GetClientsByIdPrefixAsync(TenantId, "octo-agent-host-workload-")
+            .Returns([HostClient(live, "octo_api")], [HostClient(live, "octo_agent_host")]);
+        ArrangeLiveAgentHost(live);
+
+        await _sut.RevokeOrphanedAsync(TenantId);
+        await _sut.RevokeOrphanedAsync(TenantId);
+
+        await Assert.That(SentClients().Count).IsEqualTo(1);
+    }
+
+    // Abuse case: a re-scope request for an agent client (octo_agent) - identity would take it edges-only.
+    [Test]
+    public async Task AbuseCase_Sweep_AgentClientOfALiveWorkload_IsNotRescoped()
+    {
+        var live = OctoObjectId.GenerateNewId();
+        _repository.GetClientsByIdPrefixAsync(TenantId, "octo-agent-host-workload-")
+            .Returns([HostClient(live, "octo_agent", "octo_api")]);
+        ArrangeLiveAgentHost(live);
+
+        var revoked = await _sut.RevokeOrphanedAsync(TenantId);
+
+        using var _ = Assert.Multiple();
+        await Assert.That(revoked).IsEmpty();
+        await Assert.That(SentClients()).IsEmpty();
+    }
+
+    [Test]
+    public async Task Sweep_RevokedClientOfALiveWorkload_IsNotRescoped()
+    {
+        // A revoked client has no grant type; giving it a scope back would be a half re-enable.
+        var live = OctoObjectId.GenerateNewId();
+        var revokedClient = Client($"octo-agent-host-workload-{live}");
+        revokedClient.SetAttributeValue("AllowedScopes", AttributeValueTypesDto.StringArray,
+            new List<string> { "octo_api" });
+        _repository.GetClientsByIdPrefixAsync(TenantId, "octo-agent-host-workload-").Returns([revokedClient]);
+        ArrangeLiveAgentHost(live);
+
+        await _sut.RevokeOrphanedAsync(TenantId);
+
+        await Assert.That(SentClients()).IsEmpty();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task AbuseCase_Sweep_WithoutTheHostScopeInTheTenant_RescopesNothing(bool unreadable)
+    {
+        // Fail closed: a client re-scoped to a scope the tenant does not know could no longer get a token.
+        var live = OctoObjectId.GenerateNewId();
+        _repository.GetClientsByIdPrefixAsync(TenantId, "octo-agent-host-workload-")
+            .Returns([HostClient(live, "octo_api")]);
+        ArrangeLiveAgentHost(live);
+        if (unreadable)
+        {
+            _repository.GetApiScopesAsync(TenantId).ThrowsAsync(new InvalidOperationException("database down"));
+        }
+        else
+        {
+            ArrangeApiScopes(ApiScope("octo_api"));
+        }
+
+        var revoked = await _sut.RevokeOrphanedAsync(TenantId);
+
+        using var _ = Assert.Multiple();
+        await Assert.That(revoked).IsEmpty();
+        await Assert.That(SentClients()).IsEmpty();
+    }
+
+    [Test]
+    public async Task Sweep_ARefusedRescope_DoesNotStopTheSweep()
+    {
+        // Best effort per client: the next client is still re-scoped, the orphan still revoked, and the API scopes
+        // are read once per sweep.
+        var failing = OctoObjectId.GenerateNewId();
+        var other = OctoObjectId.GenerateNewId();
+        var deleted = OctoObjectId.GenerateNewId();
+        _repository.GetClientsByIdPrefixAsync(TenantId, "octo-agent-host-workload-").Returns([
+            HostClient(failing, "octo_api"), HostClient(other, "octo_api"), HostClient(deleted, "octo_api")
+        ]);
+        ArrangeLiveAgentHost(failing);
+        ArrangeLiveAgentHost(other);
+        _repository.GetWorkloadByRtIdAsync(TenantId, deleted).Returns((RtDeployableWorkload?)null);
+        var failingClientId = $"octo-agent-host-workload-{failing}";
+        _commandClient
+            .GetResponse<EnumCommandResponse<CreateIdentityDataResult>>(
+                Arg.Is<CreateIdentityDataCommandRequest>(r => r.Clients!.Single().ClientId == failingClientId),
+                Arg.Any<CancellationToken>(), Arg.Any<TimeSpan?>())
+            .ThrowsAsync(new TimeoutException("no answer"));
+
+        var revoked = await _sut.RevokeOrphanedAsync(TenantId);
+
+        var sent = SentClients();
+        using var _ = Assert.Multiple();
+        await Assert.That(revoked).IsEquivalentTo(new[] { $"octo-agent-host-workload-{deleted}" });
+        await Assert.That(sent.Count).IsEqualTo(3);
+        await Assert.That(sent.Single(c => c.ClientId == $"octo-agent-host-workload-{other}").AllowedScopes)
+            .IsEquivalentTo(new[] { "octo_agent_host" });
+        await _repository.Received(1).GetApiScopesAsync(TenantId);
     }
 }

@@ -1185,6 +1185,13 @@ public interface ICommunicationRepository
     Task<IReadOnlyCollection<RtEntity>> GetClientsByIdPrefixAsync(string tenantId, string clientIdPrefix);
 
     /// <summary>
+    /// AB#11225: the <c>System.Identity/ApiScope</c> entities of the tenant, read untyped (see
+    /// <see cref="SystemIdentityCkIds" />). The agent host provisioning checks that the host client's scope
+    /// <c>octo_agent_host</c> exists before it gives a client that scope.
+    /// </summary>
+    Task<IReadOnlyCollection<RtEntity>> GetApiScopesAsync(string tenantId);
+
+    /// <summary>
     /// AB#6550: all <c>System.Communication/PipelineRoleGrant</c> entities of the tenant (blueprint role grants for the
     /// adapters' pipeline service accounts).
     /// </summary>

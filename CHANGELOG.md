@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **AB#11225** (Feature AB#11219, security) — the host client `octo-agent-host-workload-<rtId>` of an agent host
+  workload gets the scope `octo_agent_host` only, no longer `octo_api`: its secret lives on customer or edge machines,
+  and the new scope opens only the AI service's host channel (asset repository, MCP, this controller and the other AI
+  service routes refuse it). A deploy is refused before any client is written when the tenant has no enabled API scope
+  `octo_agent_host` (System.Identity.Bootstrap 1.17.0, identity #392). The host client sweep (tenant load, site
+  registration) re-scopes every live host client that still carries another scope to `octo_agent_host` with role
+  `AgentSessionReporter`, **without a new secret** (identity keeps the stored one), idempotent and logged per client;
+  agent clients (`octo_agent`) and revoked clients are left alone. **Rollout precondition:** identity with
+  System.Identity.Bootstrap 1.17.0 and the ai-services and octo-cli changes of AB#11225 first; until a tenant holds
+  the scope, its deploys of agent hosts are refused and nothing is re-scoped.
+
 - AB#11227 Refactor: the reader roles of the read authorization (AB#11222) use `CommonConstants.TenantReaderRole` of
   octo-sdk instead of the controller's own `CommunicationReadAuthorization.TenantReaderRole` (removed; same value
   "TenantReader"). The chart value for the mode is `communicationReadAuthorization.mode` of octo-helm-core (AB#11227).

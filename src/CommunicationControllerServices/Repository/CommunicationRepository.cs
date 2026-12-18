@@ -4970,6 +4970,25 @@ internal class CommunicationRepository : ICommunicationRepository
     }
 
     /// <inheritdoc />
+    public async Task<IReadOnlyCollection<RtEntity>> GetApiScopesAsync(string tenantId)
+    {
+        var tenantRepository = await _systemContext.FindTenantRepositoryAsync(tenantId);
+
+        using var session = await tenantRepository.GetSessionAsync();
+        try
+        {
+            var resultSet = await tenantRepository.GetRtEntitiesByTypeAsync(session,
+                SystemIdentityCkIds.RtCkApiScopeTypeId, RtEntityQueryOptions.Create());
+
+            return resultSet.Items.ToList();
+        }
+        catch (Exception e)
+        {
+            throw CommunicationRepositoryException.CommonFailedGettingApiScopes(tenantId, e);
+        }
+    }
+
+    /// <inheritdoc />
     public async Task<IReadOnlyCollection<RtPipelineRoleGrant>> GetPipelineRoleGrantsAsync(string tenantId)
     {
         var tenantRepository = await _systemContext.FindTenantRepositoryAsync(tenantId);

@@ -144,6 +144,34 @@ internal class CommunicationWriteAuthorizationHttpTests
         await Assert.That(host.WriteExecutions).IsEqualTo(0);
     }
 
+    // AB#11225 abuse case: the token of an agent host workload's host client (scope octo_agent_host only, role
+    // AgentSessionReporter) calls no write, deploy, execute or read endpoint, in every mode - also when a writer role was
+    // added to the client by hand.
+    [Test]
+    [Arguments(null, "/write", null)]
+    [Arguments("LogOnly", "/write", null)]
+    [Arguments("Enforce", "/write", null)]
+    [Arguments("Enforce", "/write", CommonConstants.CommunicationManagementRole)]
+    [Arguments("LogOnly", "/deploy", CommonConstants.WorkloadDeploymentRole)]
+    [Arguments("Enforce", "/deploy", CommonConstants.TenantManagementRole)]
+    [Arguments("LogOnly", "/execute", CommonConstants.CommunicationManagementRole)]
+    [Arguments("Enforce", "/execute", null)]
+    [Arguments("LogOnly", "/read", null)]
+    [Arguments("Enforce", "/read", null)]
+    public async Task AgentHostToken_Is403InEveryMode(string? mode, string path, string? extraRole)
+    {
+        await using var host = await GateHost.StartAsync(mode);
+        var roles = extraRole == null ? new[] { "AgentSessionReporter" } : new[] { "AgentSessionReporter", extraRole };
+
+        var response = await host.SendAsync(path,
+            Caller.Service("octo-agent-host-workload-6600000000000000000000aa", roles).WithScope("octo_agent_host"));
+
+        using var _ = Assert.Multiple();
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+        await Assert.That(host.WriteExecutions + host.DeployExecutions + host.ExecuteExecutions + host.ReadExecutions)
+            .IsEqualTo(0);
+    }
+
     // Staging: without configuration (and in LogOnly) the role-less caller still passes, as before the change.
     [Test]
     [Arguments(null)]
