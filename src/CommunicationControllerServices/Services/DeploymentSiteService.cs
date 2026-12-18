@@ -447,10 +447,9 @@ internal class DeploymentSiteService : IDeploymentSiteService
         }
 
         // every dispatch to the operator - explicit, starter or reconciliation - passes here,
-        // so the allow-list is checked on exactly what the operator would receive. Enforce, and Audit for a workload
-        // with ReceivesClusterSecrets, refuse before the operator is told; Audit only logs the others. Like the
-        // hostname guard, a refusal does not change the workload's state: the release that runs keeps running, and
-        // the caller gets the rule in the message.
+        // so the allow-list is checked on exactly what the operator would receive. Audit logs what Enforce would
+        // refuse; Enforce refuses before the operator is told. Like the hostname guard, a refusal does not change the
+        // workload's state: the release that runs keeps running, and the caller gets the rule in the message.
         EnsureWorkloadIsOnAllowList(tenantId, workload, built.Dto);
 
         // AB#11118: the agent host's own host client gets its new secret only here, after every controller-side check
@@ -574,18 +573,18 @@ internal class DeploymentSiteService : IDeploymentSiteService
             return;
         }
 
-        var outcome = check.Enforced ? "refused" : "would be refused in Enforce";
         foreach (var violation in check.Violations)
         {
             Logger.Warn(
                 "[{TenantId}] Workload allow-list ({Mode}): workload '{WorkloadName}' ({WorkloadRtId}) {Outcome} - {Rule}: {Detail}",
-                tenantId, check.Mode, workload.Name, workload.RtId.ToString(), outcome, violation.Rule, violation.Detail);
+                tenantId, check.Mode, workload.Name, workload.RtId.ToString(),
+                check.Refused ? "refused" : "would be refused in Enforce", violation.Rule, violation.Detail);
         }
 
         if (check.Refused)
         {
             throw DeploymentSiteServiceException.WorkloadNotOnAllowList(tenantId, workload.RtId, workload.Name,
-                check.EnforcedViolations);
+                check.Violations);
         }
     }
 
