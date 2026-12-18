@@ -4,9 +4,12 @@
 
 - AB#11317 Fix: a state write over several entities skips an entity that was deleted meanwhile, logs it with its rtId and
   goes on with the others. Covered: the pipelines of an adapter's acknowledged, unregistered, disconnected, pushed or
-  undeployed configuration, the adapter's own state on its acknowledgement, the operator's reverse-sync
-  (`RestoreDeployedStateAsync`), the workloads of the deployment-state recompute and the triggers of a schedule removal.
-  Before, one erased entity stopped the rest of such a loop. The reverse-sync no longer writes an archived workload, but
+  undeployed configuration, the adapter's own state on its acknowledgement and in a push to several adapters, the
+  operator's reverse-sync (`RestoreDeployedStateAsync`), the workloads of the deployment-state recompute and the triggers
+  of a schedule removal or deploy. Before, one erased entity stopped the rest of such a loop. A trigger deleted while it
+  is scheduled gets its recurring jobs cancelled and is no failure of the deploy. The undeploy of a data flow with
+  several pipelines on one adapter writes each state once and no longer sets the adapter's pipelines of other data flows
+  to `Undeployed` for a moment. The reverse-sync no longer writes an archived workload, but
   keeps tracking it, so the undeploy of the tenant still reaches its release. **Release order:** this version must run
   before octo-construction-kit-engine-mongodb refuses updates of archived entities (AB#11317); it works with both
   engine versions.

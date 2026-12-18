@@ -586,8 +586,8 @@ internal class TriggerManagementService(
                         tenantId, pipelineTrigger.RtId);
                     await eventService.StoreErrorEventAsync(tenantId,
                         $"Trigger '{pipelineTrigger.RtId}' has no associated pipelines and cannot be deployed.");
-                    await communicationRepository.SetPipelineTriggerDeploymentStateAsync(tenantId,
-                        pipelineTrigger.RtId, RtDeploymentStateEnum.Error);
+                    await SetTriggerStateUnlessDeletedAsync(tenantId, pipelineTrigger.RtId,
+                        RtDeploymentStateEnum.Error);
                     continue;
                 }
 
@@ -597,15 +597,22 @@ internal class TriggerManagementService(
                     logger.LogInformation(
                         "[{TenantId}] Trigger '{TriggerRtId}' is not scheduled: all of its pipelines are undeployed",
                         tenantId, pipelineTrigger.RtId);
-                    await communicationRepository.SetPipelineTriggerDeploymentStateAsync(tenantId,
-                        pipelineTrigger.RtId, RtDeploymentStateEnum.Undeployed);
+                    await SetTriggerStateUnlessDeletedAsync(tenantId, pipelineTrigger.RtId,
+                        RtDeploymentStateEnum.Undeployed);
                     continue;
                 }
 
                 ThrowIfCronExpressionIsInvalid(pipelineTrigger);
                 schedulingAttempted = true;
                 schedulingAttemptCount++;
-                await ScheduleTriggerAsync(tenantId, scheduleGroup, pipelineTrigger, deployedPipelines);
+                if (!await ScheduleTriggerAsync(tenantId, scheduleGroup, pipelineTrigger, deployedPipelines))
+                {
+                    // a deleted trigger is neither a success nor a failure of the rebuild
+                    schedulingAttemptCount--;
+                    schedulingAttempted = false;
+                    await CancelSchedulesOfTriggerAsync(tenantId, scheduleGroup, pipelineTrigger,
+                        pipelineTriggerKeyValue.Value);
+                }
             }
             catch (Exception e)
             {
@@ -668,7 +675,11 @@ internal class TriggerManagementService(
         return triggerDataFlowRtId is { } dataFlowRtId ? await PipelinesOfDataFlowAsync(tenantId, dataFlowRtId) : [];
     }
 
-    private async Task ScheduleTriggerAsync(string tenantId, string scheduleGroup, RtPipelineTrigger pipelineTrigger,
+    /// <summary>
+    ///     Registers the recurring sends of one trigger and sets it Deployed. Returns false when the trigger was deleted
+    ///     meanwhile: the caller has to cancel its jobs, nothing else would.
+    /// </summary>
+    private async Task<bool> ScheduleTriggerAsync(string tenantId, string scheduleGroup, RtPipelineTrigger pipelineTrigger,
         IEnumerable<RtPipeline> triggeredPipelines)
     {
         foreach (var meshPipeline in triggeredPipelines)
@@ -766,8 +777,7 @@ internal class TriggerManagementService(
             }
         }
 
-        await communicationRepository.SetPipelineTriggerDeploymentStateAsync(tenantId,
-            pipelineTrigger.RtId, RtDeploymentStateEnum.Deployed);
+        return await SetTriggerStateUnlessDeletedAsync(tenantId, pipelineTrigger.RtId, RtDeploymentStateEnum.Deployed);
     }
 
     public async Task SchedulePipelinesAsync(string tenantId, IReadOnlyCollection<OctoObjectId> pipelineRtIds)
@@ -789,8 +799,12 @@ internal class TriggerManagementService(
                     }
 
                     ThrowIfCronExpressionIsInvalid(pipelineTrigger);
-                    await ScheduleTriggerAsync(tenantId, scheduleGroup, pipelineTrigger,
-                        triggeredPipelines.Where(pipeline => pipelineRtIds.Contains(pipeline.RtId)));
+                    if (!await ScheduleTriggerAsync(tenantId, scheduleGroup, pipelineTrigger,
+                            triggeredPipelines.Where(pipeline => pipelineRtIds.Contains(pipeline.RtId))))
+                    {
+                        await CancelSchedulesOfTriggerAsync(tenantId, scheduleGroup, pipelineTrigger,
+                            triggeredPipelines);
+                    }
                 }
                 catch (Exception e)
                 {

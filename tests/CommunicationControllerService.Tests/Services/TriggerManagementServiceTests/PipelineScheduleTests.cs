@@ -864,4 +864,75 @@ internal class PipelineScheduleTests : TriggerManagementServiceTestsBase
         await RemoveRecurringJobsCommandClient.ReceivedWithAnyArgs(1).GetResponseWithRetry<GenericCommandResponse>(
             default!);
     }
+
+    private async Task AssertTheDeletedTriggerHasNoJobAndIsNoFailureAsync(params RtPipeline[] pipelines)
+    {
+        foreach (var scheduleId in pipelines.SelectMany(pipeline =>
+                     TriggerManagementService.ScheduleIds(_deployedFlowTrigger.RtId, pipeline.RtId)))
+        {
+            await DistributionEventHubService.Received().CancelScheduledRecurringSendAsync(scheduleId, ScheduleGroup);
+        }
+
+        await CommunicationRepository.DidNotReceive().SetPipelineTriggerDeploymentStateAsync(TenantId,
+            _deployedFlowTrigger.RtId, RtDeploymentStateEnum.Error);
+        await CommunicationRepository.Received(1).SetPipelineTriggerDeploymentStateAsync(TenantId,
+            _otherFlowTrigger.RtId, RtDeploymentStateEnum.Deployed);
+        await CommunicationEventService.DidNotReceiveWithAnyArgs().StoreErrorEventAsync(default!, default!);
+    }
+
+    [Test]
+    public async Task UpdateScheduleAsync_TriggerDeletedWhileItIsScheduled_ItsJobsAreCancelledAndItIsNoFailure()
+    {
+        ArrangeTriggers((_deployedFlowTrigger, [_deployedFlowPipeline]), (_otherFlowTrigger, [_otherFlowPipeline]));
+        ArrangeDeletedTrigger();
+
+        await TriggerManagementService.UpdateScheduleAsync(TenantId);
+
+        using var _ = Assert.Multiple();
+        await AssertTheDeletedTriggerHasNoJobAndIsNoFailureAsync(_deployedFlowPipeline);
+    }
+
+    [Test]
+    public async Task SchedulePipelinesAsync_TriggerDeletedWhileItIsScheduled_TheJobsOfAllItsPipelinesAreCancelled()
+    {
+        var scheduledEarlier = RtEntityCreator.CreatePipeline();
+        ArrangeTriggers((_deployedFlowTrigger, [_deployedFlowPipeline, scheduledEarlier]),
+            (_otherFlowTrigger, [_otherFlowPipeline]));
+        ArrangeDeletedTrigger();
+
+        await TriggerManagementService.SchedulePipelinesAsync(TenantId,
+            [_deployedFlowPipeline.RtId, _otherFlowPipeline.RtId]);
+
+        using var _ = Assert.Multiple();
+        await AssertTheDeletedTriggerHasNoJobAndIsNoFailureAsync(_deployedFlowPipeline, scheduledEarlier);
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task UpdateScheduleAsync_ATriggerThatIsNotScheduledIsDeletedMeanwhile_IsNoFailure(bool hasPipeline)
+    {
+        _deployedFlowPipeline.DeploymentState = RtDeploymentStateEnum.Undeployed;
+        ArrangeTriggers((_deployedFlowTrigger, hasPipeline ? [_deployedFlowPipeline] : []),
+            (_otherFlowTrigger, [_otherFlowPipeline]));
+        ArrangeDeletedTrigger();
+
+        await TriggerManagementService.UpdateScheduleAsync(TenantId);
+
+        await CommunicationRepository.Received(1).SetPipelineTriggerDeploymentStateAsync(TenantId,
+            _otherFlowTrigger.RtId, RtDeploymentStateEnum.Deployed);
+    }
+
+    [Test]
+    public async Task UpdateScheduleAsync_EveryOtherTriggerFailsNextToADeletedOne_IsAFailedRebuild()
+    {
+        ArrangeTriggers((_deployedFlowTrigger, [_deployedFlowPipeline]), (_otherFlowTrigger, [_otherFlowPipeline]));
+        ArrangeDeletedTrigger();
+        ArrangeSchedulingFailsFor(_otherFlowTrigger, _otherFlowPipeline);
+
+        var thrown = await Assert.That(async () => await TriggerManagementService.UpdateScheduleAsync(TenantId))
+            .Throws<TriggerManagementServiceException>();
+
+        await Assert.That(thrown!.SomeTriggersNotScheduled).IsFalse();
+    }
 }

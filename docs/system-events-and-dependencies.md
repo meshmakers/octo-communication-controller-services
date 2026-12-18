@@ -82,3 +82,19 @@ production (a customer tenant, 2026-11-15) tenant setup set a trigger to `Pendin
 22 pipelines, and the unretried WriteConflict failed the whole tenant setup. These writes carry no timestamp guard, so
 a retry is last-writer-wins exactly like the first attempt would have been. Other writes (adapter, application and
 pool deployment state, configuration state) are not covered.
+
+**State writes of a deleted entity (`DeletedEntityWrite`).** A loop that writes the state of several entities can meet
+one that was deleted after the loop's input was read (a cached adapter configuration, an operator report, a trigger
+list). The engine answers with `EntityNotFoundException`, for an erased entity always, for an archived one from the
+engine version that refuses such updates (AB#11317). `DeletedEntityWrite.TrySkipDeletedAsync` finds that exception
+anywhere in the exception chain; the loop logs a warning with the rtId, stores no event and goes on with the other
+entities. Every other error surfaces unchanged. What a skip means beyond the missing state:
+
+| Deleted entity | Consequence |
+|----------------|-------------|
+| Pipeline | Only its state is not written |
+| Adapter, on a push to several adapters | Nothing is pushed to it; the other adapters get their configuration |
+| Adapter, on its acknowledgement | Its pipelines still get their state |
+| Trigger, while it is scheduled | Its recurring jobs are cancelled; it does not count as a failure of the deploy |
+| Trigger, while its schedule is removed | Its jobs are removed all the same |
+| Workload, on the operator's reverse-sync | It stays tracked, see `helm-workload-deploy.md` |

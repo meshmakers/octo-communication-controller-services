@@ -118,4 +118,118 @@ internal class DeletedPipelineStateWriteTests : AdapterServiceTestsBase
         await CommunicationRepository.Received(1).SetAdapterCommunicationStateAsync(TenantId,
             _adapter.ToRtEntityId(), RtCommunicationStateEnum.Offline);
     }
+
+    private static AdapterConfigurationDto Configuration(RtAdapter adapter, RtDataFlow dataFlow,
+        params RtPipeline[] pipelines) => new(adapter.ToRtEntityId(), null,
+        pipelines.Select(pipeline => new PipelineConfigurationDto(dataFlow.RtId, pipeline.ToRtEntityId(), false,
+            pipeline.PipelineDefinition, [])).ToList());
+
+    private void ArrangeUndeploy(RtDataFlow dataFlow, params (RtAdapter Adapter, RtPipeline Pipeline)[] deployed)
+    {
+        CommunicationRepository.GetPipelinesAsync(TenantId, dataFlow.RtId)
+            .Returns(deployed.Select(entry => entry.Pipeline).ToList());
+        foreach (var (adapter, pipeline) in deployed)
+        {
+            CommunicationRepository.GetAdapterByPipelineAsync(TenantId, pipeline.ToRtEntityId()).Returns(adapter);
+        }
+    }
+
+    [Test]
+    public async Task Undeploy_AdapterDeletedMeanwhile_TheOtherAdapterStillGetsItsConfiguration()
+    {
+        var otherAdapter = RtEntityCreator.CreateAdapter();
+        var dataFlow = RtEntityCreator.CreateDataFlow();
+        AdapterTenant.AddAdapter(_adapter.ToRtEntityId(), ConnectionId, Configuration(_adapter, dataFlow, _deleted));
+        AdapterTenant.AddAdapter(otherAdapter.ToRtEntityId(), "otherConnectionId",
+            Configuration(otherAdapter, dataFlow, _remaining));
+        ArrangeUndeploy(dataFlow, (_adapter, _deleted), (otherAdapter, _remaining));
+        CommunicationRepository.SetAdapterConfigurationStateAsync(TenantId, _adapter.ToRtEntityId(),
+                Arg.Any<RtConfigurationStateEnum>(), Arg.Any<string?>())
+            .ThrowsAsync(EntityNotFoundException.IdNotFound("RtEntity", _adapter.RtId.ToString()));
+
+        await AdapterService.UndeployDataFlowAsync(TenantId, dataFlow.RtId);
+
+        using var _ = Assert.Multiple();
+        await AdapterHubCallbacks.Received(1).AdapterConfigurationUpdatedAsync(TenantId,
+            Arg.Is<AdapterConfigurationDto>(config =>
+                config.AdapterRtEntityId == otherAdapter.ToRtEntityId() && config.Pipelines.Count == 0));
+        await AdapterHubCallbacks.DidNotReceive().AdapterConfigurationUpdatedAsync(TenantId,
+            Arg.Is<AdapterConfigurationDto>(config => config.AdapterRtEntityId == _adapter.ToRtEntityId()));
+        await TriggerManagementService.ReceivedWithAnyArgs(1).UnschedulePipelinesAsync(default!, default!);
+    }
+
+    [Test]
+    public async Task Undeploy_AnotherFailureOfTheAdapterState_StillSurfaces()
+    {
+        var dataFlow = RtEntityCreator.CreateDataFlow();
+        AdapterTenant.AddAdapter(_adapter.ToRtEntityId(), ConnectionId, Configuration(_adapter, dataFlow, _remaining));
+        ArrangeUndeploy(dataFlow, (_adapter, _remaining));
+        CommunicationRepository.SetAdapterConfigurationStateAsync(TenantId, _adapter.ToRtEntityId(),
+                Arg.Any<RtConfigurationStateEnum>(), Arg.Any<string?>())
+            .ThrowsAsync(new TimeoutException("database"));
+
+        await Assert.That(async () => await AdapterService.UndeployDataFlowAsync(TenantId, dataFlow.RtId))
+            .Throws<TimeoutException>();
+    }
+
+    [Test]
+    public async Task Undeploy_DeletedPipeline_EveryPipelineIsWrittenOnceAndTheOtherFlowIsNotUndeployed()
+    {
+        var dataFlow = RtEntityCreator.CreateDataFlow();
+        var otherFlow = RtEntityCreator.CreateDataFlow();
+        var otherFlowPipeline = RtEntityCreator.CreatePipeline();
+        var configuration = Configuration(_adapter, dataFlow, _deleted, _remaining);
+        configuration.Pipelines.Add(new PipelineConfigurationDto(otherFlow.RtId, otherFlowPipeline.ToRtEntityId(),
+            false, otherFlowPipeline.PipelineDefinition, []));
+        AdapterTenant.AddAdapter(_adapter.ToRtEntityId(), ConnectionId, configuration);
+        ArrangeUndeploy(dataFlow, (_adapter, _deleted), (_adapter, _remaining));
+        CommunicationRepository.SetPipelineDeploymentStateAsync(TenantId, _deleted.ToRtEntityId(),
+            Arg.Any<RtDeploymentStateEnum>(), Arg.Any<string?>()).ThrowsAsync(NotFound());
+
+        await AdapterService.UndeployDataFlowAsync(TenantId, dataFlow.RtId);
+
+        using var _ = Assert.Multiple();
+        await CommunicationRepository.Received(1).SetPipelineDeploymentStateAsync(TenantId, _deleted.ToRtEntityId(),
+            RtDeploymentStateEnum.Undeployed, Arg.Any<string?>());
+        await AssertRemainingWritten(RtDeploymentStateEnum.Undeployed);
+        await CommunicationRepository.DidNotReceive().SetPipelineDeploymentStateAsync(TenantId,
+            otherFlowPipeline.ToRtEntityId(), RtDeploymentStateEnum.Undeployed, Arg.Any<string?>());
+        await AdapterHubCallbacks.Received(1).AdapterConfigurationUpdatedAsync(TenantId,
+            Arg.Is<AdapterConfigurationDto>(config =>
+                config.Pipelines.Count == 1 &&
+                config.Pipelines.First().PipelineRtEntityId == otherFlowPipeline.ToRtEntityId()));
+    }
+
+    [Test]
+    public async Task DeployAdapterConfiguration_DeletedPipeline_OthersArePendingAndTheConfigurationIsPushed()
+    {
+        Arrange(NotFound());
+        InitAdapterConfiguration(_adapter, RtEntityCreator.CreateDataFlow(), [_deleted, _remaining]);
+        CommunicationRepository.GetConfigurationsByPipelineAsync(TenantId, Arg.Any<OctoObjectId>()).Returns([]);
+
+        await AdapterService.DeployAdapterConfigurationAsync(TenantId, _adapter.ToRtEntityId());
+
+        await AssertRemainingWritten(RtDeploymentStateEnum.Pending);
+        await AdapterHubCallbacks.Received(1).AdapterConfigurationUpdatedAsync(TenantId,
+            Arg.Is<AdapterConfigurationDto>(config => config.AdapterRtEntityId == _adapter.ToRtEntityId()));
+    }
+
+    [Test]
+    public async Task DeployPipeline_AnotherCachedPipelineIsDeleted_TheOthersArePendingAndTheNewOneIsPushed()
+    {
+        Arrange(NotFound());
+        var added = RtEntityCreator.CreatePipeline();
+        var dataFlow = RtEntityCreator.CreateDataFlow();
+        CommunicationRepository.GetPipelineAsync(TenantId, added.ToRtEntityId()).Returns(added);
+        CommunicationRepository.GetDataFlowByPipelineAsync(TenantId, added.RtId).Returns(dataFlow);
+        CommunicationRepository.GetAdapterAsync(TenantId, _adapter.ToRtEntityId()).Returns(_adapter);
+        CommunicationRepository.GetConfigurationsByPipelineAsync(TenantId, Arg.Any<OctoObjectId>()).Returns([]);
+
+        await AdapterService.DeployPipelineAsync(TenantId, _adapter.ToRtEntityId(), added.ToRtEntityId());
+
+        await AssertRemainingWritten(RtDeploymentStateEnum.Pending);
+        await AdapterHubCallbacks.Received(1).AdapterConfigurationUpdatedAsync(TenantId,
+            Arg.Is<AdapterConfigurationDto>(config =>
+                config.Pipelines.Any(p => p.PipelineRtEntityId == added.ToRtEntityId())));
+    }
 }

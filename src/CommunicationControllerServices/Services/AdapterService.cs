@@ -2129,19 +2129,21 @@ internal class AdapterService(
 
                 if (adapterTenant.AdapterById.TryGetValue(rtAdapter.ToRtEntityId(), out var adapter))
                 {
-                    // Ensure adapter configuration is created only once per adapter
-                    if (!adapterConfigurations.TryGetValue(rtAdapter.ToRtEntityId(), out var adapterConfig))
+                    // One pass per adapter covers all its pipelines of the data flow. A second pass would write their
+                    // state again and set the kept pipelines of other data flows to Undeployed.
+                    if (adapterConfigurations.ContainsKey(rtAdapter.ToRtEntityId()))
                     {
-                        adapterConfig = new AdapterConfigurationDto(rtAdapter.ToRtEntityId(),
-                            rtAdapter.Configuration,
-                            new List<PipelineConfigurationDto>());
-                        adapterConfigurations.Add(adapterConfig.AdapterRtEntityId, adapterConfig);
+                        continue;
                     }
+
+                    var adapterConfig = new AdapterConfigurationDto(rtAdapter.ToRtEntityId(),
+                        rtAdapter.Configuration,
+                        new List<PipelineConfigurationDto>());
+                    adapterConfigurations.Add(adapterConfig.AdapterRtEntityId, adapterConfig);
 
                     foreach (var deployedPipelineConfigurationDto in adapter.Configuration.Pipelines)
                     {
-                        if (deployedPipelineConfigurationDto.DataFlowRtId != dataFlowRtId &&
-                            !adapterConfig.Pipelines.Contains(deployedPipelineConfigurationDto))
+                        if (deployedPipelineConfigurationDto.DataFlowRtId != dataFlowRtId)
                         {
                             adapterConfig.Pipelines.Add(deployedPipelineConfigurationDto);
                         }
@@ -2285,10 +2287,10 @@ internal class AdapterService(
     }
 
     /// <summary>
-    ///     Writes the configuration state an adapter acknowledged. The adapter may have been deleted while it was
-    ///     connected; its pipelines still get their state.
+    ///     Writes the configuration state of an adapter. Returns false when the adapter was deleted while it was
+    ///     connected: that is logged, and the caller goes on with its pipelines or with the other adapters.
     /// </summary>
-    private Task SetAcknowledgedConfigurationStateAsync(string tenantId, RtEntityId adapterRtEntityId,
+    private Task<bool> SetAdapterConfigurationStateUnlessDeletedAsync(string tenantId, RtEntityId adapterRtEntityId,
         RtConfigurationStateEnum configurationState, string? message)
     {
         return DeletedEntityWrite.TrySkipDeletedAsync(
@@ -2319,7 +2321,7 @@ internal class AdapterService(
             {
                 if (deploymentResult.IsSuccess)
                 {
-                    await SetAcknowledgedConfigurationStateAsync(tenantId, adapterRtEntityId,
+                    await SetAdapterConfigurationStateUnlessDeletedAsync(tenantId, adapterRtEntityId,
                         RtConfigurationStateEnum.Configured, null);
                     _lastReportedConfigurationState[(tenantId, adapterRtEntityId)] =
                         (RtConfigurationStateEnum.Configured, null);
@@ -2342,7 +2344,7 @@ internal class AdapterService(
                 else
                 {
                     var message = GenerateAdapterMessages(deploymentResult);
-                    await SetAcknowledgedConfigurationStateAsync(tenantId, adapterRtEntityId,
+                    await SetAdapterConfigurationStateUnlessDeletedAsync(tenantId, adapterRtEntityId,
                         RtConfigurationStateEnum.Error, message);
                     _lastReportedConfigurationState[(tenantId, adapterRtEntityId)] =
                         (RtConfigurationStateEnum.Error, message);
@@ -2793,8 +2795,13 @@ internal class AdapterService(
 
                 try
                 {
-                    await communicationRepository.SetAdapterConfigurationStateAsync(tenantId,
-                        adapter.AdapterRtEntityId, RtConfigurationStateEnum.Pending, null);
+                    // nothing is pushed to an adapter deleted meanwhile; the others still get their configuration
+                    if (!await SetAdapterConfigurationStateUnlessDeletedAsync(tenantId, adapter.AdapterRtEntityId,
+                            RtConfigurationStateEnum.Pending, null))
+                    {
+                        continue;
+                    }
+
                     foreach (var pipelineConfigurationDto in adapterConfigurationDto.Pipelines)
                     {
                         await SetPipelineDeploymentStateUnlessDeletedAsync(tenantId,
