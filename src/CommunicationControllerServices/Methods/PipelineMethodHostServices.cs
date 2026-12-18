@@ -5,6 +5,7 @@ using Meshmakers.Octo.Backend.CommunicationControllerServices.BackgroundServices
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Options;
 using Meshmakers.Octo.Services.Infrastructure.Initialization;
 using Meshmakers.Octo.Services.Methods.Authorization;
+using Meshmakers.Octo.Services.Methods.Handlers;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 
@@ -46,7 +47,10 @@ internal sealed class PipelineMethodHostInitializer(
     }
 }
 
-/// <summary>Heartbeat: re-checks the pipelines and re-announces every interval; withdraws on graceful shutdown.</summary>
+/// <summary>
+///     Heartbeat: re-checks the pipelines and re-announces every interval, repeats an announcement that could not be sent
+///     sooner, and withdraws on graceful shutdown.
+/// </summary>
 /// <remarks>
 ///     The controller runs its startup initialization pass in the background
 ///     (<c>RunTenantInitializationInBackground</c>), so this hosted service starts before the tenants are set up and
@@ -104,14 +108,30 @@ internal sealed class PipelineMethodHeartbeatService(
             return; // stopping, or the pass failed or was canceled by the shutdown
         }
 
-        using var timer = new PeriodicTimer(options.Value.HeartbeatInterval, timeProvider);
+        var interval = options.Value.HeartbeatInterval;
+        var retryDelay = interval < CkMethodAnnouncementPublisher.RetryDelay
+            ? interval
+            : CkMethodAnnouncementPublisher.RetryDelay;
+        // the first reconcile, at startup, may have failed to announce already
+        var sent = !host.AnnouncementsFail;
+        var reconciledAt = timeProvider.GetTimestamp();
         try
         {
-            while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
+            while (true)
             {
+                await Task.Delay(sent ? interval : retryDelay, timeProvider, cancellationToken).ConfigureAwait(false);
                 try
                 {
-                    await host.ReconcileAsync(false, cancellationToken).ConfigureAwait(false);
+                    // a repeated announcement does not look at the pipelines again before the interval is over
+                    if (sent || timeProvider.GetElapsedTime(reconciledAt) >= interval)
+                    {
+                        reconciledAt = timeProvider.GetTimestamp();
+                        sent = await host.ReconcileAsync(false, cancellationToken).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        sent = await host.AnnounceNowAsync(cancellationToken).ConfigureAwait(false);
+                    }
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
@@ -174,6 +194,7 @@ internal static class PipelineMethodServiceCollectionExtensions
         services.AddSingleton<PipelineMethodHandlerInstance>();
         services.AddSingleton<IPipelineMethodInvoker, PipelineMethodInvoker>();
         services.AddSingleton<PipelineMethodBusConsumer>();
+        services.AddCkMethodAnnouncements();
         services.AddSingleton<PipelineMethodHost>();
         services.AddInitializationService<PipelineMethodHostInitializer>();
         services.AddTenantInitializationGate();

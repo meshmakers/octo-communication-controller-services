@@ -146,6 +146,14 @@ parameters or result) is logged as ERROR and re-checked on every heartbeat; a mi
 down. `PipelineMethods:FailStartupOnInvalidMethod=true` (`OCTO_PIPELINEMETHODS__FAILSTARTUPONINVALIDMETHOD`) makes the
 startup throw with a message that names every offending method (the check at startup only).
 
+**Broker outage.** Announcements and withdrawals go through `CkMethodAnnouncementPublisher` of `Meshmakers.Octo.Services.Methods`: 10 s
+time limit per announcement, 5 s per withdrawal. An announcement that could not be sent is repeated after 2 s, so the pipeline
+methods are available again without a restart of the controller; the pipelines are still looked at only once per `HeartbeatInterval`.
+One warning per outage, one information for its end, health check `CkMethodAnnouncements` (`Degraded`, no `ready` tag). Nothing is
+published while the gate of `PipelineMethodHost` is held, so a publish that hangs blocks neither the discovery answer nor the
+shutdown. The messages are created under the gate: an announcement that leaves after a withdrawal is older than it, and a
+dispatcher ignores it.
+
 Configuration (section `PipelineMethods`): `Enabled` (true), `HeartbeatInterval` (15 s), `Ttl` (45 s),
 `EndpointReadyTimeout` (30 s), `PollInterval` (100 ms, grows by 50 % up to `MaxPollInterval` 750 ms),
 `FailStartupOnInvalidMethod` (false).
