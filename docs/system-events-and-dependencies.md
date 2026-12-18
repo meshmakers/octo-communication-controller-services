@@ -98,3 +98,5 @@ entities. Every other error surfaces unchanged. What a skip means beyond the mis
 | Trigger, while it is scheduled | Its recurring jobs are cancelled; it does not count as a failure of the deploy |
 | Trigger, while its schedule is removed | Its jobs are removed all the same |
 | Workload, on the operator's reverse-sync | It stays tracked, see `helm-workload-deploy.md` |
+| Agent host workload, on the revoke of its host client | The client is revoked; only the id on the entity is not cleared |
+| Adapter, on the sync of its buffered executions | The executions are stored; only its sequence number is not written |

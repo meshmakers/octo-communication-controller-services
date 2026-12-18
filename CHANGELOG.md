@@ -10,7 +10,9 @@
   is scheduled gets its recurring jobs cancelled and is no failure of the deploy. The undeploy of a data flow with
   several pipelines on one adapter writes each state once and no longer sets the adapter's pipelines of other data flows
   to `Undeployed` for a moment. The reverse-sync no longer writes an archived workload, but
-  keeps tracking it, so the undeploy of the tenant still reaches its release. **Release order:** this version must run
+  keeps tracking it, so the undeploy of the tenant still reaches its release. The undeploy of a site no longer reports
+  the host client of a deleted agent host as still valid after revoking it, and the sync of buffered executions succeeds
+  for an adapter deleted meanwhile. **Release order:** this version must run
   before octo-construction-kit-engine-mongodb refuses updates of archived entities (AB#11317); it works with both
   engine versions.
 
