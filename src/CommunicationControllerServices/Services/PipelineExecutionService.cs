@@ -1066,7 +1066,14 @@ internal class PipelineExecutionService(
             if (request.Executions.Any())
             {
                 lastSequenceNumber = request.Executions.Max(e => e.SequenceNumber);
-                await communicationRepository.UpdateAdapterSyncSequenceNumberAsync(tenantId, adapterRtEntityId, lastSequenceNumber);
+                // The executions are stored: an adapter deleted while its process still runs must get its answer, or it
+                // would send the same buffer again and again (AB#11317).
+                await DeletedEntityWrite.TrySkipDeletedAsync(
+                    () => communicationRepository.UpdateAdapterSyncSequenceNumberAsync(tenantId, adapterRtEntityId,
+                        lastSequenceNumber),
+                    () => Logger.Warn(
+                        "[{TenantId}] Adapter '{AdapterRtEntityId}' was deleted meanwhile; its sync sequence number is not written",
+                        tenantId, adapterRtEntityId));
             }
 
             Logger.Info("[{TenantId}] Synced {SyncedCount} executions, skipped {SkippedCount} for adapter '{AdapterRtEntityId}'",

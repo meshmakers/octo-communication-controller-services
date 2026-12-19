@@ -1,6 +1,10 @@
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.System.Communication.v4;
+using Meshmakers.Octo.Runtime.Contracts.MongoDb;
+using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
+using Meshmakers.Octo.Runtime.Contracts;
+using NSubstitute.ExceptionExtensions;
 using NSubstitute;
 
 namespace Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Services.DeploymentSiteServiceTests;
@@ -196,5 +200,107 @@ internal class RestoreDeployedStateAsyncTests : PoolServiceTestsBase
         await CommunicationRepository.DidNotReceiveWithAnyArgs().GetWorkloadByRtIdAsync(
             Arg.Any<string>(), Arg.Any<OctoObjectId>());
         OperatorConnectionManager.DidNotReceive().TrackDeployedWorkload(Arg.Any<WorkloadUndeployedDto>());
+    }
+
+    private RtAdapter ArrangeWorkload(OctoObjectId rtId, RtState? rtState = null)
+    {
+        var adapter = MakeAdapter(RtDeploymentStateEnum.Undeployed);
+        adapter.RtId = rtId;
+        adapter.RtState = rtState;
+        CommunicationRepository.GetWorkloadByRtIdAsync(TenantId, rtId).Returns(adapter);
+        return adapter;
+    }
+
+    private Task AssertWorkloadRestored(OctoObjectId rtId, int times) => CommunicationRepository.Received(times)
+        .SetAdapterDeploymentStateAsync(TenantId, Arg.Is<RtEntityId>(id => id.RtId == rtId),
+            RtDeploymentStateEnum.Deployed);
+
+    [Test]
+    public async Task ArchivedWorkload_IsNotWrittenButStaysTracked_AndTheNextOneIsRestored()
+    {
+        // The release still runs in the cluster, so the tenant's undeploy fan-out must keep knowing it.
+        CommunicationRepository.GetDeploymentSitesAsync(TenantId)
+            .Returns(new[] { MakePool(RtEnvironmentEnum.Cloud, RtDeploymentStateEnum.Deployed) });
+        var next = OctoObjectId.GenerateNewId();
+        ArrangeWorkload(WorkloadRtId, RtState.Archived);
+        ArrangeWorkload(next);
+
+        await DeploymentSiteService.RestoreDeployedStateAsync(OperatorConnectionId,
+            SinglePoolReport(WorkloadRtId.ToString(), next.ToString()));
+
+        await AssertWorkloadRestored(WorkloadRtId, 0);
+        await AssertWorkloadRestored(next, 1);
+        OperatorConnectionManager.Received(1).TrackDeployedWorkload(
+            Arg.Is<WorkloadUndeployedDto>(w => w.WorkloadRtId == WorkloadRtId.ToString()));
+        OperatorConnectionManager.Received(1).TrackDeployedWorkload(
+            Arg.Is<WorkloadUndeployedDto>(w => w.WorkloadRtId == next.ToString()));
+        await CommunicationEventService.Received(1).StoreInformationEventAsync(
+            Arg.Any<string>(), Arg.Any<string>(), Arg.Any<RtEntityId?>());
+    }
+
+    [Test]
+    public async Task WorkloadDeletedBetweenReadAndWrite_TheNextOneIsRestored()
+    {
+        CommunicationRepository.GetDeploymentSitesAsync(TenantId)
+            .Returns(new[] { MakePool(RtEnvironmentEnum.Cloud, RtDeploymentStateEnum.Deployed) });
+        var next = OctoObjectId.GenerateNewId();
+        ArrangeWorkload(WorkloadRtId);
+        ArrangeWorkload(next);
+        CommunicationRepository.SetAdapterDeploymentStateAsync(TenantId,
+                Arg.Is<RtEntityId>(id => id.RtId == WorkloadRtId), Arg.Any<RtDeploymentStateEnum>(), Arg.Any<string?>())
+            .ThrowsAsync(new InvalidOperationException("wrapped",
+                EntityNotFoundException.IdNotFound("RtEntity", WorkloadRtId.ToString())));
+
+        await DeploymentSiteService.RestoreDeployedStateAsync(OperatorConnectionId,
+            SinglePoolReport(WorkloadRtId.ToString(), next.ToString()));
+
+        await AssertWorkloadRestored(next, 1);
+        OperatorConnectionManager.Received(1).TrackDeployedWorkload(
+            Arg.Is<WorkloadUndeployedDto>(w => w.WorkloadRtId == next.ToString()));
+    }
+
+    [Test]
+    public async Task SiteDeletedBetweenReadAndWrite_IsSkippedAndTheNextReportIsRestored()
+    {
+        var next = MakePool(RtEnvironmentEnum.Cloud, RtDeploymentStateEnum.Pending, "deploymentSite-b");
+        next.RtId = OctoObjectId.GenerateNewId();
+        CommunicationRepository.GetDeploymentSitesAsync(TenantId)
+            .Returns(new[] { MakePool(RtEnvironmentEnum.Cloud, RtDeploymentStateEnum.Pending), next });
+        CommunicationRepository.SetDeploymentSiteDeploymentStateAsync(TenantId, DeploymentSiteRtId,
+                Arg.Any<RtDeploymentStateEnum>())
+            .ThrowsAsync(EntityNotFoundException.IdNotFound("RtEntity", DeploymentSiteRtId.ToString()));
+
+        await DeploymentSiteService.RestoreDeployedStateAsync(OperatorConnectionId,
+        [
+            SinglePoolReport()[0],
+            new OperatorDeployedDeploymentSiteReportDto
+            {
+                TenantId = TenantId, DeploymentSiteRtId = next.RtId.ToString(), DeploymentSiteName = "deploymentSite-b",
+                WorkloadRtIds = []
+            }
+        ]);
+
+        await CommunicationRepository.Received(1).SetDeploymentSiteDeploymentStateAsync(TenantId, next.RtId,
+            RtDeploymentStateEnum.Deployed);
+        OperatorConnectionManager.Received(1).TrackDeployedDeploymentSite(
+            Arg.Is<DeployedDeploymentSiteDto>(s => s.DeploymentSiteRtId == next.RtId.ToString()));
+    }
+
+    [Test]
+    public async Task Recompute_WorkloadDeletedMeanwhile_TheNextWorkloadOfTheSiteIsStillWritten()
+    {
+        CommunicationRepository.GetDeploymentSitesAsync(TenantId)
+            .Returns(new[] { MakePool(RtEnvironmentEnum.Edge, RtDeploymentStateEnum.Disabled) });
+        var next = OctoObjectId.GenerateNewId();
+        var workloads = new RtDeployableWorkload[] { ArrangeWorkload(WorkloadRtId), ArrangeWorkload(next) };
+        CommunicationRepository.GetWorkloadsForDeploymentSiteAsync(TenantId, DeploymentSiteRtId).Returns(workloads);
+        CommunicationRepository.SetAdapterDeploymentStateAsync(TenantId,
+                Arg.Is<RtEntityId>(id => id.RtId == WorkloadRtId), Arg.Any<RtDeploymentStateEnum>(), Arg.Any<string?>())
+            .ThrowsAsync(EntityNotFoundException.IdNotFound("RtEntity", WorkloadRtId.ToString()));
+
+        await DeploymentSiteService.RecomputeAllDeploymentStatesAsync(TenantId);
+
+        await CommunicationRepository.Received(1).SetAdapterDeploymentStateAsync(TenantId,
+            Arg.Is<RtEntityId>(id => id.RtId == next), RtDeploymentStateEnum.Disabled, Arg.Any<string?>());
     }
 }

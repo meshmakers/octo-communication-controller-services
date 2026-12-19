@@ -160,7 +160,13 @@ internal sealed class AgentHostClientProvisioningService(
             PipelineServiceAccountProvisioningService.GenerateSecret(),
             allowedGrantTypes: [], allowedScopes: [], assignedRoleNames: null, action: "revoke");
 
-        await WriteHostClientIdAsync(tenantId, workloadRtId, null, "revoked");
+        // A site undeploy also reaches a workload that was deleted meanwhile. Its client is revoked at this point and no
+        // entity is left to clear, so this is a complete revoke (AB#11317). A rotate stays a refusal in that case.
+        await DeletedEntityWrite.TrySkipDeletedAsync(
+            () => WriteHostClientIdAsync(tenantId, workloadRtId, null, "revoked"),
+            () => Logger.Warn(
+                "[{TenantId}] Agent host workload {WorkloadRtId} was deleted meanwhile; its host client id is not cleared",
+                tenantId, workloadRtId));
         Logger.Info("[{TenantId}] Host client '{ClientId}' of agent host workload {WorkloadRtId} revoked", tenantId,
             clientId, workloadRtId);
     }
