@@ -52,8 +52,9 @@ internal abstract class PoolServiceTestsBase
     protected readonly IWorkloadHostnameClaimGuard HostnameClaimGuard = Substitute.For<IWorkloadHostnameClaimGuard>();
 
     /// <summary>
-    ///     The REAL allow-list guard over options a test may change. Default: Audit with empty lists, so every
-    ///     existing suite deploys exactly as before (violations are only logged).
+    ///     The REAL allow-list guard over options a test may change. Default: Audit with empty lists, so a
+    ///     workload without ReceivesClusterSecrets deploys with its violations only logged; a flagged workload must be
+    ///     listed in every list.
     /// </summary>
     protected readonly WorkloadAllowListOptions AllowList = new();
 
