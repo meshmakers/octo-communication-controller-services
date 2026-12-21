@@ -238,6 +238,19 @@ public interface ICommunicationRepository
     Task<RtDeploymentSite?> GetDeploymentSiteForWorkloadAsync(string tenantId, OctoObjectId workloadRtId);
 
     /// <summary>
+    ///     Returns the entity <paramref name="rtId" /> of type <paramref name="ckTypeId" /> in the tenant, or null when
+    ///     no entity of exactly that type has that id. Used for the config entity of a workload config file.
+    /// </summary>
+    Task<RtEntity?> GetConfigEntityAsync(string tenantId, RtCkId<CkTypeId> ckTypeId, OctoObjectId rtId);
+
+    /// <summary>
+    ///     Returns the entities of type <paramref name="ckTypeId" /> that are associated with the deployment site by
+    ///     <paramref name="roleId" />, in either direction (at most <paramref name="take" />).
+    /// </summary>
+    Task<IReadOnlyList<RtEntity>> GetEntitiesAssociatedWithDeploymentSiteAsync(string tenantId,
+        OctoObjectId deploymentSiteRtId, RtCkId<CkAssociationRoleId> roleId, RtCkId<CkTypeId> ckTypeId, int take);
+
+    /// <summary>
     /// Resolves the <c>HelmRepositoryConfiguration</c> referenced by a
     /// deployable workload via its <c>Uses</c> association. Returns
     /// <c>null</c> when the workload does not yet have a repository

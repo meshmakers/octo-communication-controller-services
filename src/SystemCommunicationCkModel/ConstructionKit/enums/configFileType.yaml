@@ -1,0 +1,13 @@
+$schema: https://schemas.meshmakers.cloud/construction-kit-elements.schema.json
+enums:
+# 4.30.0: how the controller escapes an inserted entity value and checks the rendered file.
+- enumId: ConfigFileType
+  description: 'File type of a workload config file. Json escapes every inserted value as JSON string content and requires the rendered file to parse as JSON; Yaml quotes every inserted value as a YAML double-quoted scalar and requires the rendered file to parse as YAML; Text inserts values unchanged and checks nothing.'
+  useFlags: false
+  values:
+  - key: 0
+    name: Json
+  - key: 1
+    name: Yaml
+  - key: 2
+    name: Text

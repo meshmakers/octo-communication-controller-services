@@ -2,6 +2,7 @@ using System.Globalization;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Caches.DeploymentSites;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Hubs;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Repository;
+using Meshmakers.Octo.Backend.CommunicationControllerServices.Services.WorkloadConfig;
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
 using Meshmakers.Octo.Communication.Contracts.Hubs;
 using Meshmakers.Octo.ConstructionKit.Contracts;
@@ -81,6 +82,7 @@ internal class DeploymentSiteService : IDeploymentSiteService
     /// <param name="timeProvider">Clock; its start reading is the proof horizon of the offline-reconciliation sweep (AB#7056)</param>
     /// <param name="hostnameClaimGuard">Refuses a deploy whose public hostname another tenant owns or that is reserved for another tenant (AB#10305)</param>
     /// <param name="allowListGuard">Checks the final deploy event against the cluster's allow-list of Helm repositories, image registries and cluster-secret charts</param>
+    /// <param name="workloadConfigFileBuilder">Renders a workload's config file from its config entity and projects the entity's SECRET attributes; without it a workload with a config file is refused</param>
     public DeploymentSiteService(ICommunicationRepository communicationRepository, IDeploymentSiteCache poolCache,
         ICommunicationEventService eventService,
         IOperatorConnectionManager operatorConnectionManager,
@@ -98,8 +100,10 @@ internal class DeploymentSiteService : IDeploymentSiteService
         IWorkloadAllowListGuard allowListGuard,
         IAgentHostClientProvisioningService agentHostClientProvisioningService,
         TimeProvider? timeProvider = null,
-        WorkloadOperationLock? workloadOperationLock = null)
+        WorkloadOperationLock? workloadOperationLock = null,
+        IWorkloadConfigFileBuilder? workloadConfigFileBuilder = null)
     {
+        _workloadConfigFileBuilder = workloadConfigFileBuilder;
         _workloadOperationLock = workloadOperationLock ?? WorkloadOperationLock.Shared;
         _startedAt = (timeProvider ?? TimeProvider.System).GetUtcNow();
         _communicationRepository = communicationRepository;
@@ -177,6 +181,7 @@ internal class DeploymentSiteService : IDeploymentSiteService
     }
 
     private readonly SemaphoreSlim _semaphore = new(1, 1);
+    private readonly IWorkloadConfigFileBuilder? _workloadConfigFileBuilder;
 
     public async Task PreUpdateTenantAsync(string tenantId)
     {
@@ -438,7 +443,22 @@ internal class DeploymentSiteService : IDeploymentSiteService
         }
 
         var deploymentSiteName = deploymentSite.Name ?? string.Empty;
-        var built = await BuildWorkloadDeployedDtoAsync(tenantId, deploymentSite.RtId, deploymentSiteName, workload, isReconciliation);
+        BuiltWorkloadDto? built;
+        try
+        {
+            built = await BuildWorkloadDeployedDtoAsync(tenantId, deploymentSite.RtId, deploymentSiteName, workload,
+                isReconciliation);
+        }
+        catch (DeploymentSiteServiceException rejection)
+        {
+            // A config file that cannot be rendered: say so on the workload (the message names attributes, never
+            // values), like the other validation errors, and leave the running release alone.
+            Logger.Warn("[{TenantId}] Workload '{WorkloadName}' ({WorkloadRtId}) rejected: {Reason}", tenantId,
+                workload.Name, workload.RtId, rejection.Message);
+            await SetWorkloadDeploymentStateAsync(tenantId, workload, RtDeploymentStateEnum.Error, rejection.Message);
+            throw;
+        }
+
         if (built == null)
         {
             // Should be unreachable after EnsureWorkloadIsHelmDeployableAsync, but
@@ -1542,6 +1562,10 @@ internal class DeploymentSiteService : IDeploymentSiteService
         overrides = await AppendPipelineServiceAccountOverridesAsync(tenantId, workload, overrides);
         overrides = AppendAdapterPoolMemberOverrides(tenantId, workload, overrides);
 
+        // The config file rendered from the workload's config entity, and the SECRET attributes it projects (secret
+        // overrides only). Refused here, before anything reaches the operator, when it cannot be rendered.
+        overrides = await AppendConfigFileOverridesAsync(tenantId, deploymentSiteRtId, workload, overrides);
+
         // AB#7428: chart default < typed CPU/memory attributes < explicit ValuesYaml / Values[].
         // Built here, not in the operator: no new DTO field, so older (edge) operators keep working.
         var resolvedValuesYaml = ResolveTemplate(workload.ValuesYaml, ctx) ?? string.Empty;
@@ -1612,6 +1636,25 @@ internal class DeploymentSiteService : IDeploymentSiteService
         };
 
         return new BuiltWorkloadDto(dto, resources.Warning);
+    }
+
+    private async Task<ValueOverrideDto[]> AppendConfigFileOverridesAsync(string tenantId,
+        OctoObjectId deploymentSiteRtId, RtDeployableWorkload workload, ValueOverrideDto[] overrides)
+    {
+        if (workload.ConfigFile is null)
+        {
+            return overrides;
+        }
+
+        if (_workloadConfigFileBuilder is null)
+        {
+            // Fail closed: a config file that cannot be rendered must never deploy the workload without it.
+            throw DeploymentSiteServiceException.WorkloadConfigFileInvalid(tenantId, workload.RtId, workload.Name,
+                "this controller cannot render config files.");
+        }
+
+        var configOverrides = await _workloadConfigFileBuilder.BuildAsync(tenantId, workload, deploymentSiteRtId);
+        return [.. overrides, .. configOverrides];
     }
 
     /// <summary>
