@@ -8,6 +8,7 @@ using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.System.Communication.v4;
 using Meshmakers.Octo.Services.Contracts.DistributionEventHub.Commands;
 using Meshmakers.Octo.Services.Contracts.DistributionEventHub.Messages;
+using Meshmakers.Octo.Runtime.Contracts.MongoDb;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
 
@@ -497,5 +498,21 @@ internal class SelectedScheduleTests : TriggerManagementServiceTestsBase
             .CancelScheduledRecurringSendAsync(Arg.Any<string>(), Arg.Any<string>());
         await AssertNothingScheduled();
         await AssertTenantGroupNeverRemoved();
+    }
+
+    [Test]
+    public async Task Undeploy_Limited_ATriggerDeletedMeanwhile_ItsJobsAreCancelledAndTheOtherIsRemoved()
+    {
+        CommunicationRepository.SetPipelineTriggerDeploymentStateAsync(TenantId, _tA1.RtId,
+                Arg.Any<RtDeploymentStateEnum>())
+            .ThrowsAsync(EntityNotFoundException.IdNotFound("RtEntity", _tA1.RtId.ToString()));
+
+        await TriggerManagementService.RemoveScheduleAsync(TenantId,
+            new PipelineTriggerSelection(TriggerRtIds: [_tA1.RtId.ToString(), _tB.RtId.ToString()]));
+
+        await DistributionEventHubService.Received().CancelScheduledRecurringSendAsync(
+            Arg.Is<string>(id => id.StartsWith(_tA1.RtId.ToString())), ScheduleGroup);
+        await CommunicationRepository.Received(1).SetPipelineTriggerDeploymentStateAsync(TenantId, _tB.RtId,
+            RtDeploymentStateEnum.Paused);
     }
 }
