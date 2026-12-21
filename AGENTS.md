@@ -146,7 +146,9 @@ These rules bind new and changed code. Known exceptions in existing code are nam
 - **A workload config file never carries a SECRET value:** a template that references a SECRET attribute (or a record
   holding one) is refused before the operator is told, SECRET attributes reach the pod only as secret overrides
   (`secretEnv.*`, `secretFiles.*`), entities of a platform-model type or a type derived from one are never config
-  entities, and an error names attributes, never values. `docs/workload-template-resolution.md`; tests
+  entities, an inserted value never changes the structure of a Json or Yaml file (escaped for its context, unsafe
+  contexts refused, structure compared with a neutral render), and an error names attributes, never values.
+  `docs/workload-template-resolution.md`; tests
   `WorkloadConfigRendererTests`, `WorkloadConfigFileBuilderTests`, `DeployWorkloadConfigFileTests`.
 - **A change to the System.Communication CK model bumps its `ckModel.yaml` version per the engine's semver rules, and
   every attribute declares `ownership`** (a Secret attribute `Secret` only). `docs/ck-model-build.md`.

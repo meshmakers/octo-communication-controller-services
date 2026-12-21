@@ -5,7 +5,7 @@
 - **AB#10378** (Feature AB#10378, security) — a workload (adapter or Application) can declare a config file rendered
   from the attributes of a mesh entity: `DeployableWorkload.ConfigFile` (System.Communication 4.30.0, additive) with
   `{{entity.<attribute>}}` / `{{entity.<attribute>.<member>}}` placeholders next to `{{service.*}}`, `{{domain.*}}`
-  and `{{context.tenantId}}`, escaped by `FileType` (Json, Yaml, Text). The entity is named by rtId or found through
+  and `{{context.tenantId}}`, escaped for the context each placeholder stands in by `FileType` (Json, Yaml, Text): an inserted value never adds a key or item, closes a string or changes the type the CK gives it; a placeholder in a context that cannot be escaped (an unquoted JSON string value, part of a longer plain YAML scalar, a YAML block scalar) is refused, and a rendered file whose structure differs from a neutral reference render is refused as well. The entity is named by rtId or found through
   an association with the workload's deployment site. The rendered file goes to the operator as the non-secret
   overrides `configFile.name` / `configFile.content` (the generic `octo-mesh-app` chart of octo-helm-core mounts it
   from a ConfigMap); SECRET attributes are never rendered and reach the pod only through `SecretProjections` as secret

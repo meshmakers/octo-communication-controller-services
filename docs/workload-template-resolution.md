@@ -123,15 +123,35 @@ attributes of **one runtime entity of the workload's tenant** and sends it to th
 | `SecretProjections` | SECRET attributes handed to the pod: `AttributeName` (or `<attribute>.<member>`), `Target` (`Environment` or `File`), `Name`. |
 
 **Rendering and validation** (`Services/WorkloadConfig/WorkloadConfigRenderer.cs`,
-`WorkloadConfigFileBuilder.cs`, wired in `DeploymentSiteService` after the DTO is built). Every inserted entity value
-is escaped by `FileType` (`Json`: JSON string content, `Yaml`: double-quoted scalar, `Text`: unchanged) and inserted
-once, so a value that contains `{{entity.X}}` is never expanded a second time. The deploy is refused **before anything
+`WorkloadConfigFileBuilder.cs`, wired in `DeploymentSiteService` after the DTO is built). Every value is inserted once,
+so a value that contains `{{entity.X}}` is never expanded a second time. **Invariant: an inserted value never changes
+the structure of a `Json` or `Yaml` file** - it cannot add a key or an item, end the string it stands in, or change the
+type the template gives it. Each placeholder (entity, `service`, `domain` or `context`) is escaped for the syntactic
+context it stands in:
+
+| `FileType` | Context of the placeholder | Inserted |
+|---|---|---|
+| `Json` | inside a string (`"port": "{{entity.Port}}"`) | JSON string content |
+| `Json` | outside a string (`"port": {{entity.Port}}`) | a number or boolean attribute as its literal; any other value is **refused** |
+| `Yaml` | inside a double-quoted scalar, or in a comment | double-quoted content; line breaks (also NEL, LS, PS) and controls escaped |
+| `Yaml` | inside a single-quoted scalar | `'` doubled; a value with a line break or control character is **refused** |
+| `Yaml` | the whole plain node (`key: {{entity.X}}`, `- {{entity.X}}`, a flow item, a key) | a number or boolean attribute as its literal, anything else as one double-quoted scalar |
+| `Yaml` | part of a longer plain scalar (`url: http://{{entity.Host}}:8080`), a block scalar (`\|`, `>`), after a tag | **refused**: put the whole scalar in double quotes |
+| `Json`, `Yaml` | directly after a backslash inside a quoted string | **refused** |
+| `Text` | anywhere | unchanged; nothing is checked |
+
+The CK type decides whether a value is a literal, never its text: a string attribute holding `8080` stays a string.
+As a second line of defence the renderer also renders the template with a neutral value at every placeholder and
+compares the two parsed trees (node kinds, member and item counts, YAML scalar styles and tags); a difference refuses
+the file. The deploy is refused **before anything
 reaches the operator**, with `DeploymentSiteServiceException.WorkloadConfigFileInvalid` and the workload's
 `DeploymentState` set to `Error`, when:
 
 - a placeholder is unknown or an attribute is missing (no silent empty value);
 - the template references a SECRET attribute, a SECRET member of a record, or a whole record or record array that
   contains a SECRET member;
+- a placeholder stands in a context that cannot be escaped (table above), or an inserted value changes the
+  structure of the file;
 - the rendered file does not parse as its `FileType` or exceeds 512 KiB;
 - the entity reference is of another type, missing, or the site association finds no or several entities;
 - the config entity's type belongs to a platform model (`System`, `System.*`), or derives from a type of one (the whole
@@ -156,7 +176,8 @@ output or a log line. Attributes the CK hides from readers outside methods are n
 with is caught by the chart's optional `validator` init container: it fails the pod, the operator's `--atomic` helm
 run fails and helm rolls back, so the previous release keeps running.
 
-Tests: `Services/WorkloadConfig/WorkloadConfigRendererTests` (escaping, injection, SECRET references, parse check,
+Tests: `Services/WorkloadConfig/WorkloadConfigRendererTests` (escaping by context, injection into every context,
+refused contexts, the structure check, SECRET references, parse check,
 messages without values), `Services/WorkloadConfig/WorkloadConfigFileBuilderTests` (entity resolution, platform models,
 projections and their names, reserved paths, no clear text in non-secret overrides),
 `Services/DeploymentSiteServiceTests/DeployWorkloadConfigFileTests` (dispatch, `Error` state, fail closed),
