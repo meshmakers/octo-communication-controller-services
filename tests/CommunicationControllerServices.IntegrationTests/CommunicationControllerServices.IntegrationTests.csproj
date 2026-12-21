@@ -36,6 +36,7 @@
 
         <!-- TestContainers for MongoDB -->
         <PackageReference Include="Testcontainers.MongoDb" Version="4.17.0" />
+        <PackageReference Include="Testcontainers.RabbitMq" Version="4.17.0" />
 
         <!-- Logging for xUnit -->
         <PackageReference Include="MartinCostello.Logging.XUnit.v3" Version="0.7.1" />
