@@ -368,9 +368,12 @@ internal class PipelineMethodHostTests
             new CapturingLogger<PipelineMethodHeartbeatService>());
 
         await heartbeat.StartAsync(CancellationToken.None);
-        await WaitUntilAsync(() => _hanging.Count == 1);
+        // The substitute records the announcement before the publish returns, and the publisher clears its failure
+        // state only after that: wait for both, or a parallel run can read the flag in between (failed once in b2098).
+        await WaitUntilAsync(() => _hanging.Count == 1 && !_host.AnnouncementsFail);
 
         await Assert.That(_host.AnnouncementsFail).IsFalse();
+        await Assert.That(_hanging.Count).IsEqualTo(1);
         await Assert.That(_catalog.ReceivedCalls()).IsEmpty();
         await heartbeat.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
     }
