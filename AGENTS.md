@@ -67,7 +67,7 @@ Caches, the repository layer, the Construction Kit model, the project layout and
 | `**/Configuration/ConfigureJwtBearerOptions.cs`, `**/Controllers/PrincipalClaimExtensions.cs` | `docs/tenant-authorization-gate.md` |
 | `**/Consumers/TenantManagementConsumer.cs`, `**/Services/AdapterService.cs`, `**/Methods/Service/DeploymentMethodHandlers.cs`, `**/Services/SerializedCommunicationConfigurationService.cs` | `docs/tenant-enable-disable.md` |
 | `tests/CommunicationControllerServices.IntegrationTests/Fixtures/**`, `azure-pipelines.yml` | `docs/testing-and-integration-tests.md` |
-| `**/Services/WorkloadTemplateResolver.cs`, `**/Services/WorkloadResource*.cs` | `docs/workload-template-resolution.md` |
+| `**/Services/WorkloadTemplateResolver.cs`, `**/Services/WorkloadResource*.cs`, `**/Services/WorkloadConfig/**` | `docs/workload-template-resolution.md` |
 <!-- <<< end generated: routing -->
 
 ## Build & test
@@ -143,6 +143,11 @@ These rules bind new and changed code. Known exceptions in existing code are nam
   `docs/tenant-enable-disable.md`; test `PoolControllerDeployGateTests`.
 - **Notification scheduling decides when, never what:** a scheduling failure is stored as an error event and never stops
   tenant start. `docs/notification-subscriptions.md`; test `NotificationScheduleServiceTests`.
+- **A workload config file never carries a SECRET value:** a template that references a SECRET attribute (or a record
+  holding one) is refused before the operator is told, SECRET attributes reach the pod only as secret overrides
+  (`secretEnv.*`, `secretFiles.*`), platform-model entities are never config entities, and an error names attributes,
+  never values. `docs/workload-template-resolution.md`; tests `WorkloadConfigRendererTests`,
+  `WorkloadConfigFileBuilderTests`, `DeployWorkloadConfigFileTests`.
 - **A change to the System.Communication CK model bumps its `ckModel.yaml` version per the engine's semver rules, and
   every attribute declares `ownership`** (a Secret attribute `Secret` only). `docs/ck-model-build.md`.
 - **Every hub send takes its method name from `nameof(I...HubCallbacks.X)`, and a new callback interface is added to

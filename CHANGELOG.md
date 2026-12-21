@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **AB#10378** (Feature AB#10378, security) — a workload (adapter or Application) can declare a config file rendered
+  from the attributes of a mesh entity: `DeployableWorkload.ConfigFile` (System.Communication 4.30.0, additive) with
+  `{{entity.<attribute>}}` / `{{entity.<attribute>.<member>}}` placeholders next to `{{service.*}}`, `{{domain.*}}`
+  and `{{context.tenantId}}`, escaped by `FileType` (Json, Yaml, Text). The entity is named by rtId or found through
+  an association with the workload's deployment site. The rendered file goes to the operator as the non-secret
+  overrides `configFile.name` / `configFile.content` (the generic `octo-mesh-app` chart of octo-helm-core mounts it
+  from a ConfigMap); SECRET attributes are never rendered and reach the pod only through `SecretProjections` as secret
+  overrides `secretEnv.<Name>` / `secretFiles.<Name>`. An unknown placeholder, a missing attribute, a SECRET reference,
+  a file that does not parse, an ambiguous entity or a platform-model (`System*`) entity refuses the deploy before the
+  operator is told and sets the workload to `Error`; messages name attributes, never values. Docs:
+  `docs/workload-template-resolution.md`. **Rollout:** the operator with the salted secret checksum (AB#10378) and
+  octo-helm-core with `octo-mesh-app` come with it; workloads without `ConfigFile` are unchanged.
+
 - **AB#11225** (Feature AB#11219, security) — the host client `octo-agent-host-workload-<rtId>` of an agent host
   workload gets the scope `octo_agent_host` only, no longer `octo_api`: its secret lives on customer or edge machines,
   and the new scope opens only the AI service's host channel (asset repository, MCP, this controller and the other AI

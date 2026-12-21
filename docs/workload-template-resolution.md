@@ -1,6 +1,6 @@
 ---
-description: Workload template resolution, Helm repository resolution and the CI/CD workload rollout pointers
-applies_to: "**/Services/WorkloadTemplateResolver.cs, **/Services/WorkloadResource*.cs"
+description: Workload template resolution, workload config files rendered from a mesh entity, Helm repository resolution and the CI/CD workload rollout pointers
+applies_to: "**/Services/WorkloadTemplateResolver.cs, **/Services/WorkloadResource*.cs, **/Services/WorkloadConfig/*.cs"
 ---
 
 ### Workload Template Resolution
@@ -103,6 +103,61 @@ Tests:
 - `Controllers/CommunicationControllerWorkloadVariablesTests` — pins the
   ordering and shape of `GET /workload-variables` so the Studio's
   suggestion list stays stable.
+
+
+## Workload config file rendered from a mesh entity
+
+`System.Communication` 4.30.0 adds the optional record attribute `DeployableWorkload.ConfigFile`
+(`WorkloadConfigFile`, adapters and Applications only). At every deploy the controller renders it from the
+attributes of **one runtime entity of the workload's tenant** and sends it to the operator; the generic app chart
+`octo-mesh-app` (octo-helm-core) mounts it from a ConfigMap and restarts the pod when it changes.
+
+| Member | Meaning |
+|---|---|
+| `FileName` | File name in the pod's config directory (1-128 letters, digits, `.`, `-`, `_`, starting with a letter or digit). |
+| `FileType` | `Json`, `Yaml` or `Text`: how inserted values are escaped and how the rendered file is checked. |
+| `Template` | File content with `{{entity.<attribute>}}`, `{{entity.<attribute>.<member>}}` next to `{{service.NAME}}`, `{{domain.NAME}}` and `{{context.tenantId}}`. |
+| `EntityCkTypeId` | CK type of the config entity; an entity of another type is never used. |
+| `EntityRtId` | Optional explicit runtime id of the config entity. |
+| `SiteAssociationRoleId` | Without `EntityRtId`: the association role linking the config entity with the workload's deployment site (either direction); exactly one entity of `EntityCkTypeId` must be associated. |
+| `SecretProjections` | SECRET attributes handed to the pod: `AttributeName` (or `<attribute>.<member>`), `Target` (`Environment` or `File`), `Name`. |
+
+**Rendering and validation** (`Services/WorkloadConfig/WorkloadConfigRenderer.cs`,
+`WorkloadConfigFileBuilder.cs`, wired in `DeploymentSiteService` after the DTO is built). Every inserted entity value
+is escaped by `FileType` (`Json`: JSON string content, `Yaml`: double-quoted scalar, `Text`: unchanged) and inserted
+once, so a value that contains `{{entity.X}}` is never expanded a second time. The deploy is refused **before anything
+reaches the operator**, with `DeploymentSiteServiceException.WorkloadConfigFileInvalid` and the workload's
+`DeploymentState` set to `Error`, when:
+
+- a placeholder is unknown or an attribute is missing (no silent empty value);
+- the template references a SECRET attribute, a SECRET member of a record, or a whole record or record array that
+  contains a SECRET member;
+- the rendered file does not parse as its `FileType` or exceeds 512 KiB;
+- the entity reference is of another type, missing, or the site association finds no or several entities;
+- the config entity's type belongs to a platform model (`System`, `System.*`): those hold the credentials of the
+  platform and of other integrations and are never config entities;
+- a projection name breaks its rule (environment variable `^[A-Za-z_][A-Za-z0-9_]*$`, file `^[A-Za-z0-9_-]+$`), is
+  used twice, names a non-SECRET attribute or one without a readable value, or there are more than 64;
+- a hand-written value override uses a path the config file owns (`configFile.*`, `secretEnv.*`, `secretFiles.*`);
+- the controller has no config file builder (fail closed: a workload is never deployed without its config file).
+
+Error messages name attributes, placeholders and types, never a value of the config entity.
+
+**What goes to the operator.** The rendered file travels as the two non-secret overrides `configFile.name` and
+`configFile.content`. Each projection travels as a secret override `secretEnv.<Name>` or `secretFiles.<Name>`, which
+the operator writes only into the release's Kubernetes Secret; the chart reads it through `secretKeyRef`. A SECRET
+value therefore never appears in `ValuesYaml`, a non-secret override, a values file, a `--set` argument, GraphQL
+output or a log line. Attributes the CK hides from readers outside methods are neither rendered nor projected.
+
+**Validating the app's own view.** Parsing by `FileType` catches broken files. A config the app itself cannot start
+with is caught by the chart's optional `validator` init container: it fails the pod, the operator's `--atomic` helm
+run fails and helm rolls back, so the previous release keeps running.
+
+Tests: `Services/WorkloadConfig/WorkloadConfigRendererTests` (escaping, injection, SECRET references, parse check,
+messages without values), `Services/WorkloadConfig/WorkloadConfigFileBuilderTests` (entity resolution, platform models,
+projections and their names, reserved paths, no clear text in non-secret overrides),
+`Services/DeploymentSiteServiceTests/DeployWorkloadConfigFileTests` (dispatch, `Error` state, fail closed),
+`Repository/WorkloadConfigEntityLookupTests` (integration: entity lookup by id and by site association).
 
 
 ## Helm repository resolution: explicit edge, else by purpose
