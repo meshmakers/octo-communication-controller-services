@@ -324,9 +324,19 @@ internal class PipelineMethodHostTests
         await WaitUntilAsync(() => _hanging.Count == 1);
         var discoveryAnswer = _host.AnnounceNowAsync();
         await WaitUntilAsync(() => _hanging.Count == 2);
-        await _host.WithdrawAllAsync(CancellationToken.None)
-            .WaitAsync(CkMethodAnnouncementPublisher.WithdrawTimeLimit + TimeSpan.FromSeconds(3));
+        // The withdrawal ends after its own time limit. The 10 s margin covers timer starvation when the whole suite
+        // runs in parallel (a 3 s margin once failed there); a withdrawal blocked by the hanging announcements never
+        // ends, so the bound still separates "limited" from "blocked".
+        var bound = CkMethodAnnouncementPublisher.WithdrawTimeLimit + TimeSpan.FromSeconds(10);
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        var withdraw = _host.WithdrawAllAsync(CancellationToken.None);
+        var ended = await Task.WhenAny(withdraw, Task.Delay(bound)) == withdraw;
+        stopwatch.Stop();
 
+        await Assert.That(ended).IsTrue()
+            .Because($"the withdrawal was still running after {stopwatch.Elapsed.TotalSeconds:F1} s " +
+                     $"(bound {bound.TotalSeconds:F0} s)");
+        await withdraw;
         await Assert.That(_instance.Withdrawn).IsTrue();
         await Assert.That(await reconcile.WaitAsync(TimeSpan.FromSeconds(20))).IsFalse();
         await Assert.That(await discoveryAnswer.WaitAsync(TimeSpan.FromSeconds(20))).IsFalse();
