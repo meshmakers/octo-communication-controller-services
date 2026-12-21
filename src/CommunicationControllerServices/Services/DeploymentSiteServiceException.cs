@@ -261,6 +261,17 @@ internal class DeploymentSiteServiceException : Exception
             $"the '{fieldName}' template '{template}' references unknown placeholder '{{{{{unknownPlaceholder}}}}}'. {hint}");
     }
 
+    /// <summary>
+    ///     The workload's config file cannot be rendered or projected. <paramref name="reason" /> names attributes and
+    ///     placeholders only, never a value of the config entity.
+    /// </summary>
+    internal static Exception WorkloadConfigFileInvalid(string tenantId, OctoObjectId workloadRtId,
+        string? workloadName, string reason)
+    {
+        return new DeploymentSiteServiceException(
+            $"[{tenantId}] Cannot deploy workload '{workloadName ?? workloadRtId.ToString()}': config file: {reason}");
+    }
+
     internal static Exception EdgePoolNotDeployable(string tenantId, OctoObjectId poolRtId, string? deploymentSiteName)
     {
         return new DeploymentSiteServiceException(

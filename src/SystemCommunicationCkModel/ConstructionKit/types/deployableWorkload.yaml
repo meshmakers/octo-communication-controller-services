@@ -73,6 +73,12 @@ types:
     - id: ${this}/LastDeploymentWarning
       name: LastDeploymentWarning
       isOptional: true
+    # 4.30.0: the config file rendered from a mesh entity at deploy time, with the SECRET attributes it
+    # projects (attributes/workloadConfigFile.yaml). Inherited by every workload type; the controller refuses it on an
+    # adapter pool and an agent host workload.
+    - id: ${this}/ConfigFile
+      name: ConfigFile
+      isOptional: true
   associations:
     # Dedicated association role for the workload-to-Helm-repo link.
     # Reusing the generic "Uses" role would override the inverse usedBy view

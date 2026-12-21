@@ -1,5 +1,21 @@
 # Changelog
 
+## 4.30.0 - 2026-12-21
+
+_Required bump level: minor._
+
+### Added
+
+- Record 'WorkloadConfigFile-1' and record 'WorkloadSecretProjection-1' added _(minor — purely additive element)_
+- Enum 'ConfigFileType-1' and enum 'SecretProjectionTarget-1' added _(minor — purely additive element)_
+- Attribute 'ConfigFile' (Record, ownership TenantOwned) added to type 'DeployableWorkload-1' _(minor — optional attribute added)_
+
+AB#10378: a workload's config file is rendered by the communication controller at deploy time from the attributes of one
+runtime entity of the same tenant (explicit rtId, or the one entity of the declared type associated with the workload's
+deployment site). SECRET attributes never go into the rendered file; `SecretProjections` hand them to the pod only as
+entries of the release's Kubernetes Secret. Service-managed: no catalog import, no migration, no FixAll; dependents in
+`[4.x,5.0)` keep their ranges.
+
 ## 4.29.0 - 2026-12-16
 
 _Required bump level: minor._

@@ -1,0 +1,53 @@
+$schema: https://schemas.meshmakers.cloud/construction-kit-elements.schema.json
+# 4.30.0: the config file a workload gets rendered from a mesh entity, and the SECRET attributes it gets
+# projected. TenantOwned: an operator or a blueprint author types them; a blueprint re-apply must not reset what an
+# operator changed. None of them holds a secret: they name attributes, never carry their values.
+attributes:
+- id: ConfigFile
+  valueType: Record
+  valueCkRecordId: ${this}/WorkloadConfigFile
+  ownership: TenantOwned
+  description: 'Optional config file of the workload, rendered by the communication controller at every deploy from the attributes of one runtime entity and mounted into the pod from a ConfigMap by the generic app chart (Helm values configFile.name / configFile.content). Adapters and Applications only; a deploy of an adapter pool or agent host workload with a config file is refused.'
+- id: ConfigFileName
+  valueType: String
+  ownership: TenantOwned
+  description: 'Member FileName of WorkloadConfigFile: the file name in the config directory of the pod, e.g. settings.json. Letters, digits, dot, dash and underscore; must start with a letter or digit.'
+- id: ConfigFileType
+  valueType: Enum
+  valueCkEnumId: ${this}/ConfigFileType
+  ownership: TenantOwned
+  description: 'Member FileType of WorkloadConfigFile: Json, Yaml or Text; decides how inserted values are escaped and how the rendered file is checked.'
+- id: ConfigFileTemplate
+  valueType: String
+  ownership: TenantOwned
+  description: 'Member Template of WorkloadConfigFile: the file content with placeholders {{entity.<attribute>}}, {{entity.<attribute>.<member>}}, {{service.NAME}}, {{domain.NAME}} and {{context.tenantId}}. A SECRET attribute must not be referenced here; use SecretProjections.'
+- id: ConfigEntityCkTypeId
+  valueType: String
+  ownership: TenantOwned
+  description: 'Member EntityCkTypeId of WorkloadConfigFile: the CK type of the config entity, e.g. MyModel/Site. An entity of another type is never used.'
+- id: ConfigEntityRtId
+  valueType: String
+  ownership: TenantOwned
+  description: 'Member EntityRtId of WorkloadConfigFile: the runtime id of the config entity in the workload''s tenant. Empty: the entity is found through SiteAssociationRoleId.'
+- id: ConfigSiteAssociationRoleId
+  valueType: String
+  ownership: TenantOwned
+  description: 'Member SiteAssociationRoleId of WorkloadConfigFile: the association role (e.g. MyModel/DeployedAt) that links the config entity with the workload''s deployment site, in either direction. Used when EntityRtId is empty; exactly one entity of type EntityCkTypeId must be associated, otherwise the deploy is refused.'
+- id: ConfigSecretProjections
+  valueType: RecordArray
+  valueCkRecordId: ${this}/WorkloadSecretProjection
+  ownership: TenantOwned
+  description: 'Member SecretProjections of WorkloadConfigFile: the SECRET attributes of the config entity the pod receives, each as an environment variable or a secret file. Keep at most one entry per Name.'
+- id: SecretProjectionAttributeName
+  valueType: String
+  ownership: TenantOwned
+  description: 'Member AttributeName of WorkloadSecretProjection: a SECRET attribute of the config entity, or <attribute>.<member> for a SECRET member of a record attribute. Only SECRET attributes may be projected.'
+- id: SecretProjectionTarget
+  valueType: Enum
+  valueCkEnumId: ${this}/SecretProjectionTarget
+  ownership: TenantOwned
+  description: 'Member Target of WorkloadSecretProjection: Environment or File.'
+- id: SecretProjectionName
+  valueType: String
+  ownership: TenantOwned
+  description: 'Member Name of WorkloadSecretProjection: the environment variable name (letters, digits, underscore, not starting with a digit) or the file name in the secret files directory (letters, digits, dash, underscore; no dot, no slash). The record key.'

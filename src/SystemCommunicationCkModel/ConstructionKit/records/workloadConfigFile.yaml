@@ -1,0 +1,42 @@
+$schema: https://schemas.meshmakers.cloud/construction-kit-elements.schema.json
+records:
+  # 4.30.0: the config file of a workload, rendered by the controller at deploy time from the attributes of
+  # one runtime entity of the same tenant. The rendered file goes to the pod as a ConfigMap (Helm values configFile.*);
+  # SECRET attributes never go into it (a template that references one is refused before the rollout) and reach the pod
+  # only through SecretProjections, as entries of the release's Kubernetes Secret.
+  - recordId: WorkloadConfigFile
+    derivable: Model
+    description: 'Config file of a workload, rendered by the communication controller at deploy time. Template may use {{entity.<attribute>}} and {{entity.<attribute>.<member>}} next to {{service.NAME}}, {{domain.NAME}} and {{context.tenantId}}; inserted values are escaped by FileType. The entity is EntityRtId of type EntityCkTypeId, or, without EntityRtId, the one entity of type EntityCkTypeId associated with the workload''s deployment site by role SiteAssociationRoleId. An unknown placeholder, a missing attribute, a SECRET attribute in the template or a rendered file that does not parse by FileType fails the deploy before anything is sent to the operator. SecretProjections hand SECRET attributes to the pod as Kubernetes Secret entries only.'
+    isFinal: true
+    isAbstract: false
+    attributes:
+      - id: ${this}/ConfigFileName
+        name: FileName
+      - id: ${this}/ConfigFileType
+        name: FileType
+      - id: ${this}/ConfigFileTemplate
+        name: Template
+      - id: ${this}/ConfigEntityCkTypeId
+        name: EntityCkTypeId
+      - id: ${this}/ConfigEntityRtId
+        name: EntityRtId
+        isOptional: true
+      - id: ${this}/ConfigSiteAssociationRoleId
+        name: SiteAssociationRoleId
+        isOptional: true
+      - id: ${this}/ConfigSecretProjections
+        name: SecretProjections
+        isOptional: true
+  - recordId: WorkloadSecretProjection
+    derivable: Model
+    description: 'One SECRET attribute of the config entity handed to the workload pod: AttributeName (an attribute of the entity, or <attribute>.<member> of a record) as an environment variable or a file named Name. The controller sends the revealed value only as a secret value override (secretEnv.<Name> / secretFiles.<Name>), which the operator writes only into the release''s Kubernetes Secret.'
+    isFinal: true
+    isAbstract: false
+    recordKey: Name
+    attributes:
+      - id: ${this}/SecretProjectionAttributeName
+        name: AttributeName
+      - id: ${this}/SecretProjectionTarget
+        name: Target
+      - id: ${this}/SecretProjectionName
+        name: Name
