@@ -38,6 +38,14 @@ public sealed class PipelineMethodHostOutageTests : IAsyncLifetime
     /// <summary>Reconnecting takes MassTransit up to about 40 s; the announcement must follow it.</summary>
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(90);
 
+    /// <summary>
+    ///     Bound for the first served call after the first new announcement. Right after a broker restart the first call
+    ///     can still be refused or time out while the method queue and the reply path are bound again (measured: served
+    ///     after up to 13 s, before that one METHOD_TIMEOUT). 30 s are two heartbeats of production (15 s) and stay below
+    ///     the 45 s an announcement is valid; a method that does not recover fails here.
+    /// </summary>
+    private static readonly TimeSpan ServedWithin = TimeSpan.FromSeconds(30);
+
     private readonly string _prefix = $"pm-outage-{Guid.NewGuid():N}";
     private readonly IPipelineMethodInvoker _invoker = Substitute.For<IPipelineMethodInvoker>();
     private readonly ConcurrentQueue<CkMethodRequest> _invoked = new();
@@ -124,9 +132,7 @@ public sealed class PipelineMethodHostOutageTests : IAsyncLifetime
 
         await WaitForNewAnnouncementAsync("after the channel was closed under a pending confirm");
         var invokedBefore = _invoked.Count;
-        var response = await CallAsync();
-
-        response.Success.Should().BeTrue($"the method must be called again without a restart: {response.Error?.Code}");
+        await CallUntilServedAsync("after the channel was closed under a pending confirm");
         _invoked.Count.Should().Be(invokedBefore + 1);
     }
 
@@ -138,9 +144,7 @@ public sealed class PipelineMethodHostOutageTests : IAsyncLifetime
         await ControlAsync("await_startup");
 
         await WaitForNewAnnouncementAsync("after the restart");
-        var response = await CallAsync();
-
-        response.Success.Should().BeTrue($"the method must be called again without a restart: {response.Error?.Code}");
+        await CallUntilServedAsync("after the restart");
     }
 
     private ServiceProvider BuildController()
@@ -239,6 +243,34 @@ public sealed class PipelineMethodHostOutageTests : IAsyncLifetime
             ParametersJson = "{\"version\":\"1.2.3\"}",
             DeadlineUtc = DateTime.UtcNow.AddSeconds(10)
         }, TestContext.Current.CancellationToken);
+
+    /// <summary>
+    ///     Calls the method until a call is served, as a caller does after an outage. Right after the announcement the
+    ///     method's queue may not be bound again yet: the broker returns that call and the dispatcher refuses it and asks
+    ///     the handlers to announce again. A call must be served within <see cref="ServedWithin" /> of the announcement.
+    /// </summary>
+    private async Task CallUntilServedAsync(string when)
+    {
+        var since = DateTime.UtcNow;
+        var attempts = new List<string>();
+        while (true)
+        {
+            var response = await CallAsync();
+            var at = (DateTime.UtcNow - since).TotalSeconds;
+            if (response.Success)
+            {
+                TestContext.Current.TestOutputHelper?.WriteLine(
+                    $"Called {when} after {at:F1} s; refused before: {(attempts.Count == 0 ? "none" : string.Join("; ", attempts))}");
+                return;
+            }
+
+            var reason = response.Error?.Parameters.GetValueOrDefault(CkMethodErrorParameters.Reason);
+            attempts.Add($"{at:F1} s {response.Error?.Code} ({reason})");
+            DateTime.UtcNow.Should().BeBefore(since + ServedWithin,
+                $"the method must be called again {when} without a restart; refused: {string.Join("; ", attempts)}");
+            await Task.Delay(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
+        }
+    }
 
     private async Task WaitForNewAnnouncementAsync(string when)
     {
