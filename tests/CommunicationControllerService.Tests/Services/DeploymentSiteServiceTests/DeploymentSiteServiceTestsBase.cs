@@ -8,6 +8,7 @@ using Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
 using Meshmakers.Octo.Communication.Contracts.Hubs;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.System.Communication.v4;
+using Meshmakers.Octo.Backend.CommunicationControllerServices.Services.WorkloadConfig;
 using NSubstitute;
 
 namespace Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Services.DeploymentSiteServiceTests;
@@ -159,8 +160,16 @@ internal abstract class PoolServiceTestsBase
             HostnameClaimGuard,
             AllowListGuard,
             AgentHostClientProvisioning,
-            workloadOperationLock: WorkloadOperationLock);
+            workloadOperationLock: WorkloadOperationLock,
+            workloadConfigFileBuilder: CreateWorkloadConfigFileBuilder());
     }
+
+    /// <summary>
+    ///     The config file builder of the service under test. Default: none, so a workload with a config file is
+    ///     refused (fail closed). Called from the constructor: an override may use the substitutes assigned above
+    ///     and its own field initialisers only.
+    /// </summary>
+    protected virtual IWorkloadConfigFileBuilder? CreateWorkloadConfigFileBuilder() => null;
 
     [SuppressMessage("Non-substitutable member", "NS1004:Argument matcher used with a non-virtual member of a class.")]
     protected void GivenTenantInCache()
