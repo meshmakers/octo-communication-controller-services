@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **AB#11350** Fix: the pipeline methods are announced again after a broker outage without a restart of the controller. A
+  publish has a time limit, a failed announcement is repeated after 2 s, and `PipelineMethodHost` no longer publishes while it
+  holds the lock that the discovery answer and the shutdown need. Health check `CkMethodAnnouncements` (`Degraded`, no `ready`
+  tag). Needs the octo-common-services package with `CkMethodAnnouncementPublisher`. Docs: `docs/ck-method-pipeline-handler.md`.
+
 - **AB#10378** (Feature AB#10378, security) — a workload (adapter or Application) can declare a config file rendered
   from the attributes of a mesh entity: `DeployableWorkload.ConfigFile` (System.Communication 4.30.0, additive) with
   `{{entity.<attribute>}}` / `{{entity.<attribute>.<member>}}` placeholders next to `{{service.*}}`, `{{domain.*}}`

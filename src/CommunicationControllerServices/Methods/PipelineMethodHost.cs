@@ -1,6 +1,7 @@
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Repository;
 using Meshmakers.Octo.Common.DistributionEventHub.Services;
 using Meshmakers.Octo.Services.Contracts.DistributionEventHub.Methods;
+using Meshmakers.Octo.Services.Methods.Handlers;
 using Microsoft.Extensions.Options;
 
 namespace Meshmakers.Octo.Backend.CommunicationControllerServices.Methods;
@@ -25,10 +26,15 @@ namespace Meshmakers.Octo.Backend.CommunicationControllerServices.Methods;
 ///         startup fails with a message that names all of them. A call to such a method is answered
 ///         <c>METHOD_HANDLER_NOT_AVAILABLE</c> either way.
 ///     </para>
+///     <para>
+///         Nothing is published under the gate: without a broker a publish takes up to its time limit, and the answer
+///         to a discovery request and the shutdown need the gate. The messages are created under it, so an announcement
+///         that leaves after a withdrawal is older than it, and a dispatcher ignores it.
+///     </para>
 /// </remarks>
 internal sealed class PipelineMethodHost(
     IEventHubControl eventHubControl,
-    IDistributionEventHubService eventHub,
+    CkMethodAnnouncementPublisher publisher,
     IPipelineMethodCatalog catalog,
     ICommunicationRepository repository,
     PipelineMethodHandlerInstance instance,
@@ -39,8 +45,14 @@ internal sealed class PipelineMethodHost(
     // Method queues carry caller tokens: no retry, no Fault<T> with the request, no _error/_skipped copies.
     private static readonly CommandConsumerOptions EndpointOptions = new() { SuppressFaults = true };
 
+    /// <summary>Time for removing endpoints; without a broker they may not stop.</summary>
+    private static readonly TimeSpan RemoveEndpointsTimeLimit = TimeSpan.FromSeconds(10);
+
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Dictionary<string, string> _loggedProblems = new(StringComparer.Ordinal);
+
+    /// <summary>True while announcements cannot be sent; the heartbeat then repeats them sooner.</summary>
+    public bool AnnouncementsFail => publisher.FailingSince != null;
 
     /// <summary>
     ///     Looks at the pipeline methods of all tenants, connects and announces the ones that can be served and
@@ -48,14 +60,19 @@ internal sealed class PipelineMethodHost(
     /// </summary>
     /// <param name="startup">True for the run at service startup (strict mode may fail the startup).</param>
     /// <param name="cancellationToken">Cancellation.</param>
-    public async Task ReconcileAsync(bool startup, CancellationToken cancellationToken = default)
+    /// <returns>False when there was something to announce and it could not be sent.</returns>
+    public async Task<bool> ReconcileAsync(bool startup, CancellationToken cancellationToken = default)
     {
+        CkMethodHandlerWithdrawn? withdrawal = null;
+        CkMethodHandlerAnnounced? announcement;
+        List<EndpointHandle> removed;
+
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             if (instance.Withdrawn)
             {
-                return;
+                return true;
             }
 
             var problems = new List<string>();
@@ -96,76 +113,97 @@ internal sealed class PipelineMethodHost(
             }
 
             await ConnectAsync(ready, startup, cancellationToken).ConfigureAwait(false);
-            await WithdrawGoneAsync(ready, cancellationToken).ConfigureAwait(false);
-
-            var announced = instance.MethodIds;
-            if (announced.Count > 0)
+            (var gone, removed) = TakeGone(ready);
+            if (gone.Count > 0)
             {
-                await eventHub.PublishAsync(instance.CreateAnnouncement(announced), cancellationToken)
-                    .ConfigureAwait(false);
-                logger.LogDebug("CK pipeline method handler {InstanceId} announced {MethodCount} method(s)",
-                    instance.InstanceId, announced.Count);
+                withdrawal = instance.CreateWithdrawal(gone);
             }
+
+            announcement = CreateAnnouncement();
         }
         finally
         {
             _gate.Release();
         }
+
+        if (withdrawal != null)
+        {
+            await publisher.WithdrawAsync(withdrawal, cancellationToken).ConfigureAwait(false);
+            await RemoveAsync(removed, cancellationToken).ConfigureAwait(false);
+        }
+
+        return await AnnounceAsync(announcement, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Publishes the announcement now (reply to a dispatcher's discovery request).</summary>
-    public async Task AnnounceNowAsync(CancellationToken cancellationToken = default)
+    /// <returns>False when there was something to announce and it could not be sent.</returns>
+    public async Task<bool> AnnounceNowAsync(CancellationToken cancellationToken = default)
     {
-        // under the gate: an announcement must never follow the withdrawal of a shutdown
+        CkMethodHandlerAnnounced? announcement;
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var announced = instance.MethodIds;
-            if (instance.Withdrawn || announced.Count == 0)
-            {
-                return;
-            }
-
-            await eventHub.PublishAsync(instance.CreateAnnouncement(announced), cancellationToken)
-                .ConfigureAwait(false);
+            announcement = CreateAnnouncement();
         }
         finally
         {
             _gate.Release();
         }
+
+        return await AnnounceAsync(announcement, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Publishes the withdrawal and removes all endpoints (graceful shutdown).</summary>
     public async Task WithdrawAllAsync(CancellationToken cancellationToken)
     {
+        IReadOnlyList<(string MethodId, EndpointHandle Handle)> endpoints;
+        CkMethodHandlerWithdrawn withdrawal;
         await _gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
         try
         {
-            var methodIds = instance.MethodIds;
-            var endpoints = instance.TakeAllEndpoints();
-            if (methodIds.Count > 0)
-            {
-                try
-                {
-                    await eventHub.PublishAsync(instance.CreateWithdrawal(methodIds), cancellationToken)
-                        .ConfigureAwait(false);
-                    logger.LogInformation("CK pipeline method handler {InstanceId} withdrawn", instance.InstanceId);
-                }
-                catch (Exception e)
-                {
-                    logger.LogWarning(e, "Publishing the CK pipeline method handler withdrawal failed");
-                }
-            }
-
-            foreach (var (_, handle) in endpoints)
-            {
-                await DisposeQuietlyAsync(handle).ConfigureAwait(false);
-            }
+            endpoints = instance.TakeAllEndpoints();
+            withdrawal = instance.CreateWithdrawal(endpoints.Select(e => e.MethodId).ToList());
         }
         finally
         {
             _gate.Release();
         }
+
+        if (endpoints.Count == 0)
+        {
+            return;
+        }
+
+        if (await publisher.WithdrawAsync(withdrawal, cancellationToken).ConfigureAwait(false))
+        {
+            logger.LogInformation("CK pipeline method handler {InstanceId} withdrawn", instance.InstanceId);
+        }
+
+        await RemoveAsync(endpoints.Select(e => e.Handle), cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Under the gate. Null when nothing is served or the instance is withdrawn.</summary>
+    private CkMethodHandlerAnnounced? CreateAnnouncement()
+    {
+        var methodIds = instance.MethodIds;
+        return instance.Withdrawn || methodIds.Count == 0 ? null : instance.CreateAnnouncement(methodIds);
+    }
+
+    private async Task<bool> AnnounceAsync(CkMethodHandlerAnnounced? announcement, CancellationToken cancellationToken)
+    {
+        if (announcement == null)
+        {
+            return true;
+        }
+
+        if (!await publisher.AnnounceAsync(announcement, cancellationToken).ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        logger.LogDebug("CK pipeline method handler {InstanceId} announced {MethodCount} method(s)",
+            instance.InstanceId, announcement.MethodIds.Count);
+        return true;
     }
 
     private async Task<string?> CheckAsync(PipelineMethodDefinition method, CancellationToken cancellationToken)
@@ -243,38 +281,38 @@ internal sealed class PipelineMethodHost(
         }
     }
 
-    private async Task WithdrawGoneAsync(HashSet<string> ready, CancellationToken cancellationToken)
+    /// <summary>Under the gate: takes the methods without a pipeline out of the instance.</summary>
+    private (List<string> MethodIds, List<EndpointHandle> Handles) TakeGone(HashSet<string> ready)
     {
         var gone = instance.MethodIds.Where(id => !ready.Contains(id)).ToList();
-        if (gone.Count == 0)
-        {
-            return;
-        }
-
-        try
-        {
-            await eventHub.PublishAsync(instance.CreateWithdrawal(gone), cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception e) when (e is not OperationCanceledException)
-        {
-            logger.LogWarning(e, "Publishing the withdrawal of {Count} CK pipeline method(s) failed", gone.Count);
-        }
-
+        var handles = new List<EndpointHandle>();
         foreach (var methodId in gone)
         {
             logger.LogWarning("CK method {MethodId} is no longer served by a pipeline: withdrawn", methodId);
             if (instance.RemoveEndpoint(methodId) is { } handle)
             {
-                await DisposeQuietlyAsync(handle).ConfigureAwait(false);
+                handles.Add(handle);
             }
+        }
+
+        return (gone, handles);
+    }
+
+    private async Task RemoveAsync(IEnumerable<EndpointHandle> handles, CancellationToken cancellationToken)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(RemoveEndpointsTimeLimit);
+        foreach (var handle in handles)
+        {
+            await DisposeQuietlyAsync(handle, limit.Token).ConfigureAwait(false);
         }
     }
 
-    private async Task DisposeQuietlyAsync(EndpointHandle handle)
+    private async Task DisposeQuietlyAsync(EndpointHandle handle, CancellationToken cancellationToken = default)
     {
         try
         {
-            await handle.DisposeAsync().ConfigureAwait(false);
+            await handle.DisposeAsync().AsTask().WaitAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (Exception e)
         {

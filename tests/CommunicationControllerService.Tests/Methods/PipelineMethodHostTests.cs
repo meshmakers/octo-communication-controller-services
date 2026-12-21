@@ -5,6 +5,7 @@ using Meshmakers.Octo.Backend.CommunicationControllerServices.Repository;
 using Meshmakers.Octo.Common.DistributionEventHub.Services;
 using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.System.Communication.v4;
 using Meshmakers.Octo.Services.Contracts.DistributionEventHub.Methods;
+using Meshmakers.Octo.Services.Methods.Handlers;
 using Microsoft.Extensions.Options;
 using NSubstitute;
 using static Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Methods.PipelineMethodTestSupport;
@@ -25,9 +26,11 @@ internal class PipelineMethodHostTests
     private readonly List<string> _events = [];
     private readonly List<CkMethodHandlerAnnounced> _announced = [];
     private readonly List<CkMethodHandlerWithdrawn> _withdrawn = [];
+    private readonly System.Collections.Concurrent.ConcurrentBag<CkMethodHandlerAnnounced> _hanging = [];
     private readonly Dictionary<string, HostReceiveEndpointHandle> _handles = new();
     private readonly PipelineMethodOptions _options = new() { EndpointReadyTimeout = TimeSpan.FromMilliseconds(300) };
     private readonly PipelineMethodHandlerInstance _instance;
+    private readonly CkMethodAnnouncementPublisher _publisher;
     private readonly PipelineMethodHost _host;
     private TaskCompletionSource<ReceiveEndpointReady>? _readyGate;
 
@@ -37,7 +40,9 @@ internal class PipelineMethodHostTests
         _instance = new PipelineMethodHandlerInstance(options, TimeProvider.System);
         var consumer = new PipelineMethodBusConsumer(Substitute.For<IPipelineMethodInvoker>(), _instance,
             TimeProvider.System, new CapturingLogger<PipelineMethodBusConsumer>());
-        _host = new PipelineMethodHost(_control, _eventHub, _catalog, _repository, _instance, consumer, options, _logger);
+        _publisher = new CkMethodAnnouncementPublisher(_eventHub, TimeProvider.System,
+            new CapturingLogger<CkMethodAnnouncementPublisher>());
+        _host = new PipelineMethodHost(_control, _publisher, _catalog, _repository, _instance, consumer, options, _logger);
 
         _control.RegisterCommandConsumer(Arg.Any<string>(), Arg.Any<ExecuteDeliveredCommandHandler<CkMethodRequest>>(),
             Arg.Any<CommandConsumerOptions>()).Returns(call =>
@@ -293,6 +298,98 @@ internal class PipelineMethodHostTests
         await _host.AnnounceNowAsync();
 
         await Assert.That(_announced.Count).IsEqualTo(announcedBefore);
+    }
+
+    /// <summary>Every publish to the bus hangs from now on, as during a broker outage.</summary>
+    private void BreakTheBus()
+    {
+        _eventHub.PublishAsync(Arg.Any<CkMethodHandlerAnnounced>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            _hanging.Add(call.Arg<CkMethodHandlerAnnounced>());
+            return new TaskCompletionSource().Task;
+        });
+        _eventHub.PublishAsync(Arg.Any<CkMethodHandlerWithdrawn>(), Arg.Any<CancellationToken>())
+            .Returns(_ => new TaskCompletionSource().Task);
+    }
+
+    [Test]
+    public async Task AnAnnouncementThatHangsBlocksNeitherTheDiscoveryAnswerNorTheShutdown()
+    {
+        ArrangeCatalog(Method());
+        ArrangePipeline(MethodId);
+        await _host.ReconcileAsync(true);
+        BreakTheBus();
+
+        var reconcile = _host.ReconcileAsync(false);
+        await WaitUntilAsync(() => _hanging.Count == 1);
+        var discoveryAnswer = _host.AnnounceNowAsync();
+        await WaitUntilAsync(() => _hanging.Count == 2);
+        // The withdrawal ends after its own time limit. The 10 s margin covers timer starvation when the whole suite
+        // runs in parallel (a 3 s margin once failed there); a withdrawal blocked by the hanging announcements never
+        // ends, so the bound still separates "limited" from "blocked".
+        var bound = CkMethodAnnouncementPublisher.WithdrawTimeLimit + TimeSpan.FromSeconds(10);
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        var withdraw = _host.WithdrawAllAsync(CancellationToken.None);
+        var ended = await Task.WhenAny(withdraw, Task.Delay(bound)) == withdraw;
+        stopwatch.Stop();
+
+        await Assert.That(ended).IsTrue()
+            .Because($"the withdrawal was still running after {stopwatch.Elapsed.TotalSeconds:F1} s " +
+                     $"(bound {bound.TotalSeconds:F0} s)");
+        await withdraw;
+        await Assert.That(_instance.Withdrawn).IsTrue();
+        await Assert.That(await reconcile.WaitAsync(TimeSpan.FromSeconds(20))).IsFalse();
+        await Assert.That(await discoveryAnswer.WaitAsync(TimeSpan.FromSeconds(20))).IsFalse();
+    }
+
+    [Test]
+    public async Task AFailedAnnouncementIsRepeatedBeforeTheNextHeartbeatWithoutLookingAtThePipelines()
+    {
+        ArrangeCatalog(Method());
+        ArrangePipeline(MethodId);
+        await _host.ReconcileAsync(true);
+        var failures = 0;
+        _eventHub.PublishAsync(Arg.Any<CkMethodHandlerAnnounced>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            if (Interlocked.Increment(ref failures) == 1)
+            {
+                throw new InvalidOperationException("no connection");
+            }
+
+            _hanging.Add(call.Arg<CkMethodHandlerAnnounced>());
+            return Task.CompletedTask;
+        });
+        await Assert.That(await _host.AnnounceNowAsync()).IsFalse();
+        _options.HeartbeatInterval = TimeSpan.FromMinutes(10);
+        _catalog.ClearReceivedCalls();
+        var gate = TestTenantInitializationGate.Running();
+        gate.Complete();
+        var heartbeat = new PipelineMethodHeartbeatService(_host, Options.Create(_options), TimeProvider.System, gate,
+            new CapturingLogger<PipelineMethodHeartbeatService>());
+
+        await heartbeat.StartAsync(CancellationToken.None);
+        // The substitute records the announcement before the publish returns, and the publisher clears its failure
+        // state only after that: wait for both, or a parallel run can read the flag in between (failed once in b2098).
+        await WaitUntilAsync(() => _hanging.Count == 1 && !_host.AnnouncementsFail);
+
+        await Assert.That(_host.AnnouncementsFail).IsFalse();
+        await Assert.That(_hanging.Count).IsEqualTo(1);
+        await Assert.That(_catalog.ReceivedCalls()).IsEmpty();
+        await heartbeat.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        var until = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        while (!condition())
+        {
+            if (DateTime.UtcNow > until)
+            {
+                throw new TimeoutException("The expected publish did not happen.");
+            }
+
+            await Task.Delay(20);
+        }
     }
 
     [Test]
