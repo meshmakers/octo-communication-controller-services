@@ -244,7 +244,7 @@ cluster-secret refusal names the rule, the chart and the Helm value to list it u
 credentials in all three lists of that cluster: its repository URL in `helmRepositories`, the registries of its images
 in `imageRegistries` and its (repository URL, chart name) pair in `clusterSecretCharts`, at least the platform's own
 adapters, `octo-mesh-adapter` (the Mesh Adapter
-every tenant gets from System.Communication) and `octo-eda-adapter` (EnergyCommunity.EdaIntegration, voestalpine), each
+every tenant gets from System.Communication) and `octo-eda-adapter` (the EDA integration adapter), each
 with the repository URL its workloads resolve to: `https://meshmakers.github.io/charts` on a cluster with the release
 blueprints, `https://meshmakers.github.io/helm-chart-build` on a cluster with the main-latest blueprints (the URL of
 the tenants' `HelmRepositoryConfiguration` with purpose `Adapters`, or of an explicitly linked one). Without the entry their next
