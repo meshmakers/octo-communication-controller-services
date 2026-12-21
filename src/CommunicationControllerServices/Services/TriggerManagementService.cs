@@ -393,9 +393,11 @@ internal class TriggerManagementService(
                     continue;
                 }
 
-                await communicationRepository.SetPipelineTriggerDeploymentStateAsync(tenantId,
-                    rtPipelineTrigger.RtId, stateDuringRemoval.Value);
-                statesBeforeRemoval[rtPipelineTrigger.RtId] = rtPipelineTrigger.DeploymentState;
+                if (await SetTriggerStateUnlessDeletedAsync(tenantId, rtPipelineTrigger.RtId,
+                        stateDuringRemoval.Value))
+                {
+                    statesBeforeRemoval[rtPipelineTrigger.RtId] = rtPipelineTrigger.DeploymentState;
+                }
             }
 
             await RemoveScheduleGroupAsync(tenantId);
@@ -430,6 +432,20 @@ internal class TriggerManagementService(
         {
             await SetTriggerStateBestEffortAsync(tenantId, trigger.RtId, RtDeploymentStateEnum.Error);
         }
+    }
+
+    /// <summary>
+    ///     Writes the state of one trigger of a loop. Returns false when the trigger was deleted since the loop's input
+    ///     was read: that is logged and must not keep the schedules of the other triggers from being removed.
+    /// </summary>
+    private Task<bool> SetTriggerStateUnlessDeletedAsync(string tenantId, OctoObjectId triggerRtId,
+        RtDeploymentStateEnum deploymentState)
+    {
+        return DeletedEntityWrite.TrySkipDeletedAsync(
+            () => communicationRepository.SetPipelineTriggerDeploymentStateAsync(tenantId, triggerRtId,
+                deploymentState),
+            () => logger.LogWarning("[{TenantId}] Trigger '{TriggerRtId}' is deleted; its state '{State}' is not written",
+                tenantId, triggerRtId, deploymentState));
     }
 
     private async Task SetTriggerStateBestEffortAsync(string tenantId, OctoObjectId triggerRtId,
@@ -570,8 +586,8 @@ internal class TriggerManagementService(
                         tenantId, pipelineTrigger.RtId);
                     await eventService.StoreErrorEventAsync(tenantId,
                         $"Trigger '{pipelineTrigger.RtId}' has no associated pipelines and cannot be deployed.");
-                    await communicationRepository.SetPipelineTriggerDeploymentStateAsync(tenantId,
-                        pipelineTrigger.RtId, RtDeploymentStateEnum.Error);
+                    await SetTriggerStateUnlessDeletedAsync(tenantId, pipelineTrigger.RtId,
+                        RtDeploymentStateEnum.Error);
                     continue;
                 }
 
@@ -581,15 +597,22 @@ internal class TriggerManagementService(
                     logger.LogInformation(
                         "[{TenantId}] Trigger '{TriggerRtId}' is not scheduled: all of its pipelines are undeployed",
                         tenantId, pipelineTrigger.RtId);
-                    await communicationRepository.SetPipelineTriggerDeploymentStateAsync(tenantId,
-                        pipelineTrigger.RtId, RtDeploymentStateEnum.Undeployed);
+                    await SetTriggerStateUnlessDeletedAsync(tenantId, pipelineTrigger.RtId,
+                        RtDeploymentStateEnum.Undeployed);
                     continue;
                 }
 
                 ThrowIfCronExpressionIsInvalid(pipelineTrigger);
                 schedulingAttempted = true;
                 schedulingAttemptCount++;
-                await ScheduleTriggerAsync(tenantId, scheduleGroup, pipelineTrigger, deployedPipelines);
+                if (!await ScheduleTriggerAsync(tenantId, scheduleGroup, pipelineTrigger, deployedPipelines))
+                {
+                    // a deleted trigger is neither a success nor a failure of the rebuild
+                    schedulingAttemptCount--;
+                    schedulingAttempted = false;
+                    await CancelSchedulesOfTriggerAsync(tenantId, scheduleGroup, pipelineTrigger,
+                        pipelineTriggerKeyValue.Value);
+                }
             }
             catch (Exception e)
             {
@@ -652,7 +675,11 @@ internal class TriggerManagementService(
         return triggerDataFlowRtId is { } dataFlowRtId ? await PipelinesOfDataFlowAsync(tenantId, dataFlowRtId) : [];
     }
 
-    private async Task ScheduleTriggerAsync(string tenantId, string scheduleGroup, RtPipelineTrigger pipelineTrigger,
+    /// <summary>
+    ///     Registers the recurring sends of one trigger and sets it Deployed. Returns false when the trigger was deleted
+    ///     meanwhile: the caller has to cancel its jobs, nothing else would.
+    /// </summary>
+    private async Task<bool> ScheduleTriggerAsync(string tenantId, string scheduleGroup, RtPipelineTrigger pipelineTrigger,
         IEnumerable<RtPipeline> triggeredPipelines)
     {
         foreach (var meshPipeline in triggeredPipelines)
@@ -750,8 +777,7 @@ internal class TriggerManagementService(
             }
         }
 
-        await communicationRepository.SetPipelineTriggerDeploymentStateAsync(tenantId,
-            pipelineTrigger.RtId, RtDeploymentStateEnum.Deployed);
+        return await SetTriggerStateUnlessDeletedAsync(tenantId, pipelineTrigger.RtId, RtDeploymentStateEnum.Deployed);
     }
 
     public async Task SchedulePipelinesAsync(string tenantId, IReadOnlyCollection<OctoObjectId> pipelineRtIds)
@@ -773,8 +799,12 @@ internal class TriggerManagementService(
                     }
 
                     ThrowIfCronExpressionIsInvalid(pipelineTrigger);
-                    await ScheduleTriggerAsync(tenantId, scheduleGroup, pipelineTrigger,
-                        triggeredPipelines.Where(pipeline => pipelineRtIds.Contains(pipeline.RtId)));
+                    if (!await ScheduleTriggerAsync(tenantId, scheduleGroup, pipelineTrigger,
+                            triggeredPipelines.Where(pipeline => pipelineRtIds.Contains(pipeline.RtId))))
+                    {
+                        await CancelSchedulesOfTriggerAsync(tenantId, scheduleGroup, pipelineTrigger,
+                            triggeredPipelines);
+                    }
                 }
                 catch (Exception e)
                 {
@@ -818,8 +848,8 @@ internal class TriggerManagementService(
                 var isPaused = pipelineTrigger.DeploymentState == RtDeploymentStateEnum.Paused;
                 if (!hasRemainingDeployedPipeline && !isPaused)
                 {
-                    await communicationRepository.SetPipelineTriggerDeploymentStateAsync(tenantId,
-                        pipelineTrigger.RtId, RtDeploymentStateEnum.Undeployed);
+                    await SetTriggerStateUnlessDeletedAsync(tenantId, pipelineTrigger.RtId,
+                        RtDeploymentStateEnum.Undeployed);
                 }
             }
         }
@@ -995,9 +1025,12 @@ internal class TriggerManagementService(
             foreach (var entry in selected)
             {
                 var isTriggerDisabled = entry.Trigger.Enabled != true;
-                await communicationRepository.SetPipelineTriggerDeploymentStateAsync(tenantId,
-                    entry.Trigger.RtId, isTriggerDisabled ? disabledTriggerState : enabledTriggerState);
-                statesBeforeRemoval[entry.Trigger.RtId] = entry.Trigger.DeploymentState;
+                // the sends of a trigger deleted meanwhile are cancelled all the same
+                if (await SetTriggerStateUnlessDeletedAsync(tenantId, entry.Trigger.RtId,
+                        isTriggerDisabled ? disabledTriggerState : enabledTriggerState))
+                {
+                    statesBeforeRemoval[entry.Trigger.RtId] = entry.Trigger.DeploymentState;
+                }
 
                 var candidates = new HashSet<OctoObjectId>(entry.PipelineRtIds);
                 if (entry.DataFlowRtId is { } dataFlowRtId)
