@@ -305,6 +305,69 @@ internal class WorkloadConfigFileBuilderTests
     }
 
     [Test]
+    public async Task TypeDerivedFromAPlatformType_IsRefused()
+    {
+        // A customer type derived from a platform configuration type inherits its SECRET attributes; the whole
+        // inheritance chain must be outside the platform models (only the generic roots are allowed).
+        const string derived = "TestConfig/DerivedIntegration";
+        ConfigEntityTestCk.Arrange(_ckCache, TenantId, derived, ConfigEntityTestCk.PlatformTypeId,
+            ConfigEntityTestCk.PlatformTypeId, "System/Configuration", "System/Entity");
+        var configFile = ConfigFile();
+        configFile.EntityCkTypeId = derived;
+
+        var message = await RefusedAsync(App(configFile));
+
+        using var _ = Assert.Multiple();
+        await Assert.That(message).Contains(ConfigEntityTestCk.PlatformTypeId);
+        await _repository.DidNotReceiveWithAnyArgs().GetConfigEntityAsync(default!, default!, default);
+    }
+
+    [Test]
+    public async Task PlatformAncestorFoundOnlyThroughTheParentChain_IsRefused()
+    {
+        // The cache lists no base types here; the parent chain alone leads to the platform type two levels up.
+        const string middle = "TestConfig/Middle";
+        const string leaf = "TestConfig/Leaf";
+        ConfigEntityTestCk.Arrange(_ckCache, TenantId, middle, ConfigEntityTestCk.PlatformTypeId);
+        ConfigEntityTestCk.Arrange(_ckCache, TenantId, leaf, middle);
+        var configFile = ConfigFile();
+        configFile.EntityCkTypeId = leaf;
+
+        var message = await RefusedAsync(App(configFile));
+
+        await Assert.That(message).Contains(ConfigEntityTestCk.PlatformTypeId);
+    }
+
+    [Test]
+    public async Task UnknownParentType_IsRefused()
+    {
+        const string orphan = "TestConfig/Orphan";
+        ConfigEntityTestCk.Arrange(_ckCache, TenantId, orphan, "TestConfig/NotInTheCache");
+        var configFile = ConfigFile();
+        configFile.EntityCkTypeId = orphan;
+
+        var message = await RefusedAsync(App(configFile));
+
+        await Assert.That(message).Contains("TestConfig/NotInTheCache");
+    }
+
+    [Test]
+    public async Task TypeDerivedOnlyFromTheGenericRoots_IsAccepted()
+    {
+        const string plain = "TestConfig/PlainConfig";
+        ConfigEntityTestCk.Arrange(_ckCache, TenantId, plain, "System/Configuration", "System/Configuration",
+            "System/Entity");
+        var entity = ConfigEntityTestCk.Entity(plain, _entityRtId, _secrets, SecretValue, PasswordValue);
+        _repository.GetConfigEntityAsync(TenantId, new RtCkId<CkTypeId>(plain), _entityRtId).Returns(entity);
+        var configFile = ConfigFile();
+        configFile.EntityCkTypeId = plain;
+
+        var overrides = await _builder.BuildAsync(TenantId, App(configFile), _siteRtId);
+
+        await Assert.That(overrides.Any(o => o.Path == "configFile.content")).IsTrue();
+    }
+
+    [Test]
     public async Task HiddenAttribute_IsNeitherRenderedNorProjected()
     {
         var projected = await RefusedAsync(App(ConfigFile(projections: Env("INTERNAL", "Internal"))));
@@ -387,7 +450,8 @@ internal static class ConfigEntityTestCk
     private static Dictionary<CkId<CkAttributeId>, CkTypeAttributeGraph> ByIdOf(params CkTypeAttributeGraph[] list) =>
         list.ToDictionary(a => a.CkAttributeId);
 
-    public static void Arrange(ICkCacheService ckCache, string tenantId, string ckTypeId)
+    public static void Arrange(ICkCacheService ckCache, string tenantId, string ckTypeId,
+        string? derivedFrom = null, params string[] baseTypes)
     {
         var attributes = ByIdOf(
             Attribute("Name", AttributeValueTypesDto.String),
@@ -395,7 +459,11 @@ internal static class ConfigEntityTestCk
             Attribute("ApiKey", AttributeValueTypesDto.Secret),
             Attribute("Internal", AttributeValueTypesDto.String, CkAttributeAccessDto.Hidden),
             Attribute("Creds", AttributeValueTypesDto.Record, recordId: CredsRecordId));
-        var type = new CkTypeGraph(new CkId<CkTypeId>(ckTypeId), false, false, false, [], null, null, [], [],
+        var inheritance = baseTypes
+            .Select((b, i) => new CkGraphTypeInheritance(new CkId<CkTypeId>(ckTypeId), new CkId<CkTypeId>(b), i))
+            .ToList();
+        var type = new CkTypeGraph(new CkId<CkTypeId>(ckTypeId), false, false, false, inheritance,
+            derivedFrom is null ? null : new CkId<CkTypeId>(derivedFrom), null, [], [],
             attributes, [], new CkGraphDirectedAssociations([]), string.Empty, false);
         ckCache.TryGetRtCkType(tenantId, new RtCkId<CkTypeId>(ckTypeId), out Arg.Any<CkTypeGraph?>())
             .Returns(call =>

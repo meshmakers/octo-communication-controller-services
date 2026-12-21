@@ -189,6 +189,68 @@ internal sealed class WorkloadConfigFileBuilder(
         return result;
     }
 
+    /// <summary>
+    ///     The generic roots of the platform model a config entity type may derive from: abstract, without attributes,
+    ///     the base of every CK type. Every other platform type in the chain refuses the type.
+    /// </summary>
+    private static readonly HashSet<string> GenericPlatformRoots =
+        new(StringComparer.Ordinal) { "System/Entity", "System/Configuration" };
+
+    /// <summary>Upper bound for walking the parent chain; deeper means a cycle or a broken cache: refuse.</summary>
+    private const int MaxInheritanceDepth = 64;
+
+    private static bool IsPlatformModel(string modelId) =>
+        modelId == "System" || modelId.StartsWith("System.", StringComparison.Ordinal);
+
+    /// <summary>Model and type name without the type's version, e.g. <c>System/Entity</c>.</summary>
+    private static string NameOf(RtCkId<CkTypeId> id) => $"{id.ModelId}/{id.ElementId.Name}";
+
+    private static bool IsGenericPlatformRoot(RtCkId<CkTypeId> id) => GenericPlatformRoots.Contains(NameOf(id));
+
+    /// <summary>
+    ///     Returns the first platform type (other than the generic roots) in the inheritance chain of
+    ///     <paramref name="type" />, or null when there is none. Reads both the base types the CK cache lists and the
+    ///     parent chain (<c>DerivedFromCkTypeId</c>) walked through the cache; a parent the cache does not know, or a
+    ///     chain deeper than <see cref="MaxInheritanceDepth" />, is reported as a platform ancestor (fail closed).
+    /// </summary>
+    private string? FindPlatformAncestor(string tenantId,
+        Meshmakers.Octo.ConstructionKit.Contracts.DependencyGraph.CkTypeGraph type)
+    {
+        foreach (var baseTypeId in type.GetBaseTypes(false))
+        {
+            var rtId = baseTypeId.ToRtCkId();
+            if (IsPlatformModel(rtId.ModelId) && !IsGenericPlatformRoot(rtId))
+            {
+                return NameOf(rtId);
+            }
+        }
+
+        var current = type;
+        for (var depth = 0; current.DerivedFromCkTypeId is { } parentId; depth++)
+        {
+            var parentRtId = parentId.ToRtCkId();
+            if (IsGenericPlatformRoot(parentRtId))
+            {
+                return null;
+            }
+
+            if (IsPlatformModel(parentRtId.ModelId))
+            {
+                return NameOf(parentRtId);
+            }
+
+            if (depth >= MaxInheritanceDepth || !ckCache.TryGetRtCkType(tenantId, parentRtId, out var parent) ||
+                parent is null)
+            {
+                return NameOf(parentRtId);
+            }
+
+            current = parent;
+        }
+
+        return null;
+    }
+
     private async Task<(RtEntity Entity, Meshmakers.Octo.ConstructionKit.Contracts.DependencyGraph.CkTypeGraph Type)>
         ResolveEntityAsync(string tenantId, RtWorkloadConfigFileRecord configFile,
             OctoObjectId deploymentSiteRtId, Func<string, Exception> invalid)
@@ -210,9 +272,19 @@ internal sealed class WorkloadConfigFileBuilder(
 
         // Platform types (System, System.*) are never config entities: they hold the credentials of the platform and
         // of other integrations, and a workload writer must not be able to route them into a pod of their choosing.
-        if (ckTypeId.ModelId == "System" || ckTypeId.ModelId.StartsWith("System.", StringComparison.Ordinal))
+        // That holds for the whole inheritance chain: a customer type derived from a platform type (e.g. from
+        // System.Communication/FinApiConfiguration) inherits its SECRET attributes, so it is refused as well. Only the
+        // generic, attribute-free roots every type derives from are allowed as ancestors.
+        if (IsPlatformModel(ckTypeId.ModelId))
         {
             throw invalid($"entities of the platform model '{ckTypeId.ModelId}' cannot be config entities.");
+        }
+
+        var platformAncestor = FindPlatformAncestor(tenantId, type);
+        if (platformAncestor is not null)
+        {
+            throw invalid($"the CK type '{ckTypeId.FullName}' derives from the platform type '{platformAncestor}'; " +
+                          "types of or derived from a platform model cannot be config entities.");
         }
 
         if (!string.IsNullOrWhiteSpace(configFile.EntityRtId))

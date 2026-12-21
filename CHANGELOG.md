@@ -10,7 +10,7 @@
   overrides `configFile.name` / `configFile.content` (the generic `octo-mesh-app` chart of octo-helm-core mounts it
   from a ConfigMap); SECRET attributes are never rendered and reach the pod only through `SecretProjections` as secret
   overrides `secretEnv.<Name>` / `secretFiles.<Name>`. An unknown placeholder, a missing attribute, a SECRET reference,
-  a file that does not parse, an ambiguous entity or a platform-model (`System*`) entity refuses the deploy before the
+  a file that does not parse, an ambiguous entity or an entity of a platform-model (`System*`) type or of a type derived from one (only the generic roots `System/Entity` and `System/Configuration` are allowed as ancestors) refuses the deploy before the
   operator is told and sets the workload to `Error`; messages name attributes, never values. Docs:
   `docs/workload-template-resolution.md`. **Rollout:** the operator with the salted secret checksum (AB#10378) and
   octo-helm-core with `octo-mesh-app` come with it; workloads without `ConfigFile` are unchanged.

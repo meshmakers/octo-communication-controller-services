@@ -134,8 +134,11 @@ reaches the operator**, with `DeploymentSiteServiceException.WorkloadConfigFileI
   contains a SECRET member;
 - the rendered file does not parse as its `FileType` or exceeds 512 KiB;
 - the entity reference is of another type, missing, or the site association finds no or several entities;
-- the config entity's type belongs to a platform model (`System`, `System.*`): those hold the credentials of the
-  platform and of other integrations and are never config entities;
+- the config entity's type belongs to a platform model (`System`, `System.*`), or derives from a type of one (the whole
+  inheritance chain is checked, through the base types the CK cache lists and the parent chain): those hold the
+  credentials of the platform and of other integrations and are never config entities, and a derived type inherits
+  their SECRET attributes. Only the generic, attribute-free roots `System/Entity` and `System/Configuration` may be
+  ancestors; a parent type the CK cache does not know refuses the type as well;
 - a projection name breaks its rule (environment variable `^[A-Za-z_][A-Za-z0-9_]*$`, file `^[A-Za-z0-9_-]+$`), is
   used twice, names a non-SECRET attribute or one without a readable value, or there are more than 64;
 - a hand-written value override uses a path the config file owns (`configFile.*`, `secretEnv.*`, `secretFiles.*`);

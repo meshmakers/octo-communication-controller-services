@@ -145,9 +145,9 @@ These rules bind new and changed code. Known exceptions in existing code are nam
   tenant start. `docs/notification-subscriptions.md`; test `NotificationScheduleServiceTests`.
 - **A workload config file never carries a SECRET value:** a template that references a SECRET attribute (or a record
   holding one) is refused before the operator is told, SECRET attributes reach the pod only as secret overrides
-  (`secretEnv.*`, `secretFiles.*`), platform-model entities are never config entities, and an error names attributes,
-  never values. `docs/workload-template-resolution.md`; tests `WorkloadConfigRendererTests`,
-  `WorkloadConfigFileBuilderTests`, `DeployWorkloadConfigFileTests`.
+  (`secretEnv.*`, `secretFiles.*`), entities of a platform-model type or a type derived from one are never config
+  entities, and an error names attributes, never values. `docs/workload-template-resolution.md`; tests
+  `WorkloadConfigRendererTests`, `WorkloadConfigFileBuilderTests`, `DeployWorkloadConfigFileTests`.
 - **A change to the System.Communication CK model bumps its `ckModel.yaml` version per the engine's semver rules, and
   every attribute declares `ownership`** (a Secret attribute `Secret` only). `docs/ck-model-build.md`.
 - **Every hub send takes its method name from `nameof(I...HubCallbacks.X)`, and a new callback interface is added to
