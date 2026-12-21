@@ -33,12 +33,13 @@ Caches, the repository layer, the Construction Kit model, the project layout and
 |---|---|
 | `**/Hubs/AdapterHub*.cs`, `**/Caches/Adapters/**`, `**/Services/AdapterConnectionTracker.cs` | `docs/adapter-connection-lifecycle.md` |
 | `**/Hubs/AdapterPool*.cs`, `**/Services/Lease*.cs` | `docs/adapter-pool-hub-gate-and-leases.md` |
+| `**/Services/PipelineRoleGrants/**`, `**/Consumers/BlueprintAppliedConsumer.cs` | `docs/blueprint-pipeline-role-grants.md` |
 | `**/Consumers/BlueprintAppliedConsumer.cs`, `**/Consumers/ComControllerAdapterUpdateConsumer.cs` | `docs/blueprint-update-and-seeded-pipelines.md` |
 | `**/Methods/**` | `docs/ck-method-pipeline-handler.md` |
 | `**/Methods/Service/**`, `**/TenantApi/v1/Controllers/**`, `**/Services/PipelineDefinition*.cs` | `docs/ck-method-service-handlers.md` |
 | `src/SystemCommunicationCkModel/ConstructionKit/**` | `docs/ck-model-build.md` |
 | `**/Services/Workload*.cs`, `**/Hubs/OperatorHub*.cs`, `**/Controllers/WorkloadController.cs`, `**/DeploymentSite*.cs` | `docs/helm-workload-deploy.md` |
-| `**/Hubs/**`, `**/Options/*HubAuthorizationOptions.cs`, `**/CommunicationWriteAuthorization.cs`, `**/Options/CommunicationWriteAuthorizationOptions.cs`, `**/CommunicationReadAuthorization.cs`, `**/Options/CommunicationReadAuthorizationOptions.cs` | `docs/hub-authorization-gates.md` |
+| `**/Hubs/**`, `**/Options/*HubAuthorizationOptions.cs`, `**/Options/OperatorHubIdentityOptions.cs`, `**/OperatorHubIdentityAuthorization.cs`, `**/CommunicationWriteAuthorization.cs`, `**/Options/CommunicationWriteAuthorizationOptions.cs`, `**/CommunicationReadAuthorization.cs`, `**/Options/CommunicationReadAuthorizationOptions.cs` | `docs/hub-authorization-gates.md` |
 | `**/Services/AdapterPool*.cs`, `**/Controllers/AdapterPoolController.cs` | `docs/leasing-adapter-pool.md` |
 | `src/SystemCommunicationCkModel/ConstructionKit/migrations/**` | `docs/leasing-ck-model-4-migration.md` |
 | `**/Services/AdapterLeasingMetrics.cs` | `docs/leasing-metrics-and-operability.md` |
@@ -53,7 +54,6 @@ Caches, the repository layer, the Construction Kit model, the project layout and
 | `**/Services/*Lifecycle*.cs`, `**/BackgroundServices/WorkloadLifecycleWatchdog*.cs`, `**/Middleware/**`, `**/Consumers/LifecycleWakeConsumer.cs` | `docs/on-demand-adapter-lifecycle.md` |
 | `**/Controllers/PipelineController.cs`, `**/Controllers/PipelineDebugController.cs`, `**/Services/PipelineDebugService.cs` | `docs/pipeline-endpoints.md` |
 | `**/Services/PipelineExecution*.cs`, `**/BackgroundServices/ExecutionCleanup*.cs`, `**/Services/PipelineStatisticsFolder.cs` | `docs/pipeline-execution-metrics.md` |
-| `**/Services/PipelineRoleGrants/**`, `**/Consumers/BlueprintAppliedConsumer.cs` (role grants), `**/Controllers/ServiceAccountController.cs` (`roleGrants`) | `docs/blueprint-pipeline-role-grants.md` |
 | `**/Services/ServiceAccountImpersonationSwitchService.cs`, `**/Services/UsesLinkedServiceAccountLookup.cs`, `**/Controllers/ServiceAccountController.cs` | `docs/pipeline-service-account-grants.md` |
 | `**/Services/PipelineServiceAccount*.cs`, `**/Options/ServiceAccount*.cs` | `docs/pipeline-service-account-identity.md` |
 | `**/Services/ServiceAccount*Service.cs`, `**/BackgroundServices/PipelineServiceAccountProvisioningRetry*.cs` | `docs/pipeline-service-account-reconcile.md` |
@@ -62,12 +62,12 @@ Caches, the repository layer, the Construction Kit model, the project layout and
 | `**/Caches/**`, `**/Program.cs`, `**/Services/*ServiceException.cs`, `**/Repository/CommunicationRepository.cs` | `docs/service-conventions.md` |
 | `src/SystemCommunicationCkModel/Blueprints/**`, `**/Consumers/BlueprintAppliedConsumer.cs` | `docs/service-managed-blueprints.md` |
 | `**/SignalChannel*.cs`, `**/SignalBridge*.cs` | `docs/signal-channel-self-service.md` |
-| `src/CommunicationControllerServices/Program.cs`, `src/CommunicationControllerServices/Methods/PipelineMethodHostServices.cs`, `**/BackgroundServices/**` | `docs/startup-and-readiness.md` |
+| `src/CommunicationControllerServices/Program.cs`, `src/CommunicationControllerServices/Methods/PipelineMethodHostServices.cs`, `src/CommunicationControllerServices/BackgroundServices/**` | `docs/startup-and-readiness.md` |
 | `**/Consumers/**`, `**/Services/CommunicationEventService.cs` | `docs/system-events-and-dependencies.md` |
 | `**/Configuration/ConfigureJwtBearerOptions.cs`, `**/Controllers/PrincipalClaimExtensions.cs` | `docs/tenant-authorization-gate.md` |
-| `**/Consumers/TenantManagementConsumer.cs`, `**/Services/AdapterService.cs`, `**/Methods/Service/DeploymentMethodHandlers.cs`, `**/Services/SerializedCommunicationConfigurationService.cs` | `docs/tenant-enable-disable.md` |
+| `**/Consumers/TenantManagementConsumer.cs`, `**/Consumers/BlueprintAppliedConsumer.cs`, `**/Services/StarterDeploymentService.cs`, `**/Services/AdapterService.cs`, `**/Methods/Service/DeploymentMethodHandlers.cs`, `**/Services/SerializedCommunicationConfigurationService.cs` | `docs/tenant-enable-disable.md` |
 | `tests/CommunicationControllerServices.IntegrationTests/Fixtures/**`, `azure-pipelines.yml` | `docs/testing-and-integration-tests.md` |
-| `**/Services/WorkloadTemplateResolver.cs`, `**/Services/WorkloadResource*.cs`, `**/Services/WorkloadConfig/**` | `docs/workload-template-resolution.md` |
+| `**/Services/WorkloadTemplateResolver.cs`, `**/Services/WorkloadResource*.cs`, `**/Services/WorkloadConfig/*.cs` | `docs/workload-template-resolution.md` |
 <!-- <<< end generated: routing -->
 
 ## Build & test

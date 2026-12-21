@@ -1,6 +1,6 @@
 ---
 description: Workload template resolution, workload config files rendered from a mesh entity, Helm repository resolution and the CI/CD workload rollout pointers
-applies_to: "**/Services/WorkloadTemplateResolver.cs, **/Services/WorkloadResource*.cs, **/Services/WorkloadConfig/*.cs"
+applies_to: ["**/Services/WorkloadTemplateResolver.cs", "**/Services/WorkloadResource*.cs", "**/Services/WorkloadConfig/*.cs"]
 ---
 
 ### Workload Template Resolution
