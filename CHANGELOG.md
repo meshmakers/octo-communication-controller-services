@@ -22,7 +22,8 @@
   octo-sdk instead of the controller's own `CommunicationReadAuthorization.TenantReaderRole` (removed; same value
   "TenantReader"). The chart value for the mode is `communicationReadAuthorization.mode` of octo-helm-core (AB#11227).
 
-- **Security: cluster secrets only for listed charts and images, in every allow-list mode.** A deploy with
+- **Security: cluster secrets only for listed charts and images, in every allow-list mode** (AB#10774; #172, restored
+  after its revert #178, AB#10774 comment 6783805). A deploy with
   `ReceivesClusterSecrets` is held to every rule of the workload allow-list (`helmRepositories`, `imageRegistries`,
   `clusterSecretCharts`) in `Audit` as well and refused before the operator is told, so the flag no longer hands the
   cluster's shared MongoDB and CrateDB credentials and its secret key ring to an unlisted chart, or to an image from an
