@@ -631,6 +631,9 @@ Tests:
   skipped, unknown pool silently skipped, workload restore + tracking,
   malformed rtId silently skipped.
 
+A reported site or workload that was deleted meanwhile is skipped with a warning that names its rtId; the other reports
+are still restored. An **archived** workload (deleted without an undeploy, its release still runs) gets no state write,
+but stays in the tracking, so the undeploy of the tenant reaches its release.
 
 ## Workload Chart Management (Phase 2)
 

@@ -2354,7 +2354,16 @@ internal class DeploymentSiteService : IDeploymentSiteService
                     var target = await ComputeWorkloadTargetStateAsync(tenantId, workload, deploymentSite);
                     if (target.HasValue && target.Value != workload.DeploymentState)
                     {
-                        await SetWorkloadDeploymentStateAsync(tenantId, workload, target.Value);
+                        var workloadWritten = await DeletedEntityWrite.TrySkipDeletedAsync(
+                            () => SetWorkloadDeploymentStateAsync(tenantId, workload, target.Value),
+                            () => Logger.Warn(
+                                "[{TenantId}] Workload '{WorkloadName}' ({WorkloadRtId}) was deleted meanwhile; its deployment state is not recomputed",
+                                tenantId, workload.Name, workload.RtId));
+                        if (!workloadWritten)
+                        {
+                            continue;
+                        }
+
                         workloadsUpdated++;
                     }
 
@@ -2820,8 +2829,17 @@ internal class DeploymentSiteService : IDeploymentSiteService
             // SetState calls firing audit events for every report.
             if (rtDeploymentSite.DeploymentState != RtDeploymentStateEnum.Deployed)
             {
-                await _communicationRepository.SetDeploymentSiteDeploymentStateAsync(report.TenantId, rtDeploymentSite.RtId,
-                    RtDeploymentStateEnum.Deployed);
+                var siteWritten = await DeletedEntityWrite.TrySkipDeletedAsync(
+                    () => _communicationRepository.SetDeploymentSiteDeploymentStateAsync(report.TenantId,
+                        rtDeploymentSite.RtId, RtDeploymentStateEnum.Deployed),
+                    () => Logger.Warn(
+                        "[{TenantId}] Reverse-sync: deployment site rtId '{DeploymentSiteRtId}' was deleted meanwhile; skipping",
+                        report.TenantId, report.DeploymentSiteRtId));
+                if (!siteWritten)
+                {
+                    continue;
+                }
+
                 await _eventService.StoreInformationEventAsync(report.TenantId,
                     $"DeploymentSite '{rtDeploymentSite.Name}' DeploymentState restored to Deployed by operator reverse-sync " +
                     $"(was {rtDeploymentSite.DeploymentState}).",
@@ -2863,9 +2881,18 @@ internal class DeploymentSiteService : IDeploymentSiteService
                     continue;
                 }
 
-                if (workload.DeploymentState != RtDeploymentStateEnum.Deployed)
+                // The single read above also returns an archived workload. Its state is not written any more, but it stays
+                // tracked below: its release still runs, and the undeploy of the tenant has to reach it.
+                if (IsArchived(workload))
                 {
-                    await SetWorkloadDeploymentStateAsync(report.TenantId, workload, RtDeploymentStateEnum.Deployed);
+                    LogReportedWorkloadDeleted(report.TenantId, workload);
+                }
+                else if (workload.DeploymentState != RtDeploymentStateEnum.Deployed &&
+                         await DeletedEntityWrite.TrySkipDeletedAsync(
+                             () => SetWorkloadDeploymentStateAsync(report.TenantId, workload,
+                                 RtDeploymentStateEnum.Deployed),
+                             () => LogReportedWorkloadDeleted(report.TenantId, workload)))
+                {
                     await _eventService.StoreInformationEventAsync(report.TenantId,
                         $"Workload '{workload.Name}' DeploymentState restored to Deployed by operator reverse-sync " +
                         $"(was {workload.DeploymentState}).");
@@ -2887,5 +2914,12 @@ internal class DeploymentSiteService : IDeploymentSiteService
                 });
             }
         }
+    }
+
+    private static void LogReportedWorkloadDeleted(string tenantId, RtDeployableWorkload workload)
+    {
+        Logger.Warn(
+            "[{TenantId}] Reverse-sync: workload '{WorkloadName}' (rtId '{WorkloadRtId}') is deleted but still deployed; its state is not written",
+            tenantId, workload.Name, workload.RtId);
     }
 }

@@ -5,6 +5,7 @@ using Meshmakers.Octo.Common.DistributionEventHub.Services;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.System.Communication.v4;
 using Meshmakers.Octo.Runtime.Contracts;
+using Meshmakers.Octo.Runtime.Contracts.MongoDb;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
 using Meshmakers.Octo.Services.Contracts.DistributionEventHub.Commands;
@@ -315,6 +316,28 @@ internal class AgentHostClientProvisioningServiceTests
             _sut.RevokeAsync(TenantId, WorkloadRtId));
 
         await Assert.That(e!.Message).Contains("was revoked in identity");
+    }
+
+    [Test]
+    public async Task Revoke_WorkloadDeletedMeanwhile_IsARevoke()
+    {
+        _repository.SetAgentHostWorkloadHostClientIdAsync(TenantId, WorkloadRtId, null)
+            .ThrowsAsync(new InvalidOperationException("write failed",
+                EntityNotFoundException.IdNotFound("RtEntity", WorkloadRtId.ToString())));
+
+        await _sut.RevokeAsync(TenantId, WorkloadRtId);
+
+        await Assert.That(SentClients().Single().AllowedGrantTypes).IsEmpty();
+    }
+
+    [Test]
+    public async Task AbuseCase_Rotate_WorkloadDeletedMeanwhile_HandsOutNoSecret()
+    {
+        _repository.SetAgentHostWorkloadHostClientIdAsync(TenantId, WorkloadRtId, Arg.Any<string?>())
+            .ThrowsAsync(EntityNotFoundException.IdNotFound("RtEntity", WorkloadRtId.ToString()));
+
+        await Assert.ThrowsAsync<AgentHostClientProvisioningException>(() =>
+            _sut.RotateAsync(TenantId, WorkloadRtId));
     }
 
     private static RtEntity Client(string clientId, params string[] grantTypes)
