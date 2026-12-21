@@ -15,6 +15,7 @@ using Meshmakers.Octo.Backend.CommunicationControllerServices.Repository;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Resources;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Services.PipelineRoleGrants;
+using Meshmakers.Octo.Backend.CommunicationControllerServices.Services.WorkloadConfig;
 using Meshmakers.Octo.Sdk.Common.Encryption;
 using Meshmakers.Octo.Communication.Contracts;
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
@@ -94,6 +95,7 @@ try
     // AB#7476: the controller-owned single-use lease claims (system database, not a CK entity).
     builder.Services.AddSingleton<IExecutionLeaseClaimStore, ExecutionLeaseClaimStore>();
     builder.Services.AddSingleton<IWorkloadTemplateResolver, WorkloadTemplateResolver>();
+    builder.Services.AddSingleton<IWorkloadConfigFileBuilder, WorkloadConfigFileBuilder>();
     builder.Services.AddSingleton<IShutdownState, HostApplicationShutdownState>();
     builder.Services.AddSingleton<ILifecycleConfigurationService, LifecycleConfigurationService>();
     builder.Services.AddSingleton<IWorkloadLifecycleService, WorkloadLifecycleService>();

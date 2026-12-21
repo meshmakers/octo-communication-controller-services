@@ -939,6 +939,37 @@ internal class CommunicationRepository : ICommunicationRepository
     }
 
     /// <inheritdoc />
+    public async Task<RtEntity?> GetConfigEntityAsync(string tenantId, RtCkId<CkTypeId> ckTypeId, OctoObjectId rtId)
+    {
+        var tenantRepository = await _systemContext.FindTenantRepositoryAsync(tenantId);
+        using var session = await tenantRepository.GetSessionAsync();
+        var entity = await tenantRepository.GetRtEntityByRtIdAsync(session, new RtEntityId(ckTypeId, rtId));
+        // Exactly the declared type: an entity of another type is never a config entity, whatever its id.
+        return entity is not null && entity.CkTypeId is not null &&
+               string.Equals(entity.CkTypeId.FullName, ckTypeId.FullName, StringComparison.Ordinal)
+            ? entity
+            : null;
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<RtEntity>> GetEntitiesAssociatedWithDeploymentSiteAsync(string tenantId,
+        OctoObjectId deploymentSiteRtId, RtCkId<CkAssociationRoleId> roleId, RtCkId<CkTypeId> ckTypeId, int take)
+    {
+        var tenantRepository = await _systemContext.FindTenantRepositoryAsync(tenantId);
+        using var session = await tenantRepository.GetSessionAsync();
+        var found = new List<RtEntity>();
+        foreach (var direction in new[] { GraphDirections.Inbound, GraphDirections.Outbound })
+        {
+            var targets = await tenantRepository.GetRtAssociationTargetsAsync(session, deploymentSiteRtId,
+                SystemCommunicationCkIds.RtCkDeploymentSiteTypeId, roleId, ckTypeId, direction, null,
+                RtEntityQueryOptions.Create(), take: take);
+            found.AddRange(targets.Items.Where(e => found.All(f => f.RtId != e.RtId)));
+        }
+
+        return found;
+    }
+
+    /// <inheritdoc />
     public async Task<IReadOnlyCollection<RtHelmRepositoryConfiguration>> GetHelmRepositoryConfigurationsAsync(
         string tenantId)
     {

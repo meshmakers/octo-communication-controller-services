@@ -44,8 +44,9 @@ internal class SystemCommunicationCkLanguage2Tests
         // 4.25.0 (AB#10362) the DeploymentState value Paused, 4.26.0 the role WorkloadDeployment on
         // DeployableWorkload.SetChartVersion-1 and Deploy-1, 4.27.0 the type PipelineRoleGrant (blueprint role grants for
         // pipeline service accounts), 4.28.0 the optional plain AiConfiguration.BaseUrl and the type McpConfiguration, 4.29.0
-        // the type AgentHostWorkload with its MethodOnly attribute HostClientId.
-        await Assert.That(root.ModelId.ToString()).IsEqualTo("System.Communication-4.29.0");
+        // the type AgentHostWorkload with its MethodOnly attribute HostClientId, 4.30.0 the optional record
+        // attribute DeployableWorkload.ConfigFile.
+        await Assert.That(root.ModelId.ToString()).IsEqualTo("System.Communication-4.30.0");
         await Assert.That(root.CkLanguage).IsEqualTo(2);
         // The compiler stamps minEngineVersion for a ckLanguage 2 model; the sources never set it. It is the maximum of
         // the model's own features and of its dependencies (CatalogModelResolver). System.Communication itself needs
@@ -86,6 +87,13 @@ internal class SystemCommunicationCkLanguage2Tests
         "AgentHostWorkload"
     ];
 
+    private static readonly string[] NewFinalRecords =
+    [
+        // 4.30.0
+        "WorkloadConfigFile",
+        "WorkloadSecretProjection"
+    ];
+
     [Test]
     public async Task EveryTypeAndRecord_StaysDerivableEverywhere()
     {
@@ -99,12 +107,14 @@ internal class SystemCommunicationCkLanguage2Tests
         await Assert.That(newTypes.All(t => t.IsFinal && (t.Derivable is null or CkDerivableDto.Model))).IsTrue();
         // AB#8595 (4.17.0) adds four, AB#8596 (4.18.0) three, AB#9050 (4.19.0) two method result records; they are answers, not extension points, and keep the
         // ckLanguage 2 default derivable: Model. Every record that existed before 4.17.0 stays derivable everywhere.
-        await Assert.That(records.Count).IsEqualTo(8 + MethodResultRecords.Length);
-        var newRecords = records.Where(r => MethodResultRecords.Contains(r.RecordId.Name)).ToList();
-        await Assert.That(newRecords.Count).IsEqualTo(MethodResultRecords.Length);
+        // 4.30.0 adds the final records WorkloadConfigFile and WorkloadSecretProjection with the default derivable: Model.
+        string[] modelOnlyRecords = [.. MethodResultRecords, .. NewFinalRecords];
+        await Assert.That(records.Count).IsEqualTo(8 + modelOnlyRecords.Length);
+        var newRecords = records.Where(r => modelOnlyRecords.Contains(r.RecordId.Name)).ToList();
+        await Assert.That(newRecords.Count).IsEqualTo(modelOnlyRecords.Length);
         await Assert.That(newRecords.All(r => r.Derivable is null or CkDerivableDto.Model)).IsTrue();
         var notDerivable = types.Where(t => !NewFinalTypes.Contains(t.TypeId.Name) && t.Derivable != CkDerivableDto.Any).Select(t => t.TypeId.Name)
-            .Concat(records.Where(r => !MethodResultRecords.Contains(r.RecordId.Name) && r.Derivable != CkDerivableDto.Any)
+            .Concat(records.Where(r => !modelOnlyRecords.Contains(r.RecordId.Name) && r.Derivable != CkDerivableDto.Any)
                 .Select(r => r.RecordId.Name))
             .ToList();
         await Assert.That(notDerivable).IsEmpty();

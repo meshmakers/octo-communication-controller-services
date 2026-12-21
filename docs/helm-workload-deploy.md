@@ -94,6 +94,14 @@ key-ring envelopes (`enc:v2`) and need the key-ring configuration; without a key
    RabbitMQ broker password is NOT gated by this flag — it is injected
    unconditionally because every workload needs the controller-to-workload
    command bus.
+   A workload with a `ConfigFile` (System.Communication 4.30.0) additionally
+   gets its config file rendered from its config entity, as the non-secret
+   overrides `configFile.name` / `configFile.content`, and the projected
+   SECRET attributes as secret overrides `secretEnv.<Name>` /
+   `secretFiles.<Name>`; a file that cannot be rendered refuses the deploy
+   before the operator is told and sets the workload to `Error`. See
+   *Workload config file rendered from a mesh entity* in
+   `docs/workload-template-resolution.md`.
 
 **`DeploymentSiteService.UndeployPoolAsync`** mirrors deploy but in reverse order:
 workloads first (so the operator can `helm uninstall` while the pool

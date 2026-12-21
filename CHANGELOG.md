@@ -6,6 +6,20 @@
   publish has a time limit, a failed announcement is repeated after 2 s, and `PipelineMethodHost` no longer publishes while it
   holds the lock that the discovery answer and the shutdown need. Health check `CkMethodAnnouncements` (`Degraded`, no `ready`
   tag). Needs the octo-common-services package with `CkMethodAnnouncementPublisher`. Docs: `docs/ck-method-pipeline-handler.md`.
+
+- **AB#10378** (Feature AB#10378, security) — a workload (adapter or Application) can declare a config file rendered
+  from the attributes of a mesh entity: `DeployableWorkload.ConfigFile` (System.Communication 4.30.0, additive) with
+  `{{entity.<attribute>}}` / `{{entity.<attribute>.<member>}}` placeholders next to `{{service.*}}`, `{{domain.*}}`
+  and `{{context.tenantId}}`, escaped for the context each placeholder stands in by `FileType` (Json, Yaml, Text): an inserted value never adds a key or item, closes a string or changes the type the CK gives it; a placeholder in a context that cannot be escaped (an unquoted JSON string value, part of a longer plain YAML scalar, a YAML block scalar) is refused, and a rendered file whose structure differs from a neutral reference render is refused as well. The entity is named by rtId or found through
+  an association with the workload's deployment site. The rendered file goes to the operator as the non-secret
+  overrides `configFile.name` / `configFile.content` (the generic `octo-mesh-app` chart of octo-helm-core mounts it
+  from a ConfigMap); SECRET attributes are never rendered and reach the pod only through `SecretProjections` as secret
+  overrides `secretEnv.<Name>` / `secretFiles.<Name>`. An unknown placeholder, a missing attribute, a SECRET reference,
+  a file that does not parse, an ambiguous entity or an entity of a platform-model (`System*`) type or of a type derived from one (only the generic roots `System/Entity` and `System/Configuration` are allowed as ancestors) refuses the deploy before the
+  operator is told and sets the workload to `Error`; messages name attributes, never values. Docs:
+  `docs/workload-template-resolution.md`. **Rollout:** the operator with the salted secret checksum (AB#10378) and
+  octo-helm-core with `octo-mesh-app` come with it; workloads without `ConfigFile` are unchanged.
+
 - AB#11317 Fix: a state write over several entities skips an entity that was deleted meanwhile, logs it with its rtId and
   goes on with the others. Covered: the pipelines of an adapter's acknowledged, unregistered, disconnected, pushed or
   undeployed configuration, the adapter's own state on its acknowledgement and in a push to several adapters, the
