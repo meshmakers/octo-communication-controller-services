@@ -24,8 +24,8 @@ namespace Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
 /// <remarks>
 /// 🔴 The identity command client is resolved <b>per call from a fresh scope</b>, exactly like
 /// <see cref="CommunicationEventService" /> resolves <c>IEventRepository</c>. Constructor-injecting
-/// it fails DI validation: <c>ICommandClient&lt;T&gt;</c> wraps MassTransit's
-/// <c>IRequestClient&lt;T&gt;</c>, which is <b>scoped</b>, and this service is a singleton consumed
+/// it fails DI validation: <c>ICommandClient&lt;T&gt;</c> is a <b>scoped</b> service of the event hub (it wrapped
+/// MassTransit's <c>IRequestClient&lt;T&gt;</c> before AB#11755), and this service is a singleton consumed
 /// by the singleton <c>DeploymentSiteService</c>.
 /// </remarks>
 internal class PipelineServiceAccountProvisioningService(

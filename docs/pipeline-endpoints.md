@@ -128,8 +128,8 @@ The address format is
 `{PipelineQueueNames.ExecutePipelineCommand}-{tenantId}-pipeline-{pipelineRtId}` (lower-cased).
 
 Historically the key was `…-data-flow-{dataFlowRtId}` (the original key). That collided when a
-single DataFlow held more than one `FromExecutePipelineCommand@1` pipeline — MassTransit
-rejected the duplicate (`A receive endpoint with the same key was already added`), so only the
+single DataFlow held more than one `FromExecutePipelineCommand@1` pipeline — the event hub
+rejected the duplicate (under MassTransit: `A receive endpoint with the same key was already added`), so only the
 first pipeline deployed and the rest went to `DeploymentState = Error`. It was also
 semantically wrong: `ExecutePipeline` targets one specific pipeline, so a DataFlow-scoped queue
 with competing consumers would round-robin the message. Keying by pipeline rtId is the correct

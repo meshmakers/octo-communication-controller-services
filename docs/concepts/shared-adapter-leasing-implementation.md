@@ -2029,7 +2029,7 @@ It is not possible today, and the gap is not in this increment:
   (`Meshmakers.Octo.StreamData`, `…StreamData.Crate`) create spans that are never exported. Adding a
   controller-side source would produce the same thing: spans recorded and dropped.
 - Nothing anywhere propagates trace context. There is no `traceparent`, no `ActivityContext`, no
-  `Propagators` usage in any repo; SignalR hub invocations and MassTransit messages carry none.
+  `Propagators` usage in any repo; SignalR hub invocations and event hub messages (MassTransit then, since AB#11755 the event hub's commands carry one, `MT-Activity-Id`) carried none at the time of this analysis.
 
 So: **no.** What exists instead is correlation by identifier — the lease id and the execution id
 appear in the controller's grant/release logs and in the member's own, and the execution entity
@@ -2040,7 +2040,7 @@ like one.
 Making it a real trace is a separate, estate-wide piece of work with three parts, none of which
 belongs in an increment about leasing metrics: the first `AddSource` registration in
 octo-common-services (which affects every service), a `traceparent` field on `LeaseDto` and
-`LeaseResultDto`, and a propagation convention for SignalR that MassTransit would want to share.
+`LeaseResultDto`, and a propagation convention for SignalR that the event hub would want to share.
 
 ### 11.4 Log volume on the per-lease paths
 

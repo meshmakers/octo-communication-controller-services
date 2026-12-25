@@ -182,8 +182,8 @@ on the shared `DistClientDto` in octo-common-services (`ClientSecret`, `RequireC
 unchanged. **Deployment order: identity first, then the controller**; an identity that predates the
 change ignores the new fields and would create a secretless client.
 
-🔴 **The command client is scoped.** `ICommandClient<T>` wraps MassTransit's `IRequestClient<T>`,
-which is **scoped**; this service is a singleton consumed by the singleton `DeploymentSiteService`, so it
+🔴 **The command client is scoped.** `ICommandClient<T>` is a **scoped** service of the event hub (it wrapped MassTransit's `IRequestClient<T>` before AB#11755);
+this service is a singleton consumed by the singleton `DeploymentSiteService`, so it
 resolves the client per call from a fresh scope (the `CommunicationEventService` pattern).
 Constructor-injecting it fails DI validation at startup.
 
