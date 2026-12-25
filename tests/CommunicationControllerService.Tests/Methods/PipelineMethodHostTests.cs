@@ -1,4 +1,3 @@
-using MassTransit;
 using Meshmakers.Octo.Backend.CommunicationControllerService.Tests.Helper;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Methods;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Repository;
@@ -27,12 +26,12 @@ internal class PipelineMethodHostTests
     private readonly List<CkMethodHandlerAnnounced> _announced = [];
     private readonly List<CkMethodHandlerWithdrawn> _withdrawn = [];
     private readonly System.Collections.Concurrent.ConcurrentBag<CkMethodHandlerAnnounced> _hanging = [];
-    private readonly Dictionary<string, HostReceiveEndpointHandle> _handles = new();
+    private readonly Dictionary<string, EndpointHandle> _handles = new();
     private readonly PipelineMethodOptions _options = new() { EndpointReadyTimeout = TimeSpan.FromMilliseconds(300) };
     private readonly PipelineMethodHandlerInstance _instance;
     private readonly CkMethodAnnouncementPublisher _publisher;
     private readonly PipelineMethodHost _host;
-    private TaskCompletionSource<ReceiveEndpointReady>? _readyGate;
+    private TaskCompletionSource? _readyGate;
 
     public PipelineMethodHostTests()
     {
@@ -49,19 +48,20 @@ internal class PipelineMethodHostTests
         {
             var queue = call.ArgAt<string>(0);
             _events.Add($"register {queue}");
-            var handle = Substitute.For<HostReceiveEndpointHandle>();
-            handle.Ready.Returns(_ =>
+            var handle = Substitute.For<EndpointHandle>();
+            handle.WaitUntilReadyAsync(Arg.Any<CancellationToken>()).Returns(readyCall =>
             {
                 if (_readyGate is not null)
                 {
-                    return _readyGate.Task;
+                    // The host bounds the wait with a cancellation token (EndpointReadyTimeout).
+                    return _readyGate.Task.WaitAsync(readyCall.ArgAt<CancellationToken>(0));
                 }
 
                 _events.Add($"ready {queue}");
-                return Task.FromResult(default(ReceiveEndpointReady)!);
+                return Task.CompletedTask;
             });
             _handles[queue] = handle;
-            return new EndpointHandle(handle);
+            return handle;
         });
         _eventHub.PublishAsync(Arg.Any<CkMethodHandlerAnnounced>(), Arg.Any<CancellationToken>()).Returns(call =>
         {
@@ -79,7 +79,7 @@ internal class PipelineMethodHostTests
 
     private void StrictMode() => _options.FailStartupOnInvalidMethod = true;
 
-    private void BlockEndpoints() => _readyGate = new TaskCompletionSource<ReceiveEndpointReady>();
+    private void BlockEndpoints() => _readyGate = new TaskCompletionSource();
 
     private void ArrangeCatalog(params PipelineMethodDefinition[] methods) =>
         _catalog.GetPipelineMethods().Returns(methods);
@@ -236,7 +236,7 @@ internal class PipelineMethodHostTests
 
         await Assert.That(_withdrawn.Single().MethodIds).IsEquivalentTo([MethodId]);
         await Assert.That(_instance.MethodIds).IsEmpty();
-        await _handles[CkMethodQueueNames.For(MethodId)].Received(1).StopAsync(Arg.Any<CancellationToken>());
+        await _handles[CkMethodQueueNames.For(MethodId)].Received(1).DisposeAsync();
     }
 
     [Test]
@@ -266,7 +266,7 @@ internal class PipelineMethodHostTests
         var withdrawIndex = _events.IndexOf("withdraw");
         await Assert.That(withdrawIndex).IsGreaterThan(-1);
         await Assert.That(_withdrawn.Single().InstanceId).IsEqualTo(_instance.InstanceId);
-        await _handles[CkMethodQueueNames.For(MethodId)].Received(1).StopAsync(Arg.Any<CancellationToken>());
+        await _handles[CkMethodQueueNames.For(MethodId)].Received(1).DisposeAsync();
         // no announcement after the withdrawal
         await _host.ReconcileAsync(false);
         await Assert.That(_announced.Count).IsEqualTo(1);

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+
+- **AB#11755** Refactor: the controller's messaging runs on the hub package `Meshmakers.Octo.Common.DistributionEventHub`
+  without MassTransit: broadcast and routed events on Wolverine, commands and their clients on the hub's own RabbitMQ.Client
+  code (the `redelivered` flag is kept), Hangfire scheduling (`TriggerManagementService`, `NotificationScheduleService`) on
+  the command host with the MassTransit job type names. Wire format, exchange and queue names are unchanged, so a controller
+  of this release and a replica of the release before it exchange events and commands on one broker. New health data on the
+  check `masstransit-bus` (name kept) and the checks `EventHubEvents` / `EndpointRecovery`. Known limitation: one-off sends,
+  pause and resume of schedules go to the `_skipped` queue. Tests that used MassTransit observers use the hub's own
+  abstractions.
+
 - **AB#11350** Fix: the pipeline methods are announced again after a broker outage without a restart of the controller. A
   publish has a time limit, a failed announcement is repeated after 2 s, and `PipelineMethodHost` no longer publishes while it
   holds the lock that the discovery answer and the shutdown need. Health check `CkMethodAnnouncements` (`Degraded`, no `ready`
