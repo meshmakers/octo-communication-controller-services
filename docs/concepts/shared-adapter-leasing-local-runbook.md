@@ -99,17 +99,17 @@ so do it deliberately rather than in the middle of something else.
 Do **not** kill individual services under a running `Start-Octo`; restart the set.
 
 - ⚠️ `-reportingService $true` fails on the `dev` checkout: `octo-report-services` is not one of its
-  20 repos and the job dies with *"Cannot find path …/octo-report-services/bin/DebugL/net10.0/"*.
+  20 repos and the job dies with *"Cannot find path …/octo-report-services/bin/DebugL/net11.0/"*.
   It takes the whole `Start-Octo` set down with it, because one Completed job ends the run. Leave
   reporting off and import `System.Reporting` from the `main` checkout's compiled
   `ck-system.reporting-2.yaml` with `octo-cli -c ImportCk` if a tenant needs it.
 - ⚠️ Starting the services before Mongo's replica set is actually up gives a misleading
   `Hangfire.Mongo.MongoConnectException` ("Did not receive ping response … within 5000ms") in
   `BotServices.log`, and again the whole set exits. Wait for the containers, then start.
-- The binary that `Start-Octo` runs is `<branch>/<repo>/bin/DebugL/net10.0/`; `octo-cli` on PATH may
+- The binary that `Start-Octo` runs is `<branch>/<repo>/bin/DebugL/net11.0/`; `octo-cli` on PATH may
   come from a *different* checkout (the octo-tools profile appends
   `meshmakers/octo-cli/bin/Release/...`). Check the "Executable directory:" line it prints, and use
-  `dev/octo-cli/bin/DebugL/net10.0/osx-arm64/octo-cli` explicitly when the CK engine version matters.
+  `dev/octo-cli/bin/DebugL/net11.0/osx-arm64/octo-cli` explicitly when the CK engine version matters.
 - 🔴 **`Start-Octo`'s own mesh-adapter job passes a switch that no longer exists.** `Start-Octo.psm1`
   starts it with `--Adapter:TenantId=$meshAdapterTenantId`, but increment 3 **deleted**
   `AdapterOptions.TenantId` and replaced it with `DedicatedTenantId`. The binding is silently
@@ -404,11 +404,11 @@ does the configuration it lists.** Three separate things were wrong.
 ### 7.1 `dotnet run --project src/MeshAdapter` is the wrong binary
 
 `MeshAdapter.csproj` hard-codes `<OutputPath>..\..\bin\$(Configuration)\</OutputPath>`, so
-`src/MeshAdapter/bin/` is **empty** and the real output is the repo-root `bin/DebugL/net10.0/`.
+`src/MeshAdapter/bin/` is **empty** and the real output is the repo-root `bin/DebugL/net11.0/`.
 Run the DLL that `Start-Octo` would run, which also avoids rebuilding under a live `Start-Octo`:
 
 ```bash
-cd dev/octo-mesh-adapter/bin/DebugL/net10.0
+cd dev/octo-mesh-adapter/bin/DebugL/net11.0
 dotnet Meshmakers.Octo.MeshAdapter.dll --urls="http://0.0.0.0:5031"
 ```
 
@@ -580,12 +580,12 @@ assemblies you changed:
 ```bash
 dotnet build src/MeshAdapter/MeshAdapter.csproj -c DebugL -p:GeneratePipelineSchema=false \
   -p:OutputPath=$SCRATCH/build-out/ -p:BaseOutputPath=$SCRATCH/build-base/
-rsync -a dev/octo-mesh-adapter/bin/DebugL/net10.0/ $SCRATCH/member-bin/
+rsync -a dev/octo-mesh-adapter/bin/DebugL/net11.0/ $SCRATCH/member-bin/
 cp $SCRATCH/build-out/Meshmakers.Octo.{MeshAdapter,Sdk.MeshAdapter}.{dll,pdb} $SCRATCH/member-bin/
 ```
 
 ⚠️ Verify afterwards that `Meshmakers.Octo.Sdk.Adapters.dll` in `member-bin` is **byte-identical** to
-the one in the repo's `bin/DebugL/net10.0/`. The default `NuGet.Config` points `local-nuget` at
+the one in the repo's `bin/DebugL/net11.0/`. The default `NuGet.Config` points `local-nuget` at
 **`main/nuget`**, not `dev/nuget`, so a restore can silently pull main-branch 999.0.0 packages — which
 have no leasing in them at all.
 

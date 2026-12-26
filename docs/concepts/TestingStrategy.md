@@ -193,8 +193,8 @@ Integration tests use real MongoDB instances via Testcontainers for accurate dat
     <PackageReference Include="FluentAssertions" Version="8.8.0" />
     <PackageReference Include="Testcontainers.MongoDb" Version="4.10.0" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.0.1" />
-    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" Version="10.0.2" />
-    <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="10.0.2" />
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" Version="11.0.1" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="11.0.1" />
     <PackageReference Include="MartinCostello.Logging.XUnit.v3" Version="0.7.0" />
     <PackageReference Include="coverlet.collector" Version="6.0.4" />
 </ItemGroup>
