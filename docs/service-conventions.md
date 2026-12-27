@@ -134,7 +134,7 @@ The service follows a layered architecture:
 ### Configuration Notes
 
 - `InternalsVisibleTo` configured for tests and DynamicProxy (for NSubstitute proxy generation)
-- Target framework: .NET 10.0
+- Target framework: .NET 11.0
 - NLog configuration in `src/CommunicationControllerServices/nlog.config`
 - SignalR configured with 100MB max message size
 - Three build configurations: `Debug`, `Release`, `DebugL` (local development with version 999.0.0)

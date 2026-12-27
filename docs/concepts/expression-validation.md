@@ -18,7 +18,7 @@ The mXparser glue is now a single shared component, not duplicated per consumer:
 | Concern | Location |
 |---------|----------|
 | Abstraction | `IFormulaEngine` + `FormulaResultType` + `FormulaSyntaxResult` in `Runtime.Contracts/Formulas` (no mXparser dependency) |
-| Implementation | `FormulaEngine` + `OctoExpression` + `now` / `startOfDay` extensions in the **`Meshmakers.Octo.Runtime.Engine.Formulas`** package (net10.0; a dedicated package because mXparser ships `netstandard2.1` but not `netstandard2.0`) |
+| Implementation | `FormulaEngine` + `OctoExpression` + `now` / `startOfDay` extensions in the **`Meshmakers.Octo.Runtime.Engine.Formulas`** package (net11.0; a dedicated package because mXparser ships `netstandard2.1` but not `netstandard2.0`) |
 | DI | `AddFormulaEngine()` — invoked from `AddMongoDbRuntimeRepository()`, so every runtime-engine host gets `IFormulaEngine` |
 
 `IFormulaEngine` exposes `NormalizeTernary`, `Validate(expression, arguments)`,

@@ -447,7 +447,7 @@ the moment it does not, and reports nothing when it does not.
 Found the hard way. The CK output directory holds **one compiled model file per major**:
 
 ```
-bin/DebugL/net10.0/octo-ck-libraries/SystemCommunicationCkModel/out/
+bin/DebugL/net11.0/octo-ck-libraries/SystemCommunicationCkModel/out/
     ck-system.communication-3.yaml     ← left over from the 3.36.0 build
     ck-system.communication-4.yaml     ← the new one
 ```

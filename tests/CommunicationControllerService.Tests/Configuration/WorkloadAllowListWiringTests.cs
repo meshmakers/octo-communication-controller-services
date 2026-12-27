@@ -56,7 +56,15 @@ internal class WorkloadAllowListWiringTests
         using var provider = Provider(new Dictionary<string, string?> { ["WorkloadAllowList:Mode"] = mode });
 
         // ValidateOnStart: the host runs the startup validator before it serves anything.
-        var refusal = Assert.Throws<Exception>(() => provider.GetRequiredService<IStartupValidator>().Validate());
+        Exception? refusal = null;
+        try
+        {
+            await provider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(CancellationToken.None);
+        }
+        catch (Exception exception)
+        {
+            refusal = exception;
+        }
 
         await Assert.That(refusal).IsNotNull();
     }
@@ -68,7 +76,7 @@ internal class WorkloadAllowListWiringTests
     {
         using var provider = Provider(new Dictionary<string, string?> { ["WorkloadAllowList:Mode"] = mode });
 
-        provider.GetRequiredService<IStartupValidator>().Validate();
+        await provider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(CancellationToken.None);
 
         await Assert.That(provider.GetRequiredService<IOptions<WorkloadAllowListOptions>>().Value.Mode)
             .IsEqualTo(expected);
@@ -79,7 +87,7 @@ internal class WorkloadAllowListWiringTests
     {
         using var provider = Provider([]);
 
-        provider.GetRequiredService<IStartupValidator>().Validate();
+        await provider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(CancellationToken.None);
 
         await Assert.That(provider.GetRequiredService<IOptions<WorkloadAllowListOptions>>().Value.Mode)
             .IsEqualTo(WorkloadAllowListMode.Audit);

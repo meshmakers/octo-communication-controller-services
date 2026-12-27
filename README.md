@@ -91,7 +91,7 @@ The Communication Controller Service is the central hub for coordinating communi
 
 ### Prerequisites
 
-- .NET 10.0 SDK
+- .NET 11.0 SDK
 - MongoDB (via Octo Runtime Engine)
 - RabbitMQ (for message bus)
 - Valid OAuth2/JWT token for authentication
@@ -563,8 +563,8 @@ docker build \
 
 ### Dockerfile Multi-Stage Build
 
-1. **base**: ASP.NET 10.0 Runtime
-2. **build**: .NET 10.0 SDK + Private NuGet
+1. **base**: ASP.NET 11.0 Runtime
+2. **build**: .NET 11.0 SDK + Private NuGet
 3. **publish**: Release Build
 4. **final**: Production Runtime
 

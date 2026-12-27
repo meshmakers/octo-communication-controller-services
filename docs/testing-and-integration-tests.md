@@ -174,7 +174,7 @@ The xUnit integration tests additionally accept `--filter` (VSTest syntax) and
 `--filter-class` / `--filter-method`; see "Running Integration Tests".
 
 🔴 **`dotnet test` and `-p:BaseOutputPath` do not mix here — it reports "no tests ran", exit code 5,
-not an error.** Both test projects land in the same `<base>/DebugL/net10.0` folder, and the MTP
+not an error.** Both test projects land in the same `<base>/DebugL/net11.0` folder, and the MTP
 runner then discovers nothing at all: no filter, still zero tests, green-looking log. It is a false
 negative in the direction that hides work. Build with the scratch output path and **run the built
 assembly directly** instead:
@@ -182,7 +182,7 @@ assembly directly** instead:
 ```bash
 dotnet build tests/CommunicationControllerService.Tests/CommunicationControllerService.Tests.csproj \
   -c DebugL -p:BaseOutputPath=$SCRATCH/bo-unit/ -nodeReuse:false
-cd $SCRATCH/bo-unit/DebugL/net10.0
+cd $SCRATCH/bo-unit/DebugL/net11.0
 dotnet Meshmakers.Octo.Backend.CommunicationControllerService.Tests.dll --treenode-filter "/*/*/FairnessTests/*"
 
 # the xUnit integration assembly takes -class / -method, NOT --filter
