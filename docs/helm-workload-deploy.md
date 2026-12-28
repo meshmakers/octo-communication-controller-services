@@ -220,8 +220,21 @@ Also refused (AB#10485, fail closed):
   value that may be a served host. Not refused: bools, numbers and nulls (`hostNetwork: false`, `hostPort: 8080`),
   `hostAliases`, and cluster-internal names (a single label, an IP address, a name under `.svc`, `.cluster.local`,
   `.local` or `.internal`, also as a URL or with a port), such as `database.host: mongo.octo.svc`;
-- a `tenants` list (`worker.tenants[]`) with an item whose `id` is not the deploying tenant, and a `Values` override
-  `...tenants[n].id` naming another tenant;
+- any other value, at any depth below a key the check does not read as a host (`fqdn`, `app.publicUrl`, `routes[0]`),
+  that names a public host or URL (value detection, AB#11834): a `<scheme>://[user@]<host>[:port][/...]` or a bare
+  `<host>[:port][/...]` whose host is a DNS name of two or more labels with an alphabetic top-level label. Allowed are
+  the hosts the workload claims itself (`Hostname`, `publicUri`, ingress hosts), its own `data-<tenant>` and
+  `<tenant>-adapter` hosts, and the shared hosts of the cluster scan under a configured platform domain:
+  `adapter`, `adapter-<type>`, `assets`, `connect`, `bots`, `communication`, `reporting`, `energy` and `energy-*`;
+  and `www.meshmakers.io`. `{{domain.*}}`/`{{context.*}}` placeholders are resolved first, a chart-side `{tenant}`
+  is read as the deploying tenant. Not read: secret overrides, the subtrees of `image`, `images`, `repository`,
+  `registry`, `tag`, `digest`, `version`, `appVersion`, `pullPolicy`, `imagePullSecrets` and keys containing
+  `email` or ending in `path`, `file` or `files`; not hosts: text with blanks, e-mail addresses, absolute paths, IP
+  addresses, bare file names (`settings.json`) and cluster-internal names;
+- a `tenants` list (`worker.tenants[]`) or map (`worker.tenants: {x: {id: acme}}`, which a chart's `range` reads like
+  a list) with an entry whose `id` is not the deploying tenant (under `worker` also an entry without an `id`), and a
+  `Values` override naming another tenant in any form the operator writes: `...tenants[n].id`, `...tenants.<key>.id`
+  (the operator splits the path on every dot and builds the map) and `...tenants.id`;
 - ingress-nginx `server-alias` and `*-snippet` keys at any depth (also under `worker.previewIngress.extraAnnotations`
   or `podAnnotations`), and refused Traefik router keys in any `<section>.ingress` override path;
 - routes outside the ingress section, whose hosts the check does not read: a top-level `ValuesYaml` key or the first
@@ -253,9 +266,10 @@ workloads); AB#10305 lists such hosts on every cluster. `DeploymentState` is a t
 marks its own entity active on another tenant's host can block that tenant's next deploy and its activator route
 (denial of service, not a takeover; reserved data hosts and shared adapter hosts are not affected). An application or
 pool deployed on an `adapter-<type>.<platform domain>` host before these hosts were reserved keeps its Ingress, but
-it is no longer routed by the activator and its next deploy is refused; move it to another host. **Not covered at all:** a chart that renders
-Ingress hosts from keys other than `publicUri`, `ingress.*host*` and keys whose name contains "host" or "domain", in particular a chart from a Helm repository the
-tenant registered itself (`RepositoryUrl` comes from the tenant's own entity, no allow list). Such a chart can serve
+it is no longer routed by the activator and its next deploy is refused; move it to another host. **Not covered at all:** a chart that builds
+an Ingress host from parts none of which is a public host on its own (a single label plus a domain from its own
+defaults), from a value under a skipped key (`image`, `*path`, ...) or from a secret override, in particular a chart
+from a Helm repository the tenant registered itself (`RepositoryUrl` comes from the tenant's own entity, no allow list). Such a chart can serve
 any host; this guard does not see it. The workload allow-list below keeps such a repository out once it runs
 in `Enforce`; the read-only list of shared hosts only finds such conflicts afterwards.
 The reservation of `data-<t>` covers only the domains configured under `Domains`; a cluster without them reserves

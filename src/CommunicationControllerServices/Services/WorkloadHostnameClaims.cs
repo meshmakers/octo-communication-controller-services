@@ -192,6 +192,7 @@ internal static class WorkloadHostnameClaims
         var context = new WorkloadTemplateContext(tenantId);
         var raw = new List<string>();
         var schemeLess = new List<string>();
+        var valueHosts = new List<(string Path, string Host)>();
         string? error = null;
 
         void Fail(string reason) => error ??= reason;
@@ -298,6 +299,21 @@ internal static class WorkloadHostnameClaims
 
             if (!isPublicUri && !isIngressHost)
             {
+                // Value detection (AB#11834, frozen case 4): any other text value that names a public host or URL is
+                // refused below unless the workload claims that host itself or it is a shared platform host. Secret
+                // values are not read; the keys of the ingress section are read above.
+                if (!isIngress && !valueOverride.IsSecret && storedValue is string overrideValue &&
+                    !path.Split('.').Select(SegmentName).Any(IsValueSafeKey))
+                {
+                    var detected = resolver.TryResolve(overrideValue, context, out var resolvedValue, out _)
+                        ? resolvedValue
+                        : overrideValue;
+                    if (PublicHostOfValue(detected, tenantId) is { } valueHost)
+                    {
+                        valueHosts.Add((path, valueHost));
+                    }
+                }
+
                 continue;
             }
 
@@ -419,7 +435,7 @@ internal static class WorkloadHostnameClaims
                     // Every publicUri and ingress section at any depth (ai.publicUri, mcp.ingress,
                     // services.<key>.publicUri), refused host sources the guard does not read and every other key that
                     // holds a host (AB#11834). Reading goes on after a refusal, so the hosts still count as claims.
-                    var walk = new ValuesWalk(tenantId, raw, schemeLess, switchedOn, withHost);
+                    var walk = new ValuesWalk(tenantId, raw, schemeLess, switchedOn, withHost, valueHosts);
                     walk.Walk(document.RootNode, string.Empty, 0);
                     if (walk.Error is { } walkError)
                     {
@@ -459,6 +475,19 @@ internal static class WorkloadHostnameClaims
             else
             {
                 Fail($"the hostname '{host}' is not a valid DNS hostname");
+            }
+        }
+
+        // Value detection (AB#11834, frozen case 4): a public host in a value the check does not read as a host is
+        // allowed only when this workload claims it itself (Hostname, publicUri, ingress hosts) or it is a shared
+        // platform host every tenant's apps call (IsSharedValueHost).
+        var platformDomains = PlatformDomains(resolver);
+        foreach (var (valuePath, valueHost) in valueHosts)
+        {
+            if (!hosts.Contains(valueHost) && !IsSharedValueHost(valueHost, tenantId, platformDomains))
+            {
+                Fail($"its values set '{valuePath}' to the public host '{valueHost}', a host the hostname check does " +
+                     "not read, which is not allowed");
             }
         }
 
@@ -973,6 +1002,177 @@ internal static class WorkloadHostnameClaims
                    host.EndsWith(s, StringComparison.Ordinal));
     }
 
+    /// <summary>
+    ///     Keys whose values (and everything below them) are no hosts a chart renders as a route, so value detection
+    ///     skips them (AB#11834): container image coordinates and versions, e-mail addresses, file and mount paths.
+    /// </summary>
+    private static readonly HashSet<string> ValueSafeKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "image", "images", "repository", "registry", "tag", "digest", "version", "appVersion", "pullPolicy",
+        "imagePullSecrets"
+    };
+
+    /// <summary>True for a values key value detection skips (<see cref="ValueSafeKeys" />, *email*, *path, *file, *files).</summary>
+    internal static bool IsValueSafeKey(string key)
+    {
+        var name = key.Replace("\\", string.Empty, StringComparison.Ordinal).Trim();
+        return ValueSafeKeys.Contains(name) ||
+               name.Contains("email", StringComparison.OrdinalIgnoreCase) ||
+               name.EndsWith("path", StringComparison.OrdinalIgnoreCase) ||
+               name.EndsWith("file", StringComparison.OrdinalIgnoreCase) ||
+               name.EndsWith("files", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>File name extensions a bare value without a scheme ends with that are no top-level domain in use here.</summary>
+    private static readonly HashSet<string> FileExtensions = new(StringComparer.Ordinal)
+    {
+        "json", "yaml", "yml", "txt", "xml", "conf", "cfg", "ini", "properties", "toml", "env", "log", "pem", "crt",
+        "key", "csv", "sql", "tpl", "html", "htm", "css", "js", "ts", "py", "sh", "md", "dll", "exe", "zip", "tar", "gz",
+        "png", "jpg", "svg"
+    };
+
+    /// <summary>
+    ///     The normalised public host a values text names (AB#11834, value detection), or null: a URL
+    ///     (<c>&lt;scheme&gt;://[user@]&lt;host&gt;[:port][/...]</c>) or a bare <c>&lt;host&gt;[:port][/...]</c> whose
+    ///     host is a DNS name of at least two labels with an alphabetic top-level label. Not a host: bools, nulls and
+    ///     numbers, text with blanks, e-mail addresses, absolute paths, IP addresses, file names
+    ///     (<see cref="FileExtensions" />, bare values only) and cluster-internal names (<c>.svc</c>,
+    ///     <c>.cluster.local</c>, <c>.local</c>, <c>.internal</c>, <c>localhost</c>). A chart-side <c>{tenant}</c> /
+    ///     <c>{tenantId}</c> placeholder is read as the deploying tenant (the chart fills in its own tenant).
+    /// </summary>
+    internal static string? PublicHostOfValue(string? value, string tenantId)
+    {
+        if (IsNonHostScalarText(value))
+        {
+            return null;
+        }
+
+        var text = value!.Trim();
+        if (text.Any(char.IsWhiteSpace))
+        {
+            return null;
+        }
+
+        text = text.Replace("{tenantId}", tenantId, StringComparison.OrdinalIgnoreCase)
+            .Replace("{tenant}", tenantId, StringComparison.OrdinalIgnoreCase);
+
+        var schemeEnd = text.IndexOf("://", StringComparison.Ordinal);
+        var hasScheme = schemeEnd >= 0;
+        string host;
+        if (hasScheme)
+        {
+            var scheme = text[..schemeEnd];
+            if (scheme.Length == 0 || !scheme.All(c => char.IsAsciiLetterOrDigit(c) || c is '+' or '-' or '.'))
+            {
+                return null;
+            }
+
+            host = text[(schemeEnd + 3)..];
+        }
+        else
+        {
+            if (text.StartsWith('/') || text.StartsWith('.'))
+            {
+                return null;
+            }
+
+            host = text;
+        }
+
+        var end = host.IndexOfAny(['/', '?', '#']);
+        if (end >= 0)
+        {
+            host = host[..end];
+        }
+
+        var at = host.LastIndexOf('@');
+        if (at >= 0)
+        {
+            if (!hasScheme)
+            {
+                return null; // an e-mail address
+            }
+
+            host = host[(at + 1)..];
+        }
+
+        if (host.StartsWith('['))
+        {
+            return null; // an IPv6 address
+        }
+
+        var colon = host.LastIndexOf(':');
+        if (colon >= 0)
+        {
+            if (!host[(colon + 1)..].All(char.IsAsciiDigit))
+            {
+                return null;
+            }
+
+            host = host[..colon];
+        }
+
+        if (System.Net.IPAddress.TryParse(host, out _) || Normalize(host) is not { } normalized)
+        {
+            return null;
+        }
+
+        var labels = normalized.Split('.');
+        if (labels.Length < 2 || labels.Any(l => l.Length is 0 or > 63 || l.StartsWith('-') || l.EndsWith('-') ||
+                                                 !l.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c == '-')))
+        {
+            return null;
+        }
+
+        var top = labels[^1];
+        if (!(top.StartsWith("xn--", StringComparison.Ordinal) || (top.Length >= 2 && top.All(char.IsAsciiLetterLower))) ||
+            (!hasScheme && FileExtensions.Contains(top)) || top == "localhost" ||
+            new[] { ".svc", ".cluster.local", ".local", ".internal" }.Any(s =>
+                normalized.EndsWith(s, StringComparison.Ordinal)))
+        {
+            return null;
+        }
+
+        return normalized;
+    }
+
+    /// <summary>The first labels of the platform hosts every tenant's apps call (cluster scan of AB#11834).</summary>
+    private static readonly HashSet<string> PlatformHostLabels = new(StringComparer.Ordinal)
+    {
+        SharedAdapterLabel, "assets", "connect", "bots", "communication", "reporting"
+    };
+
+    /// <summary>Fixed public hosts outside the platform domains that apps link to (privacy and terms pages).</summary>
+    private static readonly HashSet<string> SharedPublicHosts = new(StringComparer.Ordinal) { "www.meshmakers.io" };
+
+    /// <summary>
+    ///     True for a host a value may name although the workload does not claim it (AB#11834, the shared hosts of the
+    ///     cluster scan, comment 6802762): under a configured platform domain the shared adapter hosts
+    ///     (<c>adapter</c>, <c>adapter-&lt;type&gt;</c>), the platform hosts (<c>assets</c>, <c>connect</c>, <c>bots</c>,
+    ///     <c>communication</c>, <c>reporting</c>), the Energy app hosts (<c>energy</c>, <c>energy-*</c>) and the
+    ///     deploying tenant's own <c>&lt;tenant&gt;-adapter</c> and <c>data-&lt;tenant&gt;</c> hosts; and
+    ///     <c>www.meshmakers.io</c>. Hosts of another tenant's data app or adapter and every other host are not.
+    /// </summary>
+    internal static bool IsSharedValueHost(string normalizedHost, string tenantId, IReadOnlyList<string> platformDomains)
+    {
+        if (SharedPublicHosts.Contains(normalizedHost))
+        {
+            return true;
+        }
+
+        var dot = normalizedHost.IndexOf('.');
+        if (dot <= 0 || !platformDomains.Contains(normalizedHost[(dot + 1)..]))
+        {
+            return false;
+        }
+
+        var label = normalizedHost[..dot];
+        var owner = tenantId.ToLowerInvariant();
+        return PlatformHostLabels.Contains(label) || IsAdapterTypeHost(normalizedHost, platformDomains) ||
+               label == "energy" || label.StartsWith("energy-", StringComparison.Ordinal) ||
+               label == owner + "-adapter" || label == ReservedDataPrefix + owner;
+    }
+
     /// <summary>The name of a values path segment without its index (<c>hosts[0]</c> is <c>hosts</c>).</summary>
     private static string SegmentName(string segment)
     {
@@ -1002,10 +1202,15 @@ internal static class WorkloadHostnameClaims
             var prefix = string.Join('.', segments[..sectionEnd].Select(s => s.Trim()));
             var isEnabled = isIngress && names.Length == ingressIndex + 2 &&
                             string.Equals(names[^1], "enabled", StringComparison.OrdinalIgnoreCase);
+            // The tenant id of a tenants entry in every form the operator writes (AB#11834): the list form
+            // worker.tenants[0].id and the mapping form worker.tenants.<key>.id (the operator splits the path on every
+            // dot, so this builds worker: {tenants: {<key>: {id: ...}}}, and a chart's range over worker.tenants reads
+            // the id of every map value), also worker.tenants.id.
             var isTenantListId = names.Length >= 2 &&
                                  string.Equals(names[^1], "id", StringComparison.OrdinalIgnoreCase) &&
-                                 string.Equals(names[^2], "tenants", StringComparison.OrdinalIgnoreCase) &&
-                                 segments[^2].Contains('[');
+                                 (string.Equals(names[^2], "tenants", StringComparison.OrdinalIgnoreCase) ||
+                                  (names.Length >= 3 &&
+                                   string.Equals(names[^3], "tenants", StringComparison.OrdinalIgnoreCase)));
 
             string? refused = null;
             var always = false;
@@ -1035,7 +1240,7 @@ internal static class WorkloadHostnameClaims
     ///     server configuration keys anywhere. It keeps reading after a refusal, so the hosts still count as claims.
     /// </summary>
     private sealed class ValuesWalk(string tenantId, List<string> hosts, List<string> schemeLess,
-        HashSet<string> switchedOn, HashSet<string> withHost)
+        HashSet<string> switchedOn, HashSet<string> withHost, List<(string Path, string Host)> valueHosts)
     {
         internal string? Error { get; private set; }
 
@@ -1043,7 +1248,8 @@ internal static class WorkloadHostnameClaims
 
         private static string Child(string prefix, string key) => prefix.Length == 0 ? key : $"{prefix}.{key}";
 
-        internal void Walk(YamlNode node, string prefix, int depth, bool inTailscale = false)
+        internal void Walk(YamlNode node, string prefix, int depth, bool inTailscale = false, string key = "",
+            bool safe = false)
         {
             if (depth > MaxValuesYamlDepth)
             {
@@ -1056,22 +1262,32 @@ internal static class WorkloadHostnameClaims
                 case YamlMappingNode mapping:
                     foreach (var (keyNode, valueNode) in mapping.Children)
                     {
-                        var key = (keyNode as YamlScalarNode)?.Value ?? string.Empty;
-                        ReadKey(key.Trim(), valueNode, prefix, depth, inTailscale);
+                        var childKey = (keyNode as YamlScalarNode)?.Value ?? string.Empty;
+                        ReadKey(childKey.Trim(), valueNode, prefix, depth, inTailscale, safe);
                     }
 
                     break;
                 case YamlSequenceNode sequence:
                     for (var i = 0; i < sequence.Children.Count; i++)
                     {
-                        Walk(sequence.Children[i], $"{prefix}[{i}]", depth + 1, inTailscale);
+                        Walk(sequence.Children[i], $"{prefix}[{i}]", depth + 1, inTailscale, key, safe);
+                    }
+
+                    break;
+                case YamlScalarNode scalar when !safe && key.Length > 0:
+                    // Value detection (AB#11834, frozen case 4): a value under a key the check does not read that names
+                    // a public host or URL is a host a chart may render; it is refused unless the workload claims it
+                    // itself or it is a shared platform host (checked once all hosts are read).
+                    if (PublicHostOfValue(scalar.Value, tenantId) is { } valueHost)
+                    {
+                        valueHosts.Add((prefix, valueHost));
                     }
 
                     break;
             }
         }
 
-        private void ReadKey(string key, YamlNode value, string prefix, int depth, bool inTailscale)
+        private void ReadKey(string key, YamlNode value, string prefix, int depth, bool inTailscale, bool safe)
         {
             var path = Child(prefix, key);
             if (IsServerConfigAnnotation(key))
@@ -1120,22 +1336,64 @@ internal static class WorkloadHostnameClaims
                 return;
             }
 
-            if (string.Equals(key, "tenants", StringComparison.OrdinalIgnoreCase) && value is YamlSequenceNode tenants)
+            if (string.Equals(key, "tenants", StringComparison.OrdinalIgnoreCase))
             {
-                foreach (var item in tenants.Children.OfType<YamlMappingNode>())
-                {
-                    var id = item.Children.FirstOrDefault(c =>
-                        string.Equals((c.Key as YamlScalarNode)?.Value?.Trim(), "id", StringComparison.OrdinalIgnoreCase)).Value;
-                    if (id is not YamlScalarNode { Value: { } text } ||
-                        !string.Equals(text.Trim(), tenantId, StringComparison.OrdinalIgnoreCase))
-                    {
-                        Fail($"its ValuesYaml '{path}' names another tenant or none, which is not allowed");
-                    }
-                }
+                CheckTenants(value, prefix, path);
             }
 
             Walk(value, path, depth + 1,
-                inTailscale || key.Contains("tailscale", StringComparison.OrdinalIgnoreCase));
+                inTailscale || key.Contains("tailscale", StringComparison.OrdinalIgnoreCase), key,
+                safe || IsValueSafeKey(key));
+        }
+
+        /// <summary>
+        ///     A <c>tenants</c> list or map must name only the deploying tenant (AB#11834): in the list form every item, in
+        ///     the mapping form (<c>worker.tenants: {x: {id: acme}}</c>, which a chart's <c>range</c> reads like a list) every
+        ///     value that has an <c>id</c>. Under <c>worker</c> (octo-mesh-ai renders hosts and Tailscale names from
+        ///     <c>worker.tenants</c>) an entry without an id or one that is no mapping fails closed as well; elsewhere a map
+        ///     keyed by tenant id without <c>id</c> values (<c>ai.sessionTranscripts.tenants</c>) is no tenant list.
+        /// </summary>
+        private void CheckTenants(YamlNode value, string prefix, string path)
+        {
+            var underWorker = string.Equals(LastPrefixSegment(prefix), "worker", StringComparison.OrdinalIgnoreCase);
+            var entries = value switch
+            {
+                YamlSequenceNode sequence => sequence.Children.Select(c => (Entry: c, Strict: true)).ToList(),
+                YamlMappingNode mapping => mapping.Children.Select(c => (Entry: c.Value, Strict: underWorker)).ToList(),
+                _ => []
+            };
+
+            foreach (var (entry, strict) in entries)
+            {
+                if (entry is not YamlMappingNode item)
+                {
+                    if (strict && (value is YamlMappingNode || entry is not YamlScalarNode))
+                    {
+                        Fail($"its ValuesYaml '{path}' names another tenant or none, which is not allowed");
+                    }
+
+                    continue;
+                }
+
+                var id = item.Children.FirstOrDefault(c =>
+                    string.Equals((c.Key as YamlScalarNode)?.Value?.Trim(), "id", StringComparison.OrdinalIgnoreCase)).Value;
+                if (id == null && !strict)
+                {
+                    continue;
+                }
+
+                if (id is not YamlScalarNode { Value: { } text } ||
+                    !string.Equals(text.Trim(), tenantId, StringComparison.OrdinalIgnoreCase))
+                {
+                    Fail($"its ValuesYaml '{path}' names another tenant or none, which is not allowed");
+                }
+            }
+        }
+
+        private static string LastPrefixSegment(string prefix)
+        {
+            var dot = prefix.LastIndexOf('.');
+            return SegmentName(dot >= 0 ? prefix[(dot + 1)..] : prefix);
         }
 
         private void ReadPublicUri(YamlNode value, string prefix, string path)

@@ -610,7 +610,8 @@ internal class WorkloadHostnameClaimGuardTests
 
     [Test]
     [Arguments("kind: Deployment\nreplicaCount: 1\n")]
-    [Arguments("config:\n  kind: ConfigMap\n  routeTimeout: 30\n  gatewayUrl: https://api.example.test\n")]
+    // AB#11834 value detection: the URL names a shared platform host here; a foreign one is refused by value.
+    [Arguments("config:\n  kind: ConfigMap\n  routeTimeout: 30\n  gatewayUrl: https://connect." + Domain + "\n")]
     [Arguments("hostAliases:\n  - ip: 10.0.0.1\n    hostnames: [db.local]\n")]
     [Arguments("database:\n  host: mongo.octo.svc\n")]
     [Arguments("description: \"a kind word for every route\"\n")]
@@ -1500,6 +1501,54 @@ internal class WorkloadHostnameClaimGuardTests
         await Assert.That(check.Refusal!).Contains("another tenant");
     }
 
+    // Frozen case 2 in the mapping form (Ariadne, run 10): a chart's range over worker.tenants reads the id of every map
+    // value, and the operator splits override paths on every dot, so worker.tenants.x.id builds that mapping.
+    [Test]
+    [Arguments("worker:\n  tenants:\n    x:\n      id: acme\n")]
+    [Arguments("worker:\n  tenants:\n    beta:\n      id: beta\n    x:\n      id: acme\n")]
+    [Arguments("worker:\n  tenants:\n    x:\n      resources: {}\n")]
+    [Arguments("worker:\n  tenants:\n    x: acme\n")]
+    public async Task TenantMap_NamingAnotherTenant_InValuesYaml_IsRefused(string valuesYaml)
+    {
+        var check = await Check("beta", Yaml("beta-app.example.test", valuesYaml));
+
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("another tenant");
+    }
+
+    [Test]
+    [Arguments("worker.tenants.x.id", "acme")]
+    [Arguments("worker.tenants.beta.id", "acme")]
+    [Arguments("worker.tenants.id", "acme")]
+    public async Task TenantMap_NamingAnotherTenant_ByDottedOverridePath_IsRefused(string path, string id)
+    {
+        var check = await Check("beta", WithValue(App("beta-app.example.test"), path, id));
+
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("another tenant");
+    }
+
+    [Test]
+    public async Task TenantMap_OfTheOwnTenant_IsAllowed()
+    {
+        await Assert.That((await Check("beta", Yaml("beta-app.example.test", "worker:\n  tenants:\n    x:\n      id: beta\n")))
+            .Refusal).IsNull();
+        await Assert.That((await Check("beta", WithValue(App("beta-app.example.test"), "worker.tenants.x.id", "beta")))
+            .Refusal).IsNull();
+    }
+
+    [Test]
+    public async Task TenantMap_InTheList_AndInTheOverride_EachFormIsChecked()
+    {
+        // The override map replaces the ValuesYaml list in Helm's merge: each form is checked on its own.
+        var app = WithValue(Yaml("beta-app.example.test", "worker:\n  tenants:\n    - id: beta\n"), "worker.tenants.x.id",
+            "acme");
+
+        var check = await Check("beta", app);
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("another tenant");
+    }
+
     [Test]
     public async Task TenantList_OfTheOwnTenant_IsAllowed()
     {
@@ -1559,6 +1608,69 @@ internal class WorkloadHostnameClaimGuardTests
 
         await Assert.That(check.Refusal).IsNotNull();
         await Assert.That(check.Refusal!).Contains("does not read");
+    }
+
+    // Frozen case 4 by value (Ariadne, run 10): a key whose name says nothing about hosts (fqdn, app.publicUrl) that holds
+    // a public host or URL is refused, unless the workload claims the host itself or it is a shared platform host.
+    [Test]
+    [Arguments("fqdn: shop.example.test\n")]
+    [Arguments("app:\n  publicUrl: https://shop.example.test/\n")]
+    [Arguments("app:\n  publicUrl: https://" + Foreign + "\n")]
+    [Arguments("site:\n  vhost: \"shop.example.test:443\"\n")]
+    [Arguments("aliases:\n  - shop.example.test\n")]
+    [Arguments("app:\n  url: wss://user@shop.example.test/socket\n")]
+    [Arguments("app:\n  url: https://acme-adapter." + Domain + "\n")]
+    [Arguments("app:\n  url: https://bücher.example.test\n")]
+    public async Task UnknownKeyHoldingAPublicHost_ByValue_InValuesYaml_IsRefused(string valuesYaml)
+    {
+        var check = await Check("beta", Yaml("beta-app.example.test", valuesYaml));
+
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("does not read");
+    }
+
+    [Test]
+    [Arguments("fqdn", "shop.example.test")]
+    [Arguments("app.publicUrl", "https://shop.example.test")]
+    [Arguments("app.publicUrl", "https://data-acme.{{domain.default}}")]
+    [Arguments("aliases[0]", "shop.example.test")]
+    public async Task UnknownKeyHoldingAPublicHost_ByValue_ByOverridePath_IsRefused(string path, string value)
+    {
+        var check = await Check("beta", WithValue(App("beta-app.example.test"), path, value));
+
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("does not read");
+    }
+
+    [Test]
+    [Arguments("app:\n  publicUrl: https://beta-app.example.test/\n")]
+    [Arguments("app:\n  url: https://data-beta." + Domain + "\n")]
+    [Arguments("app:\n  url: https://beta-adapter." + Domain + "\n")]
+    [Arguments("image:\n  repository: registry.example.test/octo/app\n  tag: 1.2.3\n")]
+    [Arguments("contactEmail: admin@example.test\nsender: ops@example.test\n")]
+    [Arguments("config:\n  configFile: settings.json\n  mountPath: /etc/app\n  name: app.config.json\n")]
+    [Arguments("version: 3.6.1-beta\nrelease: r3.6.1\nratio: 0.75\nlocale: de-AT\nzone: Europe/Vienna\n")]
+    [Arguments("db: mongodb://mongo-0.mongo.octo.svc.cluster.local:27017\ncache: redis:6379\nip: 10.0.0.5\n")]
+    [Arguments("note: \"see the guide at shop.example.test\"\n")]
+    public async Task ValuesThatNameNoForeignPublicHost_ByValue_AreAllowed(string valuesYaml)
+    {
+        await Assert.That((await Check("beta", Yaml("beta-app.example.test", valuesYaml))).Refusal).IsNull();
+    }
+
+    [Test]
+    [Arguments("app.publicUrl", "https://beta-app.example.test")]
+    [Arguments("image.repository", "registry.example.test/octo/app")]
+    [Arguments("app.url", "https://{{context.tenantid}}-adapter.{{domain.default}}")]
+    public async Task OverridesThatNameNoForeignPublicHost_ByValue_AreAllowed(string path, string value)
+    {
+        await Assert.That((await Check("beta", WithValue(App("beta-app.example.test"), path, value))).Refusal).IsNull();
+    }
+
+    [Test]
+    public async Task SecretOverride_IsNotReadForValueDetection()
+    {
+        await Assert.That((await Check("beta", WithValue(App("beta-app.example.test"), "app.publicUrl",
+            "https://shop.example.test", secret: true))).Refusal).IsNull();
     }
 
     [Test]
