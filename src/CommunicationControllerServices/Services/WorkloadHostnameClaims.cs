@@ -259,7 +259,8 @@ internal static class WorkloadHostnameClaims
 
             // Fail closed on an empty host (AB#10485): an override wins over the operator's https://<Hostname>, and an
             // empty publicUri or ingress host renders a host-less Ingress rule, which Traefik serves for every host.
-            if (stored is null || (stored is string text && string.IsNullOrWhiteSpace(text)))
+            // A YAML null spelling ("null", "~") is no host either: a chart or a values reader may take it as null.
+            if (stored is null || (stored is string text && (string.IsNullOrWhiteSpace(text) || IsYamlNullSpelling(text))))
             {
                 Fail($"the value override '{path}' sets an empty public host, which would route every host");
                 continue;
@@ -271,7 +272,7 @@ internal static class WorkloadHostnameClaims
                 continue;
             }
 
-            if (string.IsNullOrWhiteSpace(value))
+            if (string.IsNullOrWhiteSpace(value) || IsYamlNullSpelling(value))
             {
                 Fail($"the value override '{path}' resolves to an empty public host, which would route every host");
                 continue;
@@ -323,7 +324,9 @@ internal static class WorkloadHostnameClaims
                     // must keep its claims (AB#10485, Tyr finding 1 on ce4fa2b0).
                     if (FindRefusedTraefikRouterKey(document.RootNode, 0) is { } routerKey)
                     {
-                        Fail($"its ValuesYaml sets the Traefik annotation '{routerKey}', which is not allowed");
+                        Fail(ReferenceEquals(routerKey, RouterKeyScanTooDeep)
+                            ? "its ValuesYaml is nested too deeply to read the Traefik annotations it sets"
+                            : $"its ValuesYaml sets the Traefik annotation '{routerKey}', which is not allowed");
                     }
 
                     if (document.RootNode is not YamlMappingNode root)
@@ -344,7 +347,11 @@ internal static class WorkloadHostnameClaims
                         if (string.Equals(key, "publicUri", StringComparison.OrdinalIgnoreCase) &&
                             valueNode is YamlScalarNode { Value: { } uri })
                         {
-                            if (HostOfPublicUri(uri) is { } publicHost)
+                            if (string.IsNullOrWhiteSpace(uri) || IsYamlNullSpelling(uri))
+                            {
+                                Fail("its ValuesYaml sets an empty publicUri, which would route every host");
+                            }
+                            else if (HostOfPublicUri(uri) is { } publicHost)
                             {
                                 raw.Add(publicHost);
                             }
@@ -499,13 +506,15 @@ internal static class WorkloadHostnameClaims
     /// <summary>
     ///     The first mapping key anywhere in <paramref name="node" /> that names a Traefik router annotation outside the
     ///     allowlist (<c>traefik.ingress.kubernetes.io/router.</c>), or null. Read over the whole ValuesYaml, not only
-    ///     the <c>ingress</c> section, because a chart may take Ingress annotations from any key.
+    ///     the <c>ingress</c> section, because a chart may take Ingress annotations from any key. Below
+    ///     <see cref="MaxValuesYamlDepth" /> it returns <see cref="RouterKeyScanTooDeep" />: what it cannot read counts as
+    ///     refused (fails closed, AB#10485 T21).
     /// </summary>
-    private static string? FindRefusedTraefikRouterKey(YamlNode node, int depth)
+    internal static string? FindRefusedTraefikRouterKey(YamlNode node, int depth)
     {
         if (depth > MaxValuesYamlDepth)
         {
-            return null;
+            return RouterKeyScanTooDeep;
         }
 
         switch (node)
@@ -544,6 +553,19 @@ internal static class WorkloadHostnameClaims
 
     private const string TraefikAnnotationPrefix = "traefik.ingress.kubernetes.io/";
 
+    /// <summary>What <see cref="FindRefusedTraefikRouterKey" /> returns for a subtree nested too deeply to read.</summary>
+    internal static readonly string RouterKeyScanTooDeep = new("<nested too deeply to read>".ToCharArray());
+
+    /// <summary>
+    ///     True for a YAML null spelling (<c>null</c>, <c>Null</c>, <c>NULL</c>, <c>~</c>): a chart or a values reader
+    ///     may take it as null and render a host-less rule, so it is no host (AB#10485 T16, T22).
+    /// </summary>
+    internal static bool IsYamlNullSpelling(string value)
+    {
+        var text = value.Trim();
+        return text == "~" || string.Equals(text, "null", StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>
     ///     True for an ingress annotation that makes the Ingress answer for further hosts, injects server
     ///     configuration or changes how Traefik orders and matches its routers: ingress-nginx <c>server-alias</c> and
@@ -577,7 +599,8 @@ internal static class WorkloadHostnameClaims
             case YamlScalarNode scalar when key != null && key.Contains("host", StringComparison.OrdinalIgnoreCase):
                 // Fail closed on an empty host (AB#10485): it renders a host-less rule, which Traefik serves for every
                 // host.
-                if (string.IsNullOrWhiteSpace(scalar.Value))
+                // A YAML null (host: null, host: ~) renders no host either (T16).
+                if (string.IsNullOrWhiteSpace(scalar.Value) || IsYamlNullSpelling(scalar.Value))
                 {
                     return $"its ValuesYaml ingress section sets '{key}' to an empty host, which would route every host";
                 }
@@ -604,6 +627,15 @@ internal static class WorkloadHostnameClaims
             case YamlSequenceNode sequence:
                 foreach (var child in sequence.Children)
                 {
+                    // A hosts item without a host (hosts: [{paths: [...]}]) renders a host-less rule (T17).
+                    if (string.Equals(key, "hosts", StringComparison.OrdinalIgnoreCase) &&
+                        child is YamlMappingNode item && !item.Children.Keys.Any(k =>
+                            (k as YamlScalarNode)?.Value?.Contains("host", StringComparison.OrdinalIgnoreCase) == true))
+                    {
+                        firstError ??= "its ValuesYaml ingress section has a hosts item without a host, which would " +
+                                       "route every host";
+                    }
+
                     if (CollectIngressHosts(child, key, hosts, depth + 1) is { } error)
                     {
                         firstError ??= error;

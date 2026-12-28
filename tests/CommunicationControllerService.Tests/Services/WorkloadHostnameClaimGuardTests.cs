@@ -411,13 +411,188 @@ internal class WorkloadHostnameClaimGuardTests
         acmeApp.ValuesYaml = valuesYaml;
         Workloads("acme", acmeApp);
 
+        // Refused for the host conflict itself, not for a reason of acme's own values.
         var claim = await Check("beta", App("shop.example.test"));
         await Assert.That(claim.Refusal).IsNotNull();
+        await Assert.That(claim.Refusal!).Contains("another tenant");
         await Assert.That(claim.Refusal!).DoesNotContain("acme");
+        await Assert.That(claim.Refusal!).DoesNotContain("ValuesYaml");
+
+        // Control: acme's refused values do not leak into beta's check of an unrelated host.
+        await Assert.That(await Check("beta", App("unrelated.example.test"))).IsEqualTo(HostnameClaimCheck.Allowed);
 
         var ownRedeploy = App(null);
         ownRedeploy.ValuesYaml = valuesYaml;
         await Assert.That((await Check("acme", ownRedeploy)).Refusal).IsNotNull();
+    }
+
+    // T16 (Tyr, review of d163f7c1): a YAML null host reads as the string "null" or "~" and would pass as a
+    // single-label host, while the chart renders a host-less rule.
+    [Test]
+    [Arguments("ingress:\n  hosts:\n    - host: null\n")]
+    [Arguments("ingress:\n  hosts:\n    - host: ~\n")]
+    [Arguments("ingress:\n  hostname: Null\n")]
+    [Arguments("ingress:\n  hostname: NULL\n")]
+    [Arguments("ingress:\n  hosts:\n    - host: \"null\"\n")]
+    [Arguments("publicUri: null\n")]
+    [Arguments("publicUri: ~\n")]
+    public async Task NullSpellingHost_InValuesYaml_FailsClosed(string valuesYaml)
+    {
+        var app = App("beta-app.example.test");
+        app.ValuesYaml = valuesYaml;
+
+        await Assert.That((await Check("beta", app)).Refusal).IsNotNull();
+    }
+
+    // T17: a hosts item without a host key renders a host-less rule (a helm-create style chart).
+    [Test]
+    [Arguments("ingress:\n  hosts:\n    - paths:\n        - path: /a/very/long/path\n")]
+    [Arguments("ingress:\n  hosts:\n    - host: shop.example.test\n    - paths:\n        - path: /\n")]
+    [Arguments("ingress:\n  Hosts:\n    - paths: []\n")]
+    public async Task HostsItemWithoutAHost_InValuesYaml_FailsClosed(string valuesYaml)
+    {
+        var app = App("beta-app.example.test");
+        app.ValuesYaml = valuesYaml;
+
+        await Assert.That((await Check("beta", app)).Refusal).IsNotNull();
+    }
+
+    [Test]
+    public async Task HostsItemWithAHost_AndTlsHosts_InValuesYaml_AreAllowed()
+    {
+        // No over-blocking: the usual shape of a hosts item and a tls hosts list pass.
+        var app = App("beta-app.example.test");
+        app.ValuesYaml = "ingress:\n  hosts:\n    - host: beta-app.example.test\n      paths:\n        - path: /\n" +
+                         "  tls:\n    - hosts:\n        - beta-app.example.test\n      secretName: x\n";
+
+        await Assert.That((await Check("beta", app)).Refusal).IsNull();
+    }
+
+    [Test]
+    public async Task HostsItemWithoutAHost_OfAnotherTenant_KeepsItsOtherClaims()
+    {
+        var acmeApp = App(null);
+        acmeApp.ValuesYaml = "ingress:\n  hosts:\n    - paths:\n        - path: /\n    - host: shop.example.test\n";
+        Workloads("acme", acmeApp);
+
+        var check = await Check("beta", App("shop.example.test"));
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("another tenant");
+    }
+
+    // T21: the router-key scan fails closed at its depth limit instead of passing what it cannot read.
+    [Test]
+    public async Task RouterKeyScan_PastTheDepthLimit_FailsClosed()
+    {
+        YamlDotNet.RepresentationModel.YamlNode node = new YamlDotNet.RepresentationModel.YamlMappingNode(
+            new YamlDotNet.RepresentationModel.YamlScalarNode("traefik.ingress.kubernetes.io/router.priority"),
+            new YamlDotNet.RepresentationModel.YamlScalarNode("1000000"));
+        for (var i = 0; i < WorkloadHostnameClaims.MaxValuesYamlDepth + 2; i++)
+        {
+            node = new YamlDotNet.RepresentationModel.YamlMappingNode(
+                new YamlDotNet.RepresentationModel.YamlScalarNode("n"), node);
+        }
+
+        await Assert.That(WorkloadHostnameClaims.FindRefusedTraefikRouterKey(node, 0)).IsNotNull();
+        await Assert.That(ReferenceEquals(WorkloadHostnameClaims.FindRefusedTraefikRouterKey(node, 0),
+            WorkloadHostnameClaims.RouterKeyScanTooDeep)).IsTrue();
+    }
+
+    [Test]
+    public async Task RouterKeyNestedPastTheDepthLimit_InValuesYaml_FailsClosed()
+    {
+        var yaml = string.Empty;
+        for (var i = 0; i < WorkloadHostnameClaims.MaxValuesYamlDepth + 2; i++)
+        {
+            yaml += new string(' ', i * 2) + "n:\n";
+        }
+
+        yaml += new string(' ', (WorkloadHostnameClaims.MaxValuesYamlDepth + 2) * 2) +
+                "traefik.ingress.kubernetes.io/router.priority: \"1000000\"\n";
+        var app = App("beta-app.example.test");
+        app.ValuesYaml = yaml;
+
+        await Assert.That((await Check("beta", app)).Refusal).IsNotNull();
+    }
+
+    // T22: a host override of "null" or "~" is no host (a values reader may take it as YAML null).
+    [Test]
+    [Arguments("publicUri", "null")]
+    [Arguments("publicUri", "~")]
+    [Arguments("publicUri", " NULL ")]
+    [Arguments("ingress.hosts[0].host", "null")]
+    [Arguments("ingress.hostname", "~")]
+    public async Task NullSpellingHostOverride_FailsClosed(string path, string value)
+    {
+        var check = await Check("beta", WithValue(App("beta-app.example.test"), path, value));
+
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("empty public host");
+    }
+
+    // T18-T20 (AB#10305 cases) through the AB#10485 channels: a reserved data host, a variant spelling and a
+    // reconcile after a conflict stay refused when the host comes from ValuesYaml next to allowlisted Traefik keys.
+    [Test]
+    public async Task ReservedPrefix_DataHostOfAnotherTenant_ViaValuesYamlWithAllowlistedTraefikKeys_IsRefused()
+    {
+        var app = App(null, RtDeploymentStateEnum.Undeployed);
+        app.ValuesYaml = "ingress:\n  annotations:\n    traefik.ingress.kubernetes.io/router.entrypoints: websecure\n" +
+                         "    traefik.ingress.kubernetes.io/router.tls: \"true\"\n" +
+                         $"  hosts:\n    - host: data-acme.{Domain}\n";
+
+        var check = await Check("beta", app);
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("reserved");
+    }
+
+    [Test]
+    [Arguments("SHOP.EXAMPLE.TEST")]
+    [Arguments("shop.example.test.")]
+    [Arguments("Shop.Example.Test")]
+    public async Task VariantSpelling_OfAnotherTenantsValuesYamlHost_IsRefused(string hostname)
+    {
+        var acmeApp = App(null);
+        acmeApp.ValuesYaml = "ingress:\n  annotations:\n    traefik.ingress.kubernetes.io/router.tls: \"true\"\n" +
+                             "  hosts:\n    - host: shop.example.test\n";
+        Workloads("acme", acmeApp);
+
+        var app = App(null);
+        app.ValuesYaml = $"ingress:\n  hosts:\n    - host: \"{hostname}\"\n";
+
+        await Assert.That((await Check("beta", app)).Refusal).IsNotNull();
+        await Assert.That((await Check("beta", App(hostname))).Refusal).IsNotNull();
+    }
+
+    [Test]
+    public async Task VariantSpelling_PunycodeOfAServedHost_InValuesYaml_IsRefused()
+    {
+        // The IDN form and its punycode name the same host: the punycode spelling in ValuesYaml of a host another
+        // tenant serves as Unicode is refused.
+        Workloads("acme", App("shop.bücher.example"));
+        var app = App(null);
+        app.ValuesYaml = "ingress:\n  hosts:\n    - host: shop.xn--bcher-kva.example\n";
+
+        await Assert.That((await Check("beta", app)).Refusal).IsNotNull();
+    }
+
+    [Test]
+    public async Task Reconcile_AfterAConflictingClaim_ViaValuesYaml_RefusesTheDeployWhileTheOtherServesTheHost()
+    {
+        // Both claims exist; acme's serving workload sets the host in ValuesYaml next to a now-refused router key. At
+        // every reconcile of beta's Pending workload the guard still sees acme's claim and refuses beta.
+        var serving = App(null);
+        serving.ValuesYaml = "ingress:\n  annotations:\n    traefik.ingress.kubernetes.io/router.priority: \"10\"\n" +
+                             "  hosts:\n    - host: shop.example.test\n";
+        var pending = App(null, RtDeploymentStateEnum.Pending);
+        pending.ValuesYaml = "ingress:\n  hosts:\n    - host: shop.example.test\n";
+        Workloads("acme", serving);
+        Workloads("beta", pending);
+
+        var first = await Check("beta", pending);
+        var second = await Check("beta", pending);
+        await Assert.That(first.Refusal).IsNotNull();
+        await Assert.That(first.Refusal!).Contains("another tenant");
+        await Assert.That(second.Refusal).IsEqualTo(first.Refusal);
     }
 
     [Test]
