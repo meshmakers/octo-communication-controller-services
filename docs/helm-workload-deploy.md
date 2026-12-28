@@ -244,7 +244,7 @@ Also refused (AB#10485, fail closed):
   `bots`, `communication`, `reporting`, `platform`, `studio`, `ai`, `mcp`, `energy` and `energy-*`; and
   `www.meshmakers.io`. An `energy`/`energy-*` host passes by value only while no workload of another tenant serves
   it. `{{domain.*}}`/`{{context.*}}` placeholders are resolved first, a chart-side `{tenant}` is read as the
-  deploying tenant. Secret overrides are read too; their refusal does not quote the value. Not read: the subtrees
+  deploying tenant. Secret overrides are read too; their refusal and its log line name the override path only, never the value or any part of it, its host included (also for an `energy-*` host another tenant serves, T38). Not read: the subtrees
   of `image`, `images`, `repository`, `registry`, `tag`, `digest`, `version`, `appVersion`, `pullPolicy`,
   `imagePullSecrets` and keys containing `email` or ending in `path`, `file` or `files`, and the keys of an ingress
   section that contain no "host" (`ingress.domain`); not hosts: text with blanks, e-mail addresses, absolute paths, IP

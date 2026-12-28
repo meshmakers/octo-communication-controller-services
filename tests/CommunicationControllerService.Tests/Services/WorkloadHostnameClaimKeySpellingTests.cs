@@ -5,6 +5,7 @@ using Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Models.System.Communication.Generated.System.Communication.v4;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NSubstitute;
 
@@ -23,6 +24,7 @@ internal class WorkloadHostnameClaimKeySpellingTests
     private readonly IAdapterCache _adapterCache = Substitute.For<IAdapterCache>();
     private readonly ICommunicationRepository _repository = Substitute.For<ICommunicationRepository>();
     private readonly WorkloadHostnameClaimGuard _guard;
+    private readonly ListLogger _logger = new();
 
     public WorkloadHostnameClaimKeySpellingTests()
     {
@@ -36,9 +38,8 @@ internal class WorkloadHostnameClaimKeySpellingTests
         options.Domains["default"] = Domain;
         var optionsMonitor = Substitute.For<IOptionsMonitor<CommunicationControllerOptions>>();
         optionsMonitor.CurrentValue.Returns(options);
-        _guard = new WorkloadHostnameClaimGuard(
-            Microsoft.Extensions.Logging.Abstractions.NullLogger<WorkloadHostnameClaimGuard>.Instance, _adapterCache,
-            _repository, new WorkloadTemplateResolver(optionsMonitor));
+        _guard = new WorkloadHostnameClaimGuard(_logger, _adapterCache, _repository,
+            new WorkloadTemplateResolver(optionsMonitor));
     }
 
     private static RtApplication App(string? hostname)
@@ -59,12 +60,12 @@ internal class WorkloadHostnameClaimKeySpellingTests
         return app;
     }
 
-    private static RtApplication Override(string path, string value)
+    private static RtApplication Override(string path, string value, bool secret = false)
     {
         var app = App("beta-app.example.test");
         app.Values = new AttributeRecordValueList<RtValueOverrideRecord>
         {
-            new RtValueOverrideRecord { Path = path, Value = value, IsSecret = false }
+            new RtValueOverrideRecord { Path = path, Value = value, IsSecret = secret }
         };
         return app;
     }
@@ -152,6 +153,41 @@ internal class WorkloadHostnameClaimKeySpellingTests
         await Refused(Override("fqdn", AcmeEnergyHost), "another tenant");
     }
 
+    // T38 (Ariadne on 40f08080, comment 6803351): a secret override naming that host is refused, and neither the
+    // refusal nor the log quotes the value or any part of it, the host included; they name the key path only.
+    [Test]
+    [Arguments("fqdn", AcmeEnergyHost)]
+    [Arguments("app.publicUrl", "https://" + AcmeEnergyHost + "/dashboard?tenant=beta")]
+    [Arguments("app.callbackUrl", "//" + AcmeEnergyHost)]
+    public async Task EnergyAppHost_ServedByAnotherTenant_BySecretValue_IsRefused_WithoutQuotingIt(string path,
+        string value)
+    {
+        var check = await _guard.CheckAsync("beta", Override(path, value, secret: true));
+
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains($"'{path}'");
+        await Assert.That(check.Refusal!).Contains("a secret value names a hostname served by another tenant");
+        var warnings = _logger.Entries.Where(e => e.Level == LogLevel.Warning).Select(e => e.Message).ToList();
+        await Assert.That(warnings.Count).IsEqualTo(1);
+        await Assert.That(warnings[0]).Contains($"'{path}'");
+        foreach (var text in new[] { check.Refusal!, warnings[0] })
+        {
+            await Assert.That(text).DoesNotContain(value);
+            await Assert.That(text).DoesNotContain(AcmeEnergyHost);
+            await Assert.That(text).DoesNotContain("energy-insights");
+            await Assert.That(text).DoesNotContain(Domain);
+        }
+    }
+
+    [Test]
+    public async Task EnergyAppHost_ServedByAnotherTenant_ByPlainValue_StillNamesTheHost()
+    {
+        var check = await _guard.CheckAsync("beta", Override("app.publicUrl", $"https://{AcmeEnergyHost}/x"));
+
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains($"'{AcmeEnergyHost}'");
+    }
+
     [Test]
     public async Task EnergyAppHost_NobodyServes_ByValue_StaysAllowed() =>
         await Allowed(Yaml($"app:\n  url: https://energy-community.{Domain}\n"));
@@ -229,4 +265,17 @@ internal class WorkloadHostnameClaimKeySpellingTests
     [Arguments("image.repository", "ghcr.io/meshmakers/app")]
     public async Task LegitimateForms_ByOverride_StayAllowed(string path, string value) =>
         await Allowed(Override(path, value));
+
+    private sealed class ListLogger : ILogger<WorkloadHostnameClaimGuard>
+    {
+        public List<(LogLevel Level, string Message)> Entries { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter) =>
+            Entries.Add((logLevel, formatter(state, exception)));
+    }
 }

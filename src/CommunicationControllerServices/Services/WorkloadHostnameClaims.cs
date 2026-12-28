@@ -29,7 +29,14 @@ internal sealed record HostnameClaim(string TenantId, OctoObjectId WorkloadRtId,
 /// <param name="SharedAppValueHosts">Energy app hosts (<c>energy</c>, <c>energy-*</c> under a platform domain) a value
 ///     names without claiming them: allowed by value only while no workload of another tenant serves them.</param>
 internal sealed record WorkloadHosts(IReadOnlyList<string> Hosts, string? Error, bool SetsTenantRouting = false,
-    IReadOnlyList<string>? SchemeLessPublicUris = null, IReadOnlyList<string>? SharedAppValueHosts = null);
+    IReadOnlyList<string>? SchemeLessPublicUris = null, IReadOnlyList<SharedAppValueHost>? SharedAppValueHosts = null);
+
+/// <summary>An Energy app host a value names without claiming it (<see cref="WorkloadHosts.SharedAppValueHosts" />).</summary>
+/// <param name="Host">The normalised host.</param>
+/// <param name="ValuePath">The values path that names it.</param>
+/// <param name="IsSecret">True when the value is a secret override: a refusal then names the path only, never the
+///     value or its host (T38).</param>
+internal sealed record SharedAppValueHost(string Host, string ValuePath, bool IsSecret);
 
 /// <summary>
 ///     The rules that decide which tenant may serve a public hostname.
@@ -554,7 +561,7 @@ internal static class WorkloadHostnameClaims
         // platform host every tenant's apps call (IsSharedValueHost).
         var platformDomains = PlatformDomains(resolver);
         var serviceHosts = valueHosts.Count > 0 ? PlatformServiceHosts(resolver) : [];
-        var sharedAppValueHosts = new List<string>();
+        var sharedAppValueHosts = new List<SharedAppValueHost>();
         foreach (var (valuePath, valueHost) in valueHosts)
         {
             if (hosts.Contains(valueHost))
@@ -571,10 +578,14 @@ internal static class WorkloadHostnameClaims
                     : $"its values set '{valuePath}' to the public host '{valueHost}', a host the hostname check does " +
                       "not read, which is not allowed");
             }
-            else if (IsEnergyAppHost(valueHost, platformDomains) && !sharedAppValueHosts.Contains(valueHost))
+            else if (IsEnergyAppHost(valueHost, platformDomains))
             {
                 // Allowed by value only while no other tenant serves it (T37, checked by the guard).
-                sharedAppValueHosts.Add(valueHost);
+                var shared = new SharedAppValueHost(valueHost, valuePath, secretValuePaths.Contains(valuePath));
+                if (!sharedAppValueHosts.Contains(shared))
+                {
+                    sharedAppValueHosts.Add(shared);
+                }
             }
         }
 
@@ -2194,18 +2205,31 @@ internal sealed class WorkloadHostnameClaimGuard(
 
         // An Energy app host is allowed by value only while no other tenant serves it (Tyr T37 on fbcdb0fb): a value
         // must not point this workload's routes or redirects at another tenant's app host.
-        foreach (var host in sharedAppValueHosts)
+        foreach (var (host, valuePath, isSecret) in sharedAppValueHosts)
         {
-            if (others.TryGetValue(host, out var claims) &&
-                !WorkloadHostnameClaims.MayHold(mine, claims, host, domains))
+            if (!others.TryGetValue(host, out var claims) ||
+                WorkloadHostnameClaims.MayHold(mine, claims, host, domains))
             {
-                logger.LogWarning(
-                    "[{TenantId}] Workload '{WorkloadRtId}' refused: a value names the hostname '{Hostname}' served by tenant(s) {Owners}",
-                    tenantId, workload.RtId, host,
-                    string.Join(", ", claims.Where(c => c.IsActive).Select(c => c.TenantId).Distinct()));
-                return new HostnameClaimCheck(
-                    $"its values name the hostname '{host}', which is served by a workload of another tenant", null);
+                continue;
             }
+
+            var owners = string.Join(", ", claims.Where(c => c.IsActive).Select(c => c.TenantId).Distinct());
+            if (isSecret)
+            {
+                // Never quote a secret value or any part of it, its host included, in the refusal or the log (T38).
+                logger.LogWarning(
+                    "[{TenantId}] Workload '{WorkloadRtId}' refused: the secret '{ValuePath}' names a hostname served by tenant(s) {Owners}",
+                    tenantId, workload.RtId, valuePath, owners);
+                return new HostnameClaimCheck(
+                    $"its values set the secret '{valuePath}': a secret value names a hostname served by another tenant",
+                    null);
+            }
+
+            logger.LogWarning(
+                "[{TenantId}] Workload '{WorkloadRtId}' refused: a value names the hostname '{Hostname}' served by tenant(s) {Owners}",
+                tenantId, workload.RtId, host, owners);
+            return new HostnameClaimCheck(
+                $"its values name the hostname '{host}', which is served by a workload of another tenant", null);
         }
 
         return Allowed();
