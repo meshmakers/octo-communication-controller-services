@@ -168,9 +168,22 @@ Hostnames are compared normalised (trimmed, no trailing dot, IDN as punycode, lo
   nothing, and the first tenant to deploy a free host keeps it;
 - a host does not normalise, `publicUri` is neither `https://<host>` nor a bare host, a host-bearing override is secret, or the
   `ValuesYaml` cannot be read or uses anchors, aliases or merge keys (Helm resolves them, this reader would not), or
-  its `ingress` section is nested deeper than the reader follows;
+  any explicit YAML tag (`!!binary`, `!!str`, `!`, a custom or `%TAG` handle: Helm decodes a `!!binary` key or host,
+  this reader would read the base64 text; AB#10485, AB#11833), or its `ingress` section is nested deeper than the
+  reader follows;
 - an ingress annotation would add hosts or server configuration (`server-alias`, any `*-snippet`), in `Values` or
   `ValuesYaml`;
+- a Traefik router annotation (`traefik.ingress.kubernetes.io/router.*`) is not one of `router.entrypoints`,
+  `router.tls`, `router.tls.certresolver` or `router.tls.options` (AB#10485): `router.priority` would lift the
+  workload's router above the platform's routers, `router.rule`, `router.tls.domains.*` and `router.middlewares` would
+  add hosts or rewrite them. `ValuesYaml` is read for such keys as a whole, not only its `ingress` section, because a
+  chart may take Ingress annotations from any key. (A `Values` override path cannot produce such a key, because the
+  operator splits it on every `.`; it is refused there all the same.);
+- a `publicUri` or ingress host override, or a `publicUri` or ingress host in `ValuesYaml`, is empty, whitespace or a
+  YAML null spelling (`null` in any case, `~`, quoted or not), or an `ingress` `hosts` item is a mapping without a
+  host key (AB#10485): each would render a host-less Ingress rule, which Traefik serves for every host. This holds
+  whether or not `IngressEnabled` is set, because the values may switch the Ingress on. The scan for Traefik router
+  keys fails closed past 32 levels of nesting;
 - another tenant's workloads cannot be read right now;
 - the host is a shared adapter host (`adapter.<platform domain>` or `adapter-<type>.<platform domain>`) and the
   workload is no Adapter (also while no adapter serves it yet), or an Adapter there sets its own ingress path or
@@ -181,7 +194,13 @@ Hostnames are compared normalised (trimmed, no trailing dot, IDN as punycode, lo
   each deploy, so their size is bounded before parsing; another tenant's unreadable values never abort the check).
 A `Values` override counts as a host when the last segment of its path, split on every `.` as the operator does,
 contains "host" (`ingress.hostname`, `ingress.hosts[0]`), not a path or pathType below it. An unreadable `ValuesYaml`
-of another tenant's workload keeps that workload's `Hostname` and `Values` claims. **Not enforced:** which chart an
+of another tenant's workload keeps that workload's `Hostname` and `Values` claims. A refused Traefik router key, a
+refused ingress annotation, an empty or null host or a hosts item without a host in another tenant's readable
+`ValuesYaml` refuses only that tenant's own
+deploy: every other host its `ValuesYaml` sets still counts as its claim. **Not enforced:** an Ingress the values
+switch on (`ingress.enabled: true`) with no host source at all (no `Hostname` with `IngressEnabled`, no `publicUri`, no
+ingress host) is not refused; whether the chart then renders a host-less rule depends on the chart (known limitation,
+AB#10485, to be closed before Traefik is switched on). Which chart an
 Adapter on a shared adapter host (`adapter.<platform domain>` or `adapter-<type>.<platform domain>`) uses. A platform chart that renders `path: /` (e.g. `octo-mesh-demo-app`,
 `octo-mesh-schema-provider`) on an `RtAdapter` would answer for the whole host; the chart choice belongs to the
 workload allow-list below.

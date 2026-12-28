@@ -257,9 +257,24 @@ internal static class WorkloadHostnameClaims
                 continue;
             }
 
+            // Fail closed on an empty host (AB#10485): an override wins over the operator's https://<Hostname>, and an
+            // empty publicUri or ingress host renders a host-less Ingress rule, which Traefik serves for every host.
+            // A YAML null spelling ("null", "~") is no host either: a chart or a values reader may take it as null.
+            if (stored is null || (stored is string text && (string.IsNullOrWhiteSpace(text) || IsYamlNullSpelling(text))))
+            {
+                Fail($"the value override '{path}' sets an empty public host, which would route every host");
+                continue;
+            }
+
             var value = Resolve(stored as string);
             if (value == null)
             {
+                continue;
+            }
+
+            if (string.IsNullOrWhiteSpace(value) || IsYamlNullSpelling(value))
+            {
+                Fail($"the value override '{path}' resolves to an empty public host, which would route every host");
                 continue;
             }
 
@@ -305,6 +320,23 @@ internal static class WorkloadHostnameClaims
                         continue;
                     }
 
+                    // Helm decodes tagged nodes (a !!binary key or host becomes its decoded text), this reader keeps
+                    // the raw text, so any explicit tag fails closed (AB#10485). The hosts the document sets are still
+                    // read (as written) and keep counting as this workload's claims for other tenants' checks.
+                    if (UsesExplicitYamlTag(document.RootNode, 0))
+                    {
+                        Fail("its ValuesYaml uses explicit YAML tags, so the hosts it sets are not read safely");
+                    }
+
+                    // Refuse the workload, but keep reading its hosts: another tenant's active workload with such a key
+                    // must keep its claims (AB#10485, Tyr finding 1 on ce4fa2b0).
+                    if (FindRefusedTraefikRouterKey(document.RootNode, 0) is { } routerKey)
+                    {
+                        Fail(ReferenceEquals(routerKey, RouterKeyScanTooDeep)
+                            ? "its ValuesYaml is nested too deeply to read the Traefik annotations it sets"
+                            : $"its ValuesYaml sets the Traefik annotation '{routerKey}', which is not allowed");
+                    }
+
                     if (document.RootNode is not YamlMappingNode root)
                     {
                         continue;
@@ -323,7 +355,11 @@ internal static class WorkloadHostnameClaims
                         if (string.Equals(key, "publicUri", StringComparison.OrdinalIgnoreCase) &&
                             valueNode is YamlScalarNode { Value: { } uri })
                         {
-                            if (HostOfPublicUri(uri) is { } publicHost)
+                            if (string.IsNullOrWhiteSpace(uri) || IsYamlNullSpelling(uri))
+                            {
+                                Fail("its ValuesYaml sets an empty publicUri, which would route every host");
+                            }
+                            else if (HostOfPublicUri(uri) is { } publicHost)
                             {
                                 raw.Add(publicHost);
                             }
@@ -442,14 +478,122 @@ internal static class WorkloadHostnameClaims
     }
 
     /// <summary>
-    ///     True for an ingress-nginx annotation that makes the Ingress answer for further hosts or injects server
-    ///     configuration (<c>server-alias</c>, any <c>*-snippet</c>): a host there would bypass the check.
+    ///     The Traefik router keys (AB#10485) a workload may set on its Ingress
+    ///     (<c>traefik.ingress.kubernetes.io/router.*</c>); every other router key is refused. Refused are, among
+    ///     others, <c>router.priority</c> (a router above the platform's routers, together with a host-less rule it
+    ///     takes over every host), <c>router.rule</c> and <c>router.rulesyntax</c>, <c>router.tls.domains.n.main/sans</c>
+    ///     (certificate domains) and <c>router.middlewares</c> (middlewares of the cluster, e.g. one that rewrites the
+    ///     Host header).
     /// </summary>
-    internal static bool IsHostAddingAnnotation(string key) =>
-        key.Contains("server-alias", StringComparison.OrdinalIgnoreCase) ||
-        key.Contains("snippet", StringComparison.OrdinalIgnoreCase);
+    internal static readonly string[] AllowedTraefikRouterKeys =
+        ["router.entrypoints", "router.tls", "router.tls.certresolver", "router.tls.options"];
 
-    /// <summary>Collects the hosts under <c>ingress</c>; returns why the subtree cannot be read safely, else null.</summary>
+    /// <summary>
+    ///     True for a key that names a Traefik router setting outside <see cref="AllowedTraefikRouterKeys" />: a
+    ///     <c>router.</c> segment at the start of the key or after a <c>/</c> or <c>.</c>, compared case-insensitively
+    ///     from its first occurrence to the end of the key.
+    /// </summary>
+    internal static bool IsRefusedTraefikRouterKey(string key)
+    {
+        var normalized = key.Replace("\\", string.Empty, StringComparison.Ordinal).Trim();
+        var index = 0;
+        while ((index = normalized.IndexOf("router.", index, StringComparison.OrdinalIgnoreCase)) >= 0)
+        {
+            if (index == 0 || normalized[index - 1] is '/' or '.')
+            {
+                var setting = normalized[index..];
+                return !AllowedTraefikRouterKeys.Any(k => string.Equals(k, setting, StringComparison.OrdinalIgnoreCase));
+            }
+
+            index++;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    ///     The first mapping key anywhere in <paramref name="node" /> that names a Traefik router annotation outside the
+    ///     allowlist (<c>traefik.ingress.kubernetes.io/router.</c>), or null. Read over the whole ValuesYaml, not only
+    ///     the <c>ingress</c> section, because a chart may take Ingress annotations from any key. Below
+    ///     <see cref="MaxValuesYamlDepth" /> it returns <see cref="RouterKeyScanTooDeep" />: what it cannot read counts as
+    ///     refused (fails closed, AB#10485 T21).
+    /// </summary>
+    internal static string? FindRefusedTraefikRouterKey(YamlNode node, int depth)
+    {
+        if (depth > MaxValuesYamlDepth)
+        {
+            return RouterKeyScanTooDeep;
+        }
+
+        switch (node)
+        {
+            case YamlMappingNode mapping:
+                foreach (var (childKey, childValue) in mapping.Children)
+                {
+                    var name = (childKey as YamlScalarNode)?.Value;
+                    if (name != null && name.Contains(TraefikAnnotationPrefix, StringComparison.OrdinalIgnoreCase) &&
+                        IsRefusedTraefikRouterKey(name))
+                    {
+                        return name;
+                    }
+
+                    if (FindRefusedTraefikRouterKey(childValue, depth + 1) is { } found)
+                    {
+                        return found;
+                    }
+                }
+
+                break;
+            case YamlSequenceNode sequence:
+                foreach (var child in sequence.Children)
+                {
+                    if (FindRefusedTraefikRouterKey(child, depth + 1) is { } found)
+                    {
+                        return found;
+                    }
+                }
+
+                break;
+        }
+
+        return null;
+    }
+
+    private const string TraefikAnnotationPrefix = "traefik.ingress.kubernetes.io/";
+
+    /// <summary>What <see cref="FindRefusedTraefikRouterKey" /> returns for a subtree nested too deeply to read.</summary>
+    internal static readonly string RouterKeyScanTooDeep = new("<nested too deeply to read>".ToCharArray());
+
+    /// <summary>
+    ///     True for a YAML null spelling (<c>null</c>, <c>Null</c>, <c>NULL</c>, <c>~</c>): a chart or a values reader
+    ///     may take it as null and render a host-less rule, so it is no host (AB#10485 T16, T22).
+    /// </summary>
+    internal static bool IsYamlNullSpelling(string value)
+    {
+        var text = value.Trim();
+        return text == "~" || string.Equals(text, "null", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    ///     True for an ingress annotation that makes the Ingress answer for further hosts, injects server
+    ///     configuration or changes how Traefik orders and matches its routers: ingress-nginx <c>server-alias</c> and
+    ///     any <c>*-snippet</c>, and every Traefik router key outside <see cref="AllowedTraefikRouterKeys" />. A host
+    ///     there would bypass the check.
+    /// </summary>
+    internal static bool IsHostAddingAnnotation(string key)
+    {
+        var normalized = key.Replace("\\", string.Empty, StringComparison.Ordinal);
+        return normalized.Contains("server-alias", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("snippet", StringComparison.OrdinalIgnoreCase) ||
+               IsRefusedTraefikRouterKey(normalized);
+    }
+
+    /// <summary>
+    ///     Collects the hosts under <c>ingress</c>; returns the first reason the subtree cannot be read safely, else
+    ///     null. It keeps walking after a refused annotation or an empty host, so every readable host is still
+    ///     collected: another tenant's active workload must keep its claims even when its own deploy would be refused
+    ///     (AB#10485, Tyr finding 1 on ce4fa2b0).
+    /// </summary>
     private static string? CollectIngressHosts(YamlNode node, string? key, List<string> hosts, int depth)
     {
         if (depth > 16)
@@ -457,10 +601,18 @@ internal static class WorkloadHostnameClaims
             return "its ValuesYaml ingress section is nested too deeply to read the hosts it sets";
         }
 
+        string? firstError = null;
         switch (node)
         {
-            case YamlScalarNode scalar when key != null && key.Contains("host", StringComparison.OrdinalIgnoreCase) &&
-                                            !string.IsNullOrWhiteSpace(scalar.Value):
+            case YamlScalarNode scalar when key != null && key.Contains("host", StringComparison.OrdinalIgnoreCase):
+                // Fail closed on an empty host (AB#10485): it renders a host-less rule, which Traefik serves for every
+                // host.
+                // A YAML null (host: null, host: ~) renders no host either (T16).
+                if (string.IsNullOrWhiteSpace(scalar.Value) || IsYamlNullSpelling(scalar.Value))
+                {
+                    return $"its ValuesYaml ingress section sets '{key}' to an empty host, which would route every host";
+                }
+
                 hosts.Add(scalar.Value!);
                 break;
             case YamlMappingNode mapping:
@@ -469,13 +621,13 @@ internal static class WorkloadHostnameClaims
                     var name = (childKey as YamlScalarNode)?.Value;
                     if (name != null && IsHostAddingAnnotation(name))
                     {
-                        return $"its ValuesYaml ingress section sets '{name}', which would add hosts or server " +
-                               "configuration to the Ingress";
+                        firstError ??= $"its ValuesYaml ingress section sets '{name}', which would add hosts or " +
+                                       "server configuration to the Ingress";
                     }
 
                     if (CollectIngressHosts(childValue, name, hosts, depth + 1) is { } error)
                     {
-                        return error;
+                        firstError ??= error;
                     }
                 }
 
@@ -483,16 +635,25 @@ internal static class WorkloadHostnameClaims
             case YamlSequenceNode sequence:
                 foreach (var child in sequence.Children)
                 {
+                    // A hosts item without a host (hosts: [{paths: [...]}]) renders a host-less rule (T17).
+                    if (string.Equals(key, "hosts", StringComparison.OrdinalIgnoreCase) &&
+                        child is YamlMappingNode item && !item.Children.Keys.Any(k =>
+                            (k as YamlScalarNode)?.Value?.Contains("host", StringComparison.OrdinalIgnoreCase) == true))
+                    {
+                        firstError ??= "its ValuesYaml ingress section has a hosts item without a host, which would " +
+                                       "route every host";
+                    }
+
                     if (CollectIngressHosts(child, key, hosts, depth + 1) is { } error)
                     {
-                        return error;
+                        firstError ??= error;
                     }
                 }
 
                 break;
         }
 
-        return null;
+        return firstError;
     }
 
     /// <summary>
@@ -540,6 +701,27 @@ internal static class WorkloadHostnameClaims
                host.Any(char.IsWhiteSpace) || !host.TrimEnd('.').Contains('.')
             ? null
             : host;
+    }
+
+    /// <summary>
+    ///     True when any node carries an explicit YAML tag (<c>!!binary</c>, <c>!!str</c>, <c>!</c>, a custom or
+    ///     <c>%TAG</c> handle): Helm resolves tags, this reader would read the raw text (AB#10485). Fails closed past
+    ///     64 levels.
+    /// </summary>
+    internal static bool UsesExplicitYamlTag(YamlNode node, int depth)
+    {
+        if (depth > 64 || !node.Tag.IsEmpty)
+        {
+            return true;
+        }
+
+        return node switch
+        {
+            YamlMappingNode mapping => mapping.Children.Any(child =>
+                UsesExplicitYamlTag(child.Key, depth + 1) || UsesExplicitYamlTag(child.Value, depth + 1)),
+            YamlSequenceNode sequence => sequence.Children.Any(child => UsesExplicitYamlTag(child, depth + 1)),
+            _ => false
+        };
     }
 
     internal static bool UsesAnchorsOrMergeKeys(YamlNode node, int depth)
