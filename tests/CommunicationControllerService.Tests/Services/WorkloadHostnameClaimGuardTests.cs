@@ -325,6 +325,12 @@ internal class WorkloadHostnameClaimGuardTests
     [Test]
     [Arguments("ingress.annotations.nginx\\.ingress\\.kubernetes\\.io/server-alias", "data-acme.prod-1.octo-mesh.com")]
     [Arguments("ingress.annotations.nginx\\.ingress\\.kubernetes\\.io/server-snippet", "server_name data-acme.prod-1.octo-mesh.com;")]
+    // AB#10485: Traefik certificate domains, middlewares and the v1 rule annotation
+    [Arguments("ingress.annotations.traefik\\.ingress\\.kubernetes\\.io/router\\.tls\\.domains\\.0\\.main", "data-acme.prod-1.octo-mesh.com")]
+    [Arguments("ingress.annotations.traefik\\.ingress\\.kubernetes\\.io/router\\.tls\\.domains\\.0\\.sans", "data-acme.prod-1.octo-mesh.com")]
+    [Arguments("ingress.annotations.traefik\\.ingress\\.kubernetes\\.io/router\\.middlewares", "octo-host-rewrite@kubernetescrd")]
+    [Arguments("ingress.annotations.traefik\\.ingress\\.kubernetes\\.io/router\\.rule", "Host(`data-acme.prod-1.octo-mesh.com`)")]
+    [Arguments("ingress.annotations.Traefik\\.ingress\\.kubernetes\\.io/Router\\.Middlewares", "octo-host-rewrite@kubernetescrd")]
     public async Task HostAddingIngressAnnotation_InValues_FailsClosed(string path, string value)
     {
         await Assert.That((await Check("beta", WithValue(App("beta-app.example.test"), path, value))).Refusal).IsNotNull();
@@ -333,12 +339,23 @@ internal class WorkloadHostnameClaimGuardTests
     [Test]
     [Arguments("ingress:\n  annotations:\n    nginx.ingress.kubernetes.io/server-alias: data-acme.prod-1.octo-mesh.com\n")]
     [Arguments("ingress:\n  annotations:\n    nginx.ingress.kubernetes.io/configuration-snippet: 'more_set_headers \"x: y\";'\n")]
+    [Arguments("ingress:\n  annotations:\n    traefik.ingress.kubernetes.io/router.tls.domains.0.main: data-acme.prod-1.octo-mesh.com\n")]
+    [Arguments("ingress:\n  annotations:\n    traefik.ingress.kubernetes.io/router.middlewares: octo-host-rewrite@kubernetescrd\n")]
     public async Task HostAddingIngressAnnotation_InValuesYaml_FailsClosed(string valuesYaml)
     {
         var app = App("beta-app.example.test");
         app.ValuesYaml = valuesYaml;
 
         await Assert.That((await Check("beta", app)).Refusal).IsNotNull();
+    }
+
+    [Test]
+    [Arguments("ingress.annotations.traefik\\.ingress\\.kubernetes\\.io/router\\.entrypoints", "websecure")]
+    [Arguments("ingress.annotations.nginx\\.ingress\\.kubernetes\\.io/proxy-body-size", "25m")]
+    public async Task OtherIngressAnnotation_InValues_IsAllowed(string path, string value)
+    {
+        // AB#10485: only the host-adding keys are refused; ordinary router or proxy settings stay allowed.
+        await Assert.That((await Check("beta", WithValue(App("beta-app.example.test"), path, value))).Refusal).IsNull();
     }
 
     [Test]

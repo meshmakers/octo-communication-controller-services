@@ -442,12 +442,25 @@ internal static class WorkloadHostnameClaims
     }
 
     /// <summary>
-    ///     True for an ingress-nginx annotation that makes the Ingress answer for further hosts or injects server
-    ///     configuration (<c>server-alias</c>, any <c>*-snippet</c>): a host there would bypass the check.
+    ///     The Traefik Ingress annotations (AB#10485) that add hosts or route configuration the hostname claim does not
+    ///     see: <c>router.tls.domains.n.main/sans</c> (certificate domains), <c>router.middlewares</c> (middlewares of
+    ///     the cluster, e.g. one that rewrites the Host header) and the Traefik v1 <c>router.rule</c>.
     /// </summary>
-    internal static bool IsHostAddingAnnotation(string key) =>
-        key.Contains("server-alias", StringComparison.OrdinalIgnoreCase) ||
-        key.Contains("snippet", StringComparison.OrdinalIgnoreCase);
+    private static readonly string[] TraefikHostAddingKeys = ["router.tls.domains", "router.middlewares", "router.rule"];
+
+    /// <summary>
+    ///     True for an ingress annotation that makes the Ingress answer for further hosts or injects server
+    ///     configuration: ingress-nginx <c>server-alias</c> and any <c>*-snippet</c>, Traefik's
+    ///     <see cref="TraefikHostAddingKeys" />. A host there would bypass the check. The key is compared without the
+    ///     backslashes a value override path escapes its dots with (<c>router\.tls\.domains</c>).
+    /// </summary>
+    internal static bool IsHostAddingAnnotation(string key)
+    {
+        var normalized = key.Replace("\\", string.Empty, StringComparison.Ordinal);
+        return normalized.Contains("server-alias", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("snippet", StringComparison.OrdinalIgnoreCase) ||
+               TraefikHostAddingKeys.Any(k => normalized.Contains(k, StringComparison.OrdinalIgnoreCase));
+    }
 
     /// <summary>Collects the hosts under <c>ingress</c>; returns why the subtree cannot be read safely, else null.</summary>
     private static string? CollectIngressHosts(YamlNode node, string? key, List<string> hosts, int depth)
