@@ -322,10 +322,139 @@ internal class WorkloadHostnameClaimGuardTests
         await Assert.That((await Check("beta", Adapter($"adapter.{Domain}"))).Refusal).IsNull();
     }
 
+    // ---- AB#10485 invariant: no tenant workload can route a host it does not own --------------------------------
+    // Under Traefik a host-less Ingress rule matches every host, and router.priority lifts a router above the
+    // platform's routers. One test per abuse case: an empty host in each channel, and each refused router key.
+
+    [Test]
+    public async Task Takeover_EmptyPublicUriOverride_WithRouterPriority_IsRefused()
+    {
+        // Kassandra round 1, finding 1: the override publicUri "" wins over the operator's https://<Hostname>, the
+        // ValuesYaml lets admission accept a TLS entry without a host and lifts the router's priority.
+        var app = WithValue(App("beta-app.example.test"), "publicUri", "");
+        app.ValuesYaml = "ingress:\n  tlsExtra:\n    - secretName: x\n  annotations:\n" +
+                         "    traefik.ingress.kubernetes.io/router.priority: \"1000000\"\n";
+
+        await Assert.That((await Check("beta", app)).Refusal).IsNotNull();
+    }
+
+    [Test]
+    public async Task Takeover_EmptyPublicUriOverride_Alone_IsRefused()
+    {
+        await Assert.That((await Check("beta", WithValue(App("beta-app.example.test"), "publicUri", ""))).Refusal)
+            .IsNotNull();
+    }
+
+    [Test]
+    public async Task Takeover_RouterPriority_Alone_IsRefused()
+    {
+        var app = App("beta-app.example.test");
+        app.ValuesYaml = "ingress:\n  annotations:\n    traefik.ingress.kubernetes.io/router.priority: \"1000000\"\n";
+
+        await Assert.That((await Check("beta", app)).Refusal).IsNotNull();
+    }
+
+    [Test]
+    [Arguments("publicUri", "")]
+    [Arguments("publicUri", "   ")]
+    [Arguments("PublicUri", "")]
+    [Arguments("ingress.hosts[0].host", "")]
+    [Arguments("ingress.hostname", " ")]
+    public async Task EmptyHostOverride_FailsClosed(string path, string value)
+    {
+        await Assert.That((await Check("beta", WithValue(App("beta-app.example.test"), path, value))).Refusal).IsNotNull();
+    }
+
+    [Test]
+    public async Task EmptyHostOverride_WithIngressOff_FailsClosed()
+    {
+        // ValuesYaml or the chart may switch the Ingress on; an empty host is refused whatever IngressEnabled says.
+        await Assert.That((await Check("beta", WithValue(App(null), "publicUri", ""))).Refusal).IsNotNull();
+    }
+
+    [Test]
+    public async Task NullHostOverride_FailsClosed()
+    {
+        await Assert.That((await Check("beta", WithValue(App("beta-app.example.test"), "publicUri", null!))).Refusal)
+            .IsNotNull();
+    }
+
+    [Test]
+    [Arguments("ingress:\n  hosts:\n    - host: \"\"\n")]
+    [Arguments("ingress:\n  hosts:\n    - host:\n")]
+    [Arguments("ingress:\n  hostname: \"  \"\n")]
+    public async Task EmptyIngressHost_InValuesYaml_FailsClosed(string valuesYaml)
+    {
+        var app = App("beta-app.example.test");
+        app.ValuesYaml = valuesYaml;
+
+        await Assert.That((await Check("beta", app)).Refusal).IsNotNull();
+    }
+
+    [Test]
+    [Arguments("traefik.ingress.kubernetes.io/router.priority: \"1000000\"")]
+    [Arguments("traefik.ingress.kubernetes.io/router.rule: \"PathPrefix(`/`)\"")]
+    [Arguments("traefik.ingress.kubernetes.io/router.rulesyntax: v2")]
+    [Arguments("traefik.ingress.kubernetes.io/router.tls.domains.0.sans: data-acme.prod-1.octo-mesh.com")]
+    [Arguments("traefik.ingress.kubernetes.io/router.tls.domains[0].sans: data-acme.prod-1.octo-mesh.com")]
+    [Arguments("traefik.ingress.kubernetes.io/router.pathmatcher: PathPrefix")]
+    [Arguments("traefik.ingress.kubernetes.io/router.observability.accesslogs: \"false\"")]
+    [Arguments("Traefik.Ingress.Kubernetes.IO/Router.Priority: \"1000000\"")]
+    public async Task TraefikRouterKeyOutsideTheAllowlist_InValuesYaml_FailsClosed(string annotation)
+    {
+        var app = App("beta-app.example.test");
+        app.ValuesYaml = "ingress:\n  annotations:\n    " + annotation + "\n";
+
+        await Assert.That((await Check("beta", app)).Refusal).IsNotNull();
+    }
+
+    [Test]
+    [Arguments("podAnnotations:\n  traefik.ingress.kubernetes.io/router.priority: \"1000000\"\n")]
+    [Arguments("global:\n  ingressAnnotations:\n    traefik.ingress.kubernetes.io/router.priority: \"1000000\"\n")]
+    [Arguments("extraObjects:\n  - metadata:\n      annotations:\n        traefik.ingress.kubernetes.io/router.rule: x\n")]
+    public async Task TraefikRouterKey_OutsideTheIngressSection_FailsClosed(string valuesYaml)
+    {
+        // A chart may take its Ingress annotations from any key, so the whole ValuesYaml is read.
+        var app = App("beta-app.example.test");
+        app.ValuesYaml = valuesYaml;
+
+        await Assert.That((await Check("beta", app)).Refusal).IsNotNull();
+    }
+
+    [Test]
+    [Arguments("traefik.ingress.kubernetes.io/router.entrypoints: websecure")]
+    [Arguments("traefik.ingress.kubernetes.io/router.tls: \"true\"")]
+    [Arguments("traefik.ingress.kubernetes.io/router.tls.certresolver: le")]
+    [Arguments("traefik.ingress.kubernetes.io/router.tls.options: default@kubernetescrd")]
+    public async Task AllowlistedTraefikRouterKey_InValuesYaml_IsAllowed(string annotation)
+    {
+        var app = App("beta-app.example.test");
+        app.ValuesYaml = "ingress:\n  annotations:\n    " + annotation + "\n";
+
+        await Assert.That((await Check("beta", app)).Refusal).IsNull();
+    }
+
+    [Test]
+    [Arguments("router.priority", true)]
+    [Arguments("router.rulesyntax", true)]
+    [Arguments("router.tls.domains.0.main", true)]
+    [Arguments("traefik.ingress.kubernetes.io/router.tls.router.priority", true)]
+    [Arguments("router.tls", false)]
+    [Arguments("router.tls.certresolver", false)]
+    [Arguments("traefik.ingress.kubernetes.io/router.entrypoints", false)]
+    [Arguments("myrouter.priority", false)]
+    [Arguments("nginx.ingress.kubernetes.io/proxy-body-size", false)]
+    public async Task IsRefusedTraefikRouterKey_AllowsOnlyTheAllowlist(string key, bool refused)
+    {
+        await Assert.That(WorkloadHostnameClaims.IsRefusedTraefikRouterKey(key)).IsEqualTo(refused);
+    }
+
     [Test]
     [Arguments("ingress.annotations.nginx\\.ingress\\.kubernetes\\.io/server-alias", "data-acme.prod-1.octo-mesh.com")]
     [Arguments("ingress.annotations.nginx\\.ingress\\.kubernetes\\.io/server-snippet", "server_name data-acme.prod-1.octo-mesh.com;")]
-    // AB#10485: Traefik certificate domains, middlewares and the v1 rule annotation
+    // AB#10485: Traefik router keys outside the allowlist. The operator splits a value override path on every '.', so
+    // such a path cannot produce a dotted annotation key; the guard still refuses it (defence in depth). The real
+    // channel, ValuesYaml, is covered by HostAddingIngressAnnotation_InValuesYaml_FailsClosed.
     [Arguments("ingress.annotations.traefik\\.ingress\\.kubernetes\\.io/router\\.tls\\.domains\\.0\\.main", "data-acme.prod-1.octo-mesh.com")]
     [Arguments("ingress.annotations.traefik\\.ingress\\.kubernetes\\.io/router\\.tls\\.domains\\.0\\.sans", "data-acme.prod-1.octo-mesh.com")]
     [Arguments("ingress.annotations.traefik\\.ingress\\.kubernetes\\.io/router\\.middlewares", "octo-host-rewrite@kubernetescrd")]
@@ -341,6 +470,8 @@ internal class WorkloadHostnameClaimGuardTests
     [Arguments("ingress:\n  annotations:\n    nginx.ingress.kubernetes.io/configuration-snippet: 'more_set_headers \"x: y\";'\n")]
     [Arguments("ingress:\n  annotations:\n    traefik.ingress.kubernetes.io/router.tls.domains.0.main: data-acme.prod-1.octo-mesh.com\n")]
     [Arguments("ingress:\n  annotations:\n    traefik.ingress.kubernetes.io/router.middlewares: octo-host-rewrite@kubernetescrd\n")]
+    [Arguments("ingress:\n  annotations:\n    traefik.ingress.kubernetes.io/router.rule: \"Host(`data-acme.prod-1.octo-mesh.com`)\"\n")]
+    [Arguments("ingress:\n  annotations:\n    traefik.ingress.kubernetes.io/router.priority: \"1000000\"\n")]
     public async Task HostAddingIngressAnnotation_InValuesYaml_FailsClosed(string valuesYaml)
     {
         var app = App("beta-app.example.test");
@@ -354,7 +485,7 @@ internal class WorkloadHostnameClaimGuardTests
     [Arguments("ingress.annotations.nginx\\.ingress\\.kubernetes\\.io/proxy-body-size", "25m")]
     public async Task OtherIngressAnnotation_InValues_IsAllowed(string path, string value)
     {
-        // AB#10485: only the host-adding keys are refused; ordinary router or proxy settings stay allowed.
+        // AB#10485: the allowlisted router keys and ordinary proxy settings stay allowed.
         await Assert.That((await Check("beta", WithValue(App("beta-app.example.test"), path, value))).Refusal).IsNull();
     }
 

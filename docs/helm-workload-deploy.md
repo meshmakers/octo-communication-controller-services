@@ -171,6 +171,15 @@ Hostnames are compared normalised (trimmed, no trailing dot, IDN as punycode, lo
   its `ingress` section is nested deeper than the reader follows;
 - an ingress annotation would add hosts or server configuration (`server-alias`, any `*-snippet`), in `Values` or
   `ValuesYaml`;
+- a Traefik router annotation (`traefik.ingress.kubernetes.io/router.*`) is not one of `router.entrypoints`,
+  `router.tls`, `router.tls.certresolver` or `router.tls.options` (AB#10485): `router.priority` would lift the
+  workload's router above the platform's routers, `router.rule`, `router.tls.domains.*` and `router.middlewares` would
+  add hosts or rewrite them. `ValuesYaml` is read for such keys as a whole, not only its `ingress` section, because a
+  chart may take Ingress annotations from any key. (A `Values` override path cannot produce such a key, because the
+  operator splits it on every `.`; it is refused there all the same.);
+- a `publicUri` or ingress host override, or an ingress host in `ValuesYaml`, is empty or whitespace (AB#10485): it
+  would render a host-less Ingress rule, which Traefik serves for every host. This holds whether or not
+  `IngressEnabled` is set, because the values may switch the Ingress on;
 - another tenant's workloads cannot be read right now;
 - the host is a shared adapter host (`adapter.<platform domain>` or `adapter-<type>.<platform domain>`) and the
   workload is no Adapter (also while no adapter serves it yet), or an Adapter there sets its own ingress path or

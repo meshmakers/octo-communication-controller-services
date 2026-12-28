@@ -257,9 +257,23 @@ internal static class WorkloadHostnameClaims
                 continue;
             }
 
+            // Fail closed on an empty host (AB#10485): an override wins over the operator's https://<Hostname>, and an
+            // empty publicUri or ingress host renders a host-less Ingress rule, which Traefik serves for every host.
+            if (stored is null || (stored is string text && string.IsNullOrWhiteSpace(text)))
+            {
+                Fail($"the value override '{path}' sets an empty public host, which would route every host");
+                continue;
+            }
+
             var value = Resolve(stored as string);
             if (value == null)
             {
+                continue;
+            }
+
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                Fail($"the value override '{path}' resolves to an empty public host, which would route every host");
                 continue;
             }
 
@@ -302,6 +316,12 @@ internal static class WorkloadHostnameClaims
                     if (UsesAnchorsOrMergeKeys(document.RootNode, 0))
                     {
                         Fail("its ValuesYaml uses YAML anchors, aliases or merge keys, so the hosts it sets are not read safely");
+                        continue;
+                    }
+
+                    if (FindRefusedTraefikRouterKey(document.RootNode, 0) is { } routerKey)
+                    {
+                        Fail($"its ValuesYaml sets the Traefik annotation '{routerKey}', which is not allowed");
                         continue;
                     }
 
@@ -442,24 +462,99 @@ internal static class WorkloadHostnameClaims
     }
 
     /// <summary>
-    ///     The Traefik Ingress annotations (AB#10485) that add hosts or route configuration the hostname claim does not
-    ///     see: <c>router.tls.domains.n.main/sans</c> (certificate domains), <c>router.middlewares</c> (middlewares of
-    ///     the cluster, e.g. one that rewrites the Host header) and the Traefik v1 <c>router.rule</c>.
+    ///     The Traefik router keys (AB#10485) a workload may set on its Ingress
+    ///     (<c>traefik.ingress.kubernetes.io/router.*</c>); every other router key is refused. Refused are, among
+    ///     others, <c>router.priority</c> (a router above the platform's routers, together with a host-less rule it
+    ///     takes over every host), <c>router.rule</c> and <c>router.rulesyntax</c>, <c>router.tls.domains.n.main/sans</c>
+    ///     (certificate domains) and <c>router.middlewares</c> (middlewares of the cluster, e.g. one that rewrites the
+    ///     Host header).
     /// </summary>
-    private static readonly string[] TraefikHostAddingKeys = ["router.tls.domains", "router.middlewares", "router.rule"];
+    internal static readonly string[] AllowedTraefikRouterKeys =
+        ["router.entrypoints", "router.tls", "router.tls.certresolver", "router.tls.options"];
 
     /// <summary>
-    ///     True for an ingress annotation that makes the Ingress answer for further hosts or injects server
-    ///     configuration: ingress-nginx <c>server-alias</c> and any <c>*-snippet</c>, Traefik's
-    ///     <see cref="TraefikHostAddingKeys" />. A host there would bypass the check. The key is compared without the
-    ///     backslashes a value override path escapes its dots with (<c>router\.tls\.domains</c>).
+    ///     True for a key that names a Traefik router setting outside <see cref="AllowedTraefikRouterKeys" />: a
+    ///     <c>router.</c> segment at the start of the key or after a <c>/</c> or <c>.</c>, compared case-insensitively
+    ///     from its first occurrence to the end of the key.
+    /// </summary>
+    internal static bool IsRefusedTraefikRouterKey(string key)
+    {
+        var normalized = key.Replace("\\", string.Empty, StringComparison.Ordinal).Trim();
+        var index = 0;
+        while ((index = normalized.IndexOf("router.", index, StringComparison.OrdinalIgnoreCase)) >= 0)
+        {
+            if (index == 0 || normalized[index - 1] is '/' or '.')
+            {
+                var setting = normalized[index..];
+                return !AllowedTraefikRouterKeys.Any(k => string.Equals(k, setting, StringComparison.OrdinalIgnoreCase));
+            }
+
+            index++;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    ///     The first mapping key anywhere in <paramref name="node" /> that names a Traefik router annotation outside the
+    ///     allowlist (<c>traefik.ingress.kubernetes.io/router.</c>), or null. Read over the whole ValuesYaml, not only
+    ///     the <c>ingress</c> section, because a chart may take Ingress annotations from any key.
+    /// </summary>
+    private static string? FindRefusedTraefikRouterKey(YamlNode node, int depth)
+    {
+        if (depth > MaxValuesYamlDepth)
+        {
+            return null;
+        }
+
+        switch (node)
+        {
+            case YamlMappingNode mapping:
+                foreach (var (childKey, childValue) in mapping.Children)
+                {
+                    var name = (childKey as YamlScalarNode)?.Value;
+                    if (name != null && name.Contains(TraefikAnnotationPrefix, StringComparison.OrdinalIgnoreCase) &&
+                        IsRefusedTraefikRouterKey(name))
+                    {
+                        return name;
+                    }
+
+                    if (FindRefusedTraefikRouterKey(childValue, depth + 1) is { } found)
+                    {
+                        return found;
+                    }
+                }
+
+                break;
+            case YamlSequenceNode sequence:
+                foreach (var child in sequence.Children)
+                {
+                    if (FindRefusedTraefikRouterKey(child, depth + 1) is { } found)
+                    {
+                        return found;
+                    }
+                }
+
+                break;
+        }
+
+        return null;
+    }
+
+    private const string TraefikAnnotationPrefix = "traefik.ingress.kubernetes.io/";
+
+    /// <summary>
+    ///     True for an ingress annotation that makes the Ingress answer for further hosts, injects server
+    ///     configuration or changes how Traefik orders and matches its routers: ingress-nginx <c>server-alias</c> and
+    ///     any <c>*-snippet</c>, and every Traefik router key outside <see cref="AllowedTraefikRouterKeys" />. A host
+    ///     there would bypass the check.
     /// </summary>
     internal static bool IsHostAddingAnnotation(string key)
     {
         var normalized = key.Replace("\\", string.Empty, StringComparison.Ordinal);
         return normalized.Contains("server-alias", StringComparison.OrdinalIgnoreCase) ||
                normalized.Contains("snippet", StringComparison.OrdinalIgnoreCase) ||
-               TraefikHostAddingKeys.Any(k => normalized.Contains(k, StringComparison.OrdinalIgnoreCase));
+               IsRefusedTraefikRouterKey(normalized);
     }
 
     /// <summary>Collects the hosts under <c>ingress</c>; returns why the subtree cannot be read safely, else null.</summary>
@@ -472,8 +567,14 @@ internal static class WorkloadHostnameClaims
 
         switch (node)
         {
-            case YamlScalarNode scalar when key != null && key.Contains("host", StringComparison.OrdinalIgnoreCase) &&
-                                            !string.IsNullOrWhiteSpace(scalar.Value):
+            case YamlScalarNode scalar when key != null && key.Contains("host", StringComparison.OrdinalIgnoreCase):
+                // Fail closed on an empty host (AB#10485): it renders a host-less rule, which Traefik serves for every
+                // host.
+                if (string.IsNullOrWhiteSpace(scalar.Value))
+                {
+                    return $"its ValuesYaml ingress section sets '{key}' to an empty host, which would route every host";
+                }
+
                 hosts.Add(scalar.Value!);
                 break;
             case YamlMappingNode mapping:
