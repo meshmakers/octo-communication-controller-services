@@ -237,7 +237,13 @@ Also refused (AB#10485, fail closed):
   is read as the deploying tenant. Not read: secret overrides, the subtrees of `image`, `images`, `repository`,
   `registry`, `tag`, `digest`, `version`, `appVersion`, `pullPolicy`, `imagePullSecrets` and keys containing
   `email` or ending in `path`, `file` or `files`; not hosts: text with blanks, e-mail addresses, absolute paths, IP
-  addresses, bare file names (`settings.json`) and cluster-internal names;
+  addresses, bare file names (`settings.json`) and cluster-internal names. A protocol-relative `//<host>[/...]`
+  (also `\\<host>` and `/\<host>`) is read as that host. A value is split on `,` and `;` (blanks trimmed) and every
+  part is read; a list part without blanks that may be a served host but is no readable host fails closed. A mapping
+  key that is a host or URL (`sites: {shop.example.test: ...}`, `"https://shop.example.test": x`, also with escaped
+  dots in an override path, `config.shop\.example\.test`) is read like a value at every depth; under an `ingress`
+  section such a key (`ingress.hosts: {shop.example.test: {paths: [/]}}`) is a host the workload claims. Keys with
+  another slash (annotation and label names such as `cert-manager.io/cluster-issuer`) are no hosts;
 - a `tenants` list (`worker.tenants[]`) or map (`worker.tenants: {x: {id: acme}}`, which a chart's `range` reads like
   a list) with an entry whose `id` is not the deploying tenant (under `worker` also an entry without an `id`), and a
   `Values` override naming another tenant in any form the operator writes: `...tenants[n].id`, `...tenants.<key>.id`

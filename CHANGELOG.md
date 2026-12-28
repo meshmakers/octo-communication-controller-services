@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **AB#11834** Fix (Feature AB#10485, frozen case 4, Ariadne run 13): value detection of the hostname claim check reads
+  protocol-relative values (`//host`, `\\host`, `/\host`), splits values on `,` and `;` and reads every part (a list
+  part that may be a host but cannot be read fails closed), and reads hosts used as mapping keys at every depth, also
+  with escaped dots in override paths; under an `ingress` section such a key counts as the workload's claim. Tests:
+  `WorkloadHostnameClaimResidualAttackTests` (67 attacks refused, legitimate forms allowed).
+
 - **AB#11834** Fix (Feature AB#10485): the hostname claim check no longer refuses the running workloads of the re-scan
   (comment 6803028). Value detection allows the hosts of the configured service URLs and the platform hosts `platform`,
   `studio`, `ai` and `mcp` under a configured platform domain (Data App `adminPanelUri`, Mesh Adapter `llmGatewayUrl`), and

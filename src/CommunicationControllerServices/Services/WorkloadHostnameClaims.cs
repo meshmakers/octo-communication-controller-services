@@ -256,6 +256,22 @@ internal static class WorkloadHostnameClaims
             }
 
             var shape = OverridePathShape.Of(path);
+
+            // A host used as a mapping key, written with escaped dots (ingress.hosts.shop\.example\.test.paths[0]),
+            // AB#11834 frozen case 4: under an ingress section it is a claim of this workload, elsewhere it is checked
+            // like a value.
+            foreach (var keyHost in EscapedPathSegments(path).Select(s => HostOfKey(s, tenantId)).OfType<string>())
+            {
+                if (shape.IsIngress)
+                {
+                    raw.Add(keyHost);
+                }
+                else
+                {
+                    valueHosts.Add((path, keyHost));
+                }
+            }
+
             if (shape.RefusedHostKey is { } refusedKey)
             {
                 // Host sources the guard does not read (worker.previewIngress, *.tailscale.*, any other key holding a
@@ -330,9 +346,16 @@ internal static class WorkloadHostnameClaims
                     var detected = resolver.TryResolve(overrideValue, context, out var resolvedValue, out _)
                         ? resolvedValue
                         : overrideValue;
-                    if (PublicHostOfValue(detected, tenantId) is { } valueHost)
+                    var detectedHosts = PublicHostsOfValue(detected, tenantId, out var unreadableList);
+                    foreach (var valueHost in detectedHosts)
                     {
                         valueHosts.Add((path, valueHost));
+                    }
+
+                    if (unreadableList)
+                    {
+                        Fail($"the value override '{path}' sets a list with a host the hostname check cannot read, " +
+                             "which is not allowed");
                     }
                 }
 
@@ -740,6 +763,13 @@ internal static class WorkloadHostnameClaims
                                        "server configuration to the Ingress";
                     }
 
+                    // A host used as a mapping key (hosts: {shop.example.test: {paths: [/]}}) is a host a chart's range
+                    // renders (AB#11834, frozen case 4): it counts as a claim of this workload, at every depth.
+                    if (name != null && HostOfKey(name, string.Empty) is { } keyHost)
+                    {
+                        hosts.Add(keyHost);
+                    }
+
                     if (CollectIngressHosts(childValue, name, hosts, depth + 1) is { } error)
                     {
                         firstError ??= error;
@@ -1014,7 +1044,116 @@ internal static class WorkloadHostnameClaims
             return false;
         }
 
-        var host = value!.Trim();
+        // A list (a,b or a;b) may be served when any of its parts may be (AB#11834, frozen case 4).
+        return ValueParts(value!).Any(MayBeServedHostPart);
+    }
+
+    /// <summary>
+    ///     The parts of a values text a chart may split into hosts (AB#11834, frozen case 4): split on ',' and ';', blanks
+    ///     trimmed, empty parts dropped; backslashes read as slashes, so <c>\\host\path</c> and <c>/\host</c> are the
+    ///     protocol-relative <c>//host/path</c> a browser follows.
+    /// </summary>
+    internal static IReadOnlyList<string> ValueParts(string value) =>
+        value.Replace('\\', '/').Split([',', ';'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+
+    /// <summary>
+    ///     The public hosts a values text names (AB#11834, value detection): every part of <see cref="ValueParts" /> read
+    ///     by <see cref="PublicHostOfValue" />. <paramref name="unreadable" /> is true when a part of a list has no blank,
+    ///     may be a served host (<see cref="MayBeServedHostPart" />) and still is no readable public host, such as a label
+    ///     that is no valid DNS name: such a list fails closed.
+    /// </summary>
+    internal static IReadOnlyList<string> PublicHostsOfValue(string? value, string tenantId, out bool unreadable)
+    {
+        unreadable = false;
+        if (IsNonHostScalarText(value))
+        {
+            return [];
+        }
+
+        var parts = ValueParts(value!);
+        var hosts = new List<string>();
+        foreach (var part in parts)
+        {
+            if (PublicHostOfValue(part, tenantId) is { } host)
+            {
+                hosts.Add(host);
+            }
+            else if (parts.Count > 1 && !part.Any(char.IsWhiteSpace) && MayBeServedHostPart(part) &&
+                     !IsFileName(part))
+            {
+                unreadable = true;
+            }
+        }
+
+        return hosts;
+    }
+
+    /// <summary>True for a bare value whose last label is a file name extension (<see cref="FileExtensions" />).</summary>
+    private static bool IsFileName(string part) =>
+        !part.Contains("//", StringComparison.Ordinal) &&
+        FileExtensions.Contains(part.TrimEnd('/').Split('.')[^1].ToLowerInvariant());
+
+    /// <summary>
+    ///     The public host a values mapping key names (AB#11834, frozen case 4: a host used as a map key), or null: a URL
+    ///     key (<c>https://host</c>, <c>//host</c>) or a bare host key (<c>shop.example.test</c>, with an optional port).
+    ///     A key with any other slash (an annotation or label name such as <c>cert-manager.io/cluster-issuer</c>) or a
+    ///     blank is no host.
+    /// </summary>
+    internal static string? HostOfKey(string key, string tenantId)
+    {
+        var name = key.Replace("\\.", ".", StringComparison.Ordinal).Trim();
+        if (name.Length == 0 || !name.Contains('.') || name.Any(char.IsWhiteSpace))
+        {
+            return null;
+        }
+
+        var normalized = name.Replace('\\', '/');
+        var isUrl = normalized.Contains("://", StringComparison.Ordinal) || normalized.StartsWith("//", StringComparison.Ordinal);
+        if (!isUrl && normalized.Contains('/'))
+        {
+            return null;
+        }
+
+        return PublicHostOfValue(normalized, tenantId);
+    }
+
+    /// <summary>
+    ///     The segments of a value override path split on the dots that are not escaped (<c>a.shop\.example\.test.b</c>
+    ///     gives <c>a</c>, <c>shop.example.test</c>, <c>b</c>), list indexes dropped.
+    /// </summary>
+    internal static IEnumerable<string> EscapedPathSegments(string path)
+    {
+        var current = new System.Text.StringBuilder();
+        for (var i = 0; i < path.Length; i++)
+        {
+            if (path[i] == '\\' && i + 1 < path.Length && path[i + 1] == '.')
+            {
+                current.Append('.');
+                i++;
+            }
+            else if (path[i] == '.')
+            {
+                yield return SegmentName(current.ToString());
+                current.Clear();
+            }
+            else
+            {
+                current.Append(path[i]);
+            }
+        }
+
+        yield return SegmentName(current.ToString());
+    }
+
+    /// <summary>One part of <see cref="MayBeServedHost" />: a protocol-relative <c>//host</c> is read as that host.</summary>
+    private static bool MayBeServedHostPart(string part)
+    {
+        var host = part.Trim();
+        if (host.StartsWith("//", StringComparison.Ordinal))
+        {
+            host = host[2..];
+        }
+
         var scheme = host.IndexOf("://", StringComparison.Ordinal);
         if (scheme >= 0)
         {
@@ -1101,12 +1240,20 @@ internal static class WorkloadHostnameClaims
         }
 
         text = text.Replace("{tenantId}", tenantId, StringComparison.OrdinalIgnoreCase)
-            .Replace("{tenant}", tenantId, StringComparison.OrdinalIgnoreCase);
+            .Replace("{tenant}", tenantId, StringComparison.OrdinalIgnoreCase)
+            .Replace('\\', '/');
 
         var schemeEnd = text.IndexOf("://", StringComparison.Ordinal);
         var hasScheme = schemeEnd >= 0;
         string host;
-        if (hasScheme)
+        if (text.StartsWith("//", StringComparison.Ordinal))
+        {
+            // A protocol-relative URL (//host/path, also \\host and /\host): a browser follows it to that host
+            // (AB#11834, frozen case 4).
+            hasScheme = true;
+            host = text[2..];
+        }
+        else if (hasScheme)
         {
             var scheme = text[..schemeEnd];
             if (scheme.Length == 0 || !scheme.All(c => char.IsAsciiLetterOrDigit(c) || c is '+' or '-' or '.'))
@@ -1345,6 +1492,13 @@ internal static class WorkloadHostnameClaims
                     foreach (var (keyNode, valueNode) in mapping.Children)
                     {
                         var childKey = (keyNode as YamlScalarNode)?.Value ?? string.Empty;
+                        // A host used as a mapping key (sites: {shop.example.test: ...}) is a host a chart may render
+                        // (AB#11834, frozen case 4): it is checked like a value, at every depth.
+                        if (!safe && HostOfKey(childKey, tenantId) is { } keyHost)
+                        {
+                            valueHosts.Add((Child(prefix, childKey.Trim()), keyHost));
+                        }
+
                         ReadKey(childKey.Trim(), valueNode, prefix, depth, inTailscale, safe);
                     }
 
@@ -1360,9 +1514,16 @@ internal static class WorkloadHostnameClaims
                     // Value detection (AB#11834, frozen case 4): a value under a key the check does not read that names
                     // a public host or URL is a host a chart may render; it is refused unless the workload claims it
                     // itself or it is a shared platform host (checked once all hosts are read).
-                    if (PublicHostOfValue(scalar.Value, tenantId) is { } valueHost)
+                    var scalarHosts = PublicHostsOfValue(scalar.Value, tenantId, out var unreadableList);
+                    foreach (var valueHost in scalarHosts)
                     {
                         valueHosts.Add((prefix, valueHost));
+                    }
+
+                    if (unreadableList)
+                    {
+                        Fail($"its ValuesYaml sets '{prefix}' to a list with a host the hostname check cannot read, " +
+                             "which is not allowed");
                     }
 
                     break;
