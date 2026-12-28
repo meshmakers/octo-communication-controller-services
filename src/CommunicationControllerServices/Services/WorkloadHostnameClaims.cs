@@ -42,8 +42,8 @@ internal sealed record WorkloadHosts(IReadOnlyList<string> Hosts, string? Error,
 ///             <c>adapter-&lt;type&gt;.&lt;configured domain&gt;</c> - which are reserved for Adapters (not pools, not
 ///             applications): Adapters of several tenants share them, one <c>/&lt;tenantId&gt;</c> ingress path
 ///             each.</item>
-///         <item>A workload serves the host of its <c>Hostname</c> and every host its values set: <c>publicUri</c> and any
-///             key under <c>ingress</c> whose name contains "host", in <c>ValuesYaml</c> and in <c>Values</c> overrides
+///         <item>A workload serves the host of its <c>Hostname</c> and every host its values set: <c>publicUri</c>, the
+///             bare hosts of a <c>redirectHosts</c> list and any key under <c>ingress</c> whose name contains "host", in <c>ValuesYaml</c> and in <c>Values</c> overrides
 ///             (both rank above the operator's context values). <c>publicUri</c> must be exactly
 ///             <c>https://&lt;host&gt;</c> (optionally a trailing slash): the charts derive the Ingress host by removing
 ///             "https://" and a trailing "/", so anything else could name another host than it seems to. A bare host
@@ -273,6 +273,28 @@ internal static class WorkloadHostnameClaims
                 continue;
             }
 
+            if (shape.IsRedirectHosts)
+            {
+                // The hosts of redirectHosts are this workload's claims (AB#11834, comment 6803028): a non-secret bare
+                // host counts like the ValuesYaml list; anything else fails closed.
+                if (valueOverride.IsSecret ||
+                    valueOverride.GetAttributeValueOrDefault(nameof(RtValueOverrideRecord.SecretValue)) != null)
+                {
+                    Fail($"the value override '{path}' sets a public host and must not be secret");
+                }
+                else if (storedValue is string redirectText && Resolve(redirectText) is { } redirectValue &&
+                         RedirectHostOf(redirectValue) is { } redirectHost)
+                {
+                    raw.Add(redirectHost);
+                }
+                else
+                {
+                    Fail($"the value override '{path}' must be a bare host");
+                }
+
+                continue;
+            }
+
             if (shape.IsTenantListId && !string.Equals((storedValue as string)?.Trim(), tenantId,
                     StringComparison.OrdinalIgnoreCase))
             {
@@ -482,9 +504,10 @@ internal static class WorkloadHostnameClaims
         // allowed only when this workload claims it itself (Hostname, publicUri, ingress hosts) or it is a shared
         // platform host every tenant's apps call (IsSharedValueHost).
         var platformDomains = PlatformDomains(resolver);
+        var serviceHosts = valueHosts.Count > 0 ? PlatformServiceHosts(resolver) : [];
         foreach (var (valuePath, valueHost) in valueHosts)
         {
-            if (!hosts.Contains(valueHost) && !IsSharedValueHost(valueHost, tenantId, platformDomains))
+            if (!hosts.Contains(valueHost) && !IsSharedValueHost(valueHost, tenantId, platformDomains, serviceHosts))
             {
                 Fail($"its values set '{valuePath}' to the public host '{valueHost}', a host the hostname check does " +
                      "not read, which is not allowed");
@@ -922,6 +945,30 @@ internal static class WorkloadHostnameClaims
     }
 
     /// <summary>
+    ///     True for <c>redirectHosts</c>, the key the meshmakers-website chart renders one Ingress rule per listed host
+    ///     from (AB#8193): a host source the guard reads as the workload's claims (AB#11834, comment 6803028).
+    /// </summary>
+    internal static bool IsRedirectHostsKey(string key) =>
+        string.Equals(key.Replace("\\", string.Empty, StringComparison.Ordinal).Trim(), "redirectHosts",
+            StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    ///     The host of a <c>redirectHosts</c> entry, or null when it is no bare host: the chart lower-cases the entry and
+    ///     renders it as the Ingress host as written, so a scheme, path, port, user info, blank or wildcard is refused
+    ///     (the value would name another host than it seems to, or none).
+    /// </summary>
+    internal static string? RedirectHostOf(string text)
+    {
+        var trimmed = text.Trim();
+        if (trimmed.Length == 0 || trimmed.IndexOfAny([':', '/', '?', '#', '@', '*', ' ', '\t', '[', ']']) >= 0)
+        {
+            return null;
+        }
+
+        return PublicHostOfValue(trimmed, string.Empty) is { } host && Normalize(trimmed) == host ? trimmed : null;
+    }
+
+    /// <summary>
     ///     True for a values key that may hold a host the guard does not read (AB#11834): a name containing "host" or
     ///     "domain" (<c>hostname</c>, <c>tailscale.hostnamePattern</c>, <c>tailscaleHostname</c>,
     ///     <c>previewIngress.domain</c>, <c>serviceDefaults.domain</c>) or <c>previewIngress</c> itself. The recognised
@@ -1136,26 +1183,46 @@ internal static class WorkloadHostnameClaims
         return normalized;
     }
 
-    /// <summary>The first labels of the platform hosts every tenant's apps call (cluster scan of AB#11834).</summary>
+    /// <summary>
+    ///     The first labels of the platform hosts every tenant's apps call (cluster scan of AB#11834, comments 6802762
+    ///     and 6803028): the platform services, Refinery Studio, the AI service and the MCP service next to the
+    ///     asset repository, identity, bots, communication and reporting hosts. They count only under a configured
+    ///     platform domain; the hosts of the configured service URLs count as well (<see cref="PlatformServiceHosts" />).
+    /// </summary>
     private static readonly HashSet<string> PlatformHostLabels = new(StringComparer.Ordinal)
     {
-        SharedAdapterLabel, "assets", "connect", "bots", "communication", "reporting"
+        SharedAdapterLabel, "assets", "connect", "bots", "communication", "reporting", "platform", "studio", "ai",
+        "mcp"
     };
+
+    /// <summary>
+    ///     The normalised hosts of the configured service URLs (<c>{{service.NAME}}</c>, e.g. the identity, platform
+    ///     services or AI service URL of the cluster): platform hosts every tenant's apps may name in a value.
+    /// </summary>
+    internal static IReadOnlyList<string> PlatformServiceHosts(IWorkloadTemplateResolver resolver) =>
+        resolver.AvailableServiceUrls.Values
+            .Select(url => PublicHostOfValue(url, string.Empty))
+            .OfType<string>()
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
 
     /// <summary>Fixed public hosts outside the platform domains that apps link to (privacy and terms pages).</summary>
     private static readonly HashSet<string> SharedPublicHosts = new(StringComparer.Ordinal) { "www.meshmakers.io" };
 
     /// <summary>
     ///     True for a host a value may name although the workload does not claim it (AB#11834, the shared hosts of the
-    ///     cluster scan, comment 6802762): under a configured platform domain the shared adapter hosts
+    ///     cluster scans, comments 6802762 and 6803028): the hosts of the configured service URLs
+    ///     (<paramref name="serviceHosts" />); under a configured platform domain the shared adapter hosts
     ///     (<c>adapter</c>, <c>adapter-&lt;type&gt;</c>), the platform hosts (<c>assets</c>, <c>connect</c>, <c>bots</c>,
-    ///     <c>communication</c>, <c>reporting</c>), the Energy app hosts (<c>energy</c>, <c>energy-*</c>) and the
-    ///     deploying tenant's own <c>&lt;tenant&gt;-adapter</c> and <c>data-&lt;tenant&gt;</c> hosts; and
-    ///     <c>www.meshmakers.io</c>. Hosts of another tenant's data app or adapter and every other host are not.
+    ///     <c>communication</c>, <c>reporting</c>, <c>platform</c>, <c>studio</c>, <c>ai</c>, <c>mcp</c>), the Energy app
+    ///     hosts (<c>energy</c>, <c>energy-*</c>) and the deploying tenant's own <c>&lt;tenant&gt;-adapter</c> and
+    ///     <c>data-&lt;tenant&gt;</c> hosts; and <c>www.meshmakers.io</c>. Hosts of another tenant's data app or adapter
+    ///     and every other host are not.
     /// </summary>
-    internal static bool IsSharedValueHost(string normalizedHost, string tenantId, IReadOnlyList<string> platformDomains)
+    internal static bool IsSharedValueHost(string normalizedHost, string tenantId, IReadOnlyList<string> platformDomains,
+        IReadOnlyList<string>? serviceHosts = null)
     {
-        if (SharedPublicHosts.Contains(normalizedHost))
+        if (SharedPublicHosts.Contains(normalizedHost) || (serviceHosts?.Contains(normalizedHost) ?? false))
         {
             return true;
         }
@@ -1183,7 +1250,8 @@ internal static class WorkloadHostnameClaims
 
     /// <summary>What a <c>Values</c> override path addresses, split the way the operator splits it (on every dot).</summary>
     private sealed record OverridePathShape(bool IsIngress, bool IsIngressEnabled, bool IsPublicUri,
-        bool IsTenantListId, string SectionPrefix, string? RefusedHostKey, bool AlwaysRefused)
+        bool IsTenantListId, string SectionPrefix, string? RefusedHostKey, bool AlwaysRefused,
+        bool IsRedirectHosts = false)
     {
         internal static OverridePathShape Of(string path)
         {
@@ -1212,6 +1280,19 @@ internal static class WorkloadHostnameClaims
                                   (names.Length >= 3 &&
                                    string.Equals(names[^3], "tenants", StringComparison.OrdinalIgnoreCase)));
 
+            // redirectHosts (meshmakers-website, AB#8193) is a host source the guard reads as claims (AB#11834).
+            var redirectIndex = Array.FindIndex(names, IsRedirectHostsKey);
+            if (redirectIndex >= 0 && names[..redirectIndex].Any(n =>
+                    n.Contains("tailscale", StringComparison.OrdinalIgnoreCase)))
+            {
+                redirectIndex = -1; // under a Tailscale section every host key stays refused
+            }
+
+            if (!isIngress && redirectIndex >= 0)
+            {
+                sectionEnd = Math.Min(sectionEnd, redirectIndex);
+            }
+
             string? refused = null;
             var always = false;
             if (!names.Any(n => string.Equals(n, "hostAliases", StringComparison.OrdinalIgnoreCase)))
@@ -1229,7 +1310,8 @@ internal static class WorkloadHostnameClaims
                 }
             }
 
-            return new OverridePathShape(isIngress, isEnabled, isPublicUri, isTenantListId, prefix, refused, always);
+            return new OverridePathShape(isIngress, isEnabled, isPublicUri, isTenantListId, prefix, refused, always,
+                !isIngress && redirectIndex >= 0 && refused == null);
         }
     }
 
@@ -1330,6 +1412,13 @@ internal static class WorkloadHostnameClaims
                 return;
             }
 
+            // Under a Tailscale section every host key stays refused (single-label names, IsAlwaysRefusedHostKey).
+            if (IsRedirectHostsKey(key) && !inTailscale)
+            {
+                ReadRedirectHosts(value, path);
+                return;
+            }
+
             if (IsUnreadHostKey(key) && HoldsValue(value, IsAlwaysRefusedHostKey(key, inTailscale)))
             {
                 Fail($"its ValuesYaml sets '{path}', a host the hostname check does not read, which is not allowed");
@@ -1394,6 +1483,46 @@ internal static class WorkloadHostnameClaims
         {
             var dot = prefix.LastIndexOf('.');
             return SegmentName(dot >= 0 ? prefix[(dot + 1)..] : prefix);
+        }
+
+        /// <summary>
+        ///     The hosts of a <c>redirectHosts</c> list (meshmakers-website chart: one Ingress rule per host, AB#8193)
+        ///     are hosts this workload serves, so they are its claims and go through the same rules as its other hosts
+        ///     (AB#11834, comment 6803028): a host another tenant's active workload serves or one reserved for another
+        ///     tenant is refused, the owner's own hosts pass. Only a list of bare hosts is read; anything else (a
+        ///     scalar, a mapping, an entry that is no bare host) fails closed. Empty and null entries are skipped, as the
+        ///     chart skips them.
+        /// </summary>
+        private void ReadRedirectHosts(YamlNode value, string path)
+        {
+            switch (value)
+            {
+                case YamlScalarNode { Value: var text } when string.IsNullOrWhiteSpace(text) || IsYamlNullSpelling(text):
+                    return;
+                case YamlSequenceNode sequence:
+                    foreach (var entry in sequence.Children)
+                    {
+                        if (entry is YamlScalarNode { Value: var item } &&
+                            (string.IsNullOrWhiteSpace(item) || IsYamlNullSpelling(item)))
+                        {
+                            continue;
+                        }
+
+                        if (entry is YamlScalarNode { Value: { } hostText } && RedirectHostOf(hostText) is { } host)
+                        {
+                            hosts.Add(host);
+                        }
+                        else
+                        {
+                            Fail($"its ValuesYaml {path} must list bare hosts only");
+                        }
+                    }
+
+                    return;
+                default:
+                    Fail($"its ValuesYaml {path} must list bare hosts only");
+                    return;
+            }
         }
 
         private void ReadPublicUri(YamlNode value, string prefix, string path)

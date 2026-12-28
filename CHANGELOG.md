@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **AB#11834** Fix (Feature AB#10485): the hostname claim check no longer refuses the running workloads of the re-scan
+  (comment 6803028). Value detection allows the hosts of the configured service URLs and the platform hosts `platform`,
+  `studio`, `ai` and `mcp` under a configured platform domain (Data App `adminPanelUri`, Mesh Adapter `llmGatewayUrl`), and
+  `redirectHosts` (meshmakers-website) is read as the workload's claims instead of being refused as an unread host key: the
+  owner's own hosts pass, another tenant's host or one reserved for another tenant is refused, anything but a list of bare
+  hosts fails closed. Docs: `docs/helm-workload-deploy.md`.
 
 - **AB#11755** Refactor: the controller's messaging runs on the hub package `Meshmakers.Octo.Common.DistributionEventHub`
   without MassTransit: broadcast and routed events on Wolverine, commands and their clients on the hub's own RabbitMQ.Client

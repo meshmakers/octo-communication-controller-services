@@ -213,6 +213,12 @@ Also refused (AB#10485, fail closed):
   `<section>.ingress` is set (for the top level also `Hostname` with `IngressEnabled`). A top-level host does not
   count for `ai.ingress`: the chart renders `ai.publicUri`. The chart would render its default host or a host-less
   rule;
+- a `redirectHosts` entry that is no bare host (meshmakers-website renders one Ingress rule per entry, AB#8193): the
+  bare hosts of a `redirectHosts` list, in `ValuesYaml` at any depth and as a non-secret `Values` override, are read
+  as the workload's claims and go through the rules above (another tenant's host or a host reserved for another
+  tenant is refused, the owner's own hosts pass); a scalar, a mapping, a URL, a port, a path, a wildcard, a
+  single-label name or a secret override is refused, and under a Tailscale section the key stays refused (AB#11834,
+  re-scan comment 6803028);
 - host sources the check does not read (AB#11834), in `ValuesYaml` at any depth and in `Values` paths:
   `previewIngress` (octo-mesh-ai renders `<worker.tenants[].id>.<worker.previewIngress.domain>`), any host key in a
   Tailscale section or named after it (`tailscale.hostname`, `tailscale.hostnamePattern`, `tailscaleHostname`), and
@@ -224,9 +230,10 @@ Also refused (AB#10485, fail closed):
   that names a public host or URL (value detection, AB#11834): a `<scheme>://[user@]<host>[:port][/...]` or a bare
   `<host>[:port][/...]` whose host is a DNS name of two or more labels with an alphabetic top-level label. Allowed are
   the hosts the workload claims itself (`Hostname`, `publicUri`, ingress hosts), its own `data-<tenant>` and
-  `<tenant>-adapter` hosts, and the shared hosts of the cluster scan under a configured platform domain:
-  `adapter`, `adapter-<type>`, `assets`, `connect`, `bots`, `communication`, `reporting`, `energy` and `energy-*`;
-  and `www.meshmakers.io`. `{{domain.*}}`/`{{context.*}}` placeholders are resolved first, a chart-side `{tenant}`
+  `<tenant>-adapter` hosts, the hosts of the configured service URLs (`ServiceUrls`, `{{service.*}}`), the shared
+  hosts of the cluster scans under a configured platform domain: `adapter`, `adapter-<type>`, `assets`, `connect`,
+  `bots`, `communication`, `reporting`, `platform`, `studio`, `ai`, `mcp`, `energy` and `energy-*`; and
+  `www.meshmakers.io`. `{{domain.*}}`/`{{context.*}}` placeholders are resolved first, a chart-side `{tenant}`
   is read as the deploying tenant. Not read: secret overrides, the subtrees of `image`, `images`, `repository`,
   `registry`, `tag`, `digest`, `version`, `appVersion`, `pullPolicy`, `imagePullSecrets` and keys containing
   `email` or ending in `path`, `file` or `files`; not hosts: text with blanks, e-mail addresses, absolute paths, IP

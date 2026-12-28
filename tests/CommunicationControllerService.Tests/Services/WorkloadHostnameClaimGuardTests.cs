@@ -1673,6 +1673,199 @@ internal class WorkloadHostnameClaimGuardTests
             "https://shop.example.test", secret: true))).Refusal).IsNull();
     }
 
+    // ---- re-scan regression set (AB#11834, Odysseus' CheckAsync run on 7683bc5b, comment 6803028) --------------------
+    // The 10 running workloads that head refused; none of them may be refused at its next reconcile. Hosts as stored,
+    // no secret values.
+
+    private const string Test2Domain = "test-2.mm.cloud";
+
+    private WorkloadHostnameClaimGuard GuardFor(string domain, IReadOnlyDictionary<string, string>? serviceUrls = null)
+    {
+        var options = new CommunicationControllerOptions();
+        options.Domains["default"] = domain;
+        foreach (var (name, url) in serviceUrls ?? new Dictionary<string, string>())
+        {
+            options.ServiceUrls[name] = url;
+        }
+
+        var optionsMonitor = Substitute.For<IOptionsMonitor<CommunicationControllerOptions>>();
+        optionsMonitor.CurrentValue.Returns(options);
+        return new WorkloadHostnameClaimGuard(_logger, _adapterCache, _repository,
+            new WorkloadTemplateResolver(optionsMonitor));
+    }
+
+    private const string LandingWebsiteYaml =
+        "publicUri: https://www.meshmakers.io\n" +
+        "redirectHosts:\n  - cyber.meshmakers.io\n  - accounting.meshmakers.io\n  - energy.meshmakers.io\n" +
+        "ingress:\n  annotations:\n    external-dns.alpha.kubernetes.io/cloudflare-proxied: \"true\"\n";
+
+    [Test]
+    [Arguments("gerald-demo-1202")]
+    [Arguments("reimar-demo-1202")]
+    [Arguments("ab9575n8")]
+    [Arguments("ab9575u1")]
+    [Arguments("ab9575u4")]
+    [Arguments("ab9575u5")]
+    [Arguments("ab9575u6")]
+    [Arguments("ab10572t1")]
+    public async Task RescanSet_Test2DataApp_AdminPanelUriOnThePlatformHost_IsAllowed(string tenantId)
+    {
+        // Blueprint Data App (rtId 68b200000000000000000001, chart octo-mesh-demo-app): adminPanelUri names the platform
+        // services host of the cluster, in ValuesYaml and as a Values override.
+        var guard = GuardFor(Test2Domain);
+        var inYaml = Yaml(null, $"adminPanelUri: https://platform.{Test2Domain}\n");
+        var byPath = WithValue(App(null), "adminPanelUri", "https://platform.{{domain.default}}");
+
+        await Assert.That((await guard.CheckAsync(tenantId, inYaml)).Refusal).IsNull();
+        await Assert.That((await guard.CheckAsync(tenantId, byPath)).Refusal).IsNull();
+    }
+
+    [Test]
+    public async Task RescanSet_Test2AiSandboxMeshAdapter_LlmGatewayUrlOnTheAiHost_IsAllowed()
+    {
+        // Mesh Adapter of tenant ai-sandbox (rtId 670000000000000000000002): llmGatewayUrl names the AI service host.
+        var guard = GuardFor(Test2Domain);
+        var inYaml = Yaml(null, $"llmGatewayUrl: ai.{Test2Domain}\n");
+        var byPath = WithValue(App(null), "llmGatewayUrl", $"ai.{Test2Domain}");
+
+        await Assert.That((await guard.CheckAsync("ai-sandbox", inYaml)).Refusal).IsNull();
+        await Assert.That((await guard.CheckAsync("ai-sandbox", byPath)).Refusal).IsNull();
+    }
+
+    [Test]
+    public async Task RescanSet_Prod1LandingWebsite_RedirectHostsOfTheOwner_AreAllowed_AndCountAsItsClaims()
+    {
+        // Meshmakers Website of tenant landing on prod-1 (rtId ab0000000000000000000002, chart meshmakers-website).
+        var website = Yaml(null, LandingWebsiteYaml);
+
+        await Assert.That((await Check("landing", website)).Refusal).IsNull();
+
+        // The redirect hosts are the website's claims: another tenant cannot take one of them (the same values stored
+        // in tenant acme, as the enabled tenants of this fixture are acme and beta).
+        Workloads("acme", Yaml(null, LandingWebsiteYaml));
+        var check = await Check("beta", App("cyber.meshmakers.io"));
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("another tenant");
+    }
+
+    [Test]
+    [Arguments("platform")]
+    [Arguments("studio")]
+    [Arguments("ai")]
+    [Arguments("mcp")]
+    public async Task PlatformHostLabels_UnderAPlatformDomain_AreAllowedByValue(string label)
+    {
+        await Assert.That((await Check("beta", Yaml(null, $"app:\n  url: https://{label}.{Domain}/x\n"))).Refusal)
+            .IsNull();
+    }
+
+    [Test]
+    [Arguments("https://platform.example.test")]
+    [Arguments("https://ai.example.test")]
+    [Arguments("https://studio.shop.example.test")]
+    public async Task PlatformHostLabels_OutsideThePlatformDomains_AreRefusedByValue(string url)
+    {
+        var check = await Check("beta", Yaml(null, $"app:\n  url: {url}\n"));
+
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("does not read");
+    }
+
+    [Test]
+    public async Task ConfiguredServiceUrlHosts_AreAllowedByValue_OtherHostsOfTheirDomainAreNot()
+    {
+        // A cluster whose service URLs live outside the platform domain: their hosts are platform hosts.
+        var guard = GuardFor(Domain, new Dictionary<string, string>
+        {
+            ["authority"] = "https://login.platform-services.example.test/",
+            ["llmGateway"] = "https://llm.example.test:8443"
+        });
+
+        await Assert.That((await guard.CheckAsync("beta",
+            Yaml(null, "auth:\n  authorityUrl: https://login.platform-services.example.test/realms/x\n"))).Refusal).IsNull();
+        await Assert.That((await guard.CheckAsync("beta",
+            WithValue(App(null), "llm.gatewayUrl", "llm.example.test"))).Refusal).IsNull();
+        await Assert.That((await guard.CheckAsync("beta",
+            Yaml(null, "auth:\n  otherUrl: https://evil.platform-services.example.test\n"))).Refusal).IsNotNull();
+    }
+
+    [Test]
+    public async Task RedirectHosts_OfAHostAnotherTenantServes_IsRefused()
+    {
+        Workloads("acme", App("shop.example.test"));
+
+        var inYaml = await Check("beta", Yaml(null, "redirectHosts:\n  - shop.example.test\n"));
+        var byPath = await Check("beta", WithValue(App(null), "redirectHosts", "shop.example.test"));
+
+        await Assert.That(inYaml.Refusal).IsNotNull();
+        await Assert.That(inYaml.Refusal!).Contains("another tenant");
+        await Assert.That(byPath.Refusal).IsNotNull();
+        await Assert.That(byPath.Refusal!).Contains("another tenant");
+    }
+
+    [Test]
+    public async Task RedirectHosts_OfAHostReservedForAnotherTenant_IsRefused()
+    {
+        await Assert.That((await Check("beta", Yaml(null, $"redirectHosts:\n  - {Foreign}\n"))).Refusal).IsNotNull();
+        await Assert.That((await Check("beta", WithValue(App(null), "site.redirectHosts", Foreign))).Refusal)
+            .IsNotNull();
+    }
+
+    [Test]
+    [Arguments("redirectHosts: shop.example.test\n")]
+    [Arguments("redirectHosts:\n  - https://shop.example.test\n")]
+    [Arguments("redirectHosts:\n  - shop.example.test/x\n")]
+    [Arguments("redirectHosts:\n  - \"shop.example.test:443\"\n")]
+    [Arguments("redirectHosts:\n  - \"*.example.test\"\n")]
+    [Arguments("redirectHosts:\n  - host: shop.example.test\n")]
+    [Arguments("redirectHosts:\n  shop: shop.example.test\n")]
+    [Arguments("redirectHosts:\n  - redis-0\n")]
+    public async Task RedirectHosts_ThatAreNoListOfBareHosts_AreRefused(string valuesYaml)
+    {
+        var check = await Check("beta", Yaml(null, valuesYaml));
+
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("bare host");
+    }
+
+    [Test]
+    [Arguments("redirectHosts", "https://shop.example.test")]
+    [Arguments("redirectHosts[0]", "")]
+    public async Task RedirectHosts_OverrideThatIsNoBareHost_IsRefused(string path, string value)
+    {
+        var check = await Check("beta", WithValue(App(null), path, value));
+
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("bare host");
+    }
+
+    [Test]
+    public async Task RedirectHosts_SecretOverride_IsRefused()
+    {
+        var check = await Check("beta", WithValue(App(null), "redirectHosts", "shop.example.test", secret: true));
+
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("must not be secret");
+    }
+
+    [Test]
+    [Arguments("redirectHosts: []\n")]
+    [Arguments("redirectHosts:\n  - \"\"\n  - beta-shop.example.test\n")]
+    [Arguments("redirectHosts: null\n")]
+    public async Task RedirectHosts_EmptyOrOwnHosts_AreAllowed(string valuesYaml)
+    {
+        await Assert.That((await Check("beta", Yaml(null, valuesYaml))).Refusal).IsNull();
+    }
+
+    [Test]
+    public async Task RedirectHosts_UnderATailscaleSection_StaysRefused()
+    {
+        await Assert.That((await Check("beta", WithValue(App(null), "tailscale.redirectHosts", "shop.example.test")))
+            .Refusal).IsNotNull();
+        await Assert.That((await Check("beta", Yaml(null, "tailscale:\n  redirectHosts:\n    - shop.example.test\n")))
+            .Refusal).IsNotNull();
+    }
+
     [Test]
     [Arguments("hostNetwork: true\n")]
     [Arguments("database:\n  host: \"mongo.octo.svc.cluster.local:27017\"\n")]
