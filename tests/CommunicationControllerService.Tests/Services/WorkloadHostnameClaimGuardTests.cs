@@ -1375,6 +1375,329 @@ internal class WorkloadHostnameClaimGuardTests
         await Assert.That((await Check("beta", adapter)).Refusal).IsNotNull();
     }
 
+    // ---- AB#11834: host sources below the top level (Tyr's frozen abuse cases) ---------------------------------------
+    // Invariant: a workload never serves a host it does not hold; every host source the platform charts render is read
+    // at any depth and claimed, and every other key that holds a host is refused. Each case in ValuesYaml and in Values.
+
+    private const string Foreign = "data-acme." + Domain;
+
+    private static RtApplication Yaml(string? hostname, string valuesYaml)
+    {
+        var app = App(hostname);
+        app.ValuesYaml = valuesYaml;
+        return app;
+    }
+
+    [Test]
+    [Arguments("ai:\n  publicUri: https://" + Foreign + "\n  ingress:\n    enabled: true\n")]
+    [Arguments("ai:\n  publicUri: https://" + Foreign + "\n")]
+    [Arguments("mcp:\n  publicUri: https://" + Foreign + "\n  ingress:\n    enabled: true\n")]
+    [Arguments("services:\n  identity:\n    publicUri: https://" + Foreign + "\n")]
+    [Arguments("services:\n  studio:\n    publicUri: " + Foreign + "\n")]
+    public async Task NestedPublicUri_OnAForeignHost_InValuesYaml_IsRefused(string valuesYaml)
+    {
+        var check = await Check("beta", Yaml("beta-app.example.test", valuesYaml));
+
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("reserved");
+    }
+
+    [Test]
+    [Arguments("ai.publicUri")]
+    [Arguments("mcp.publicUri")]
+    [Arguments("services.identity.publicUri")]
+    [Arguments("services.platformServices.publicUri")]
+    public async Task NestedPublicUri_OnAForeignHost_ByOverridePath_IsRefused(string path)
+    {
+        var check = await Check("beta", WithValue(App("beta-app.example.test"), path, "https://" + Foreign));
+
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("reserved");
+    }
+
+    [Test]
+    [Arguments("ai:\n  publicUri: https://shop.example.test\n  ingress:\n    enabled: true\n")]
+    [Arguments("mcp:\n  ingress:\n    enabled: true\n    tlsExtra:\n      - hosts: [shop.example.test]\n")]
+    [Arguments("services:\n  bot:\n    publicUri: https://shop.example.test\n")]
+    public async Task NestedHostOfAnotherTenant_CountsAsItsClaim(string acmeValuesYaml)
+    {
+        Workloads("acme", Yaml(null, acmeValuesYaml));
+
+        var check = await Check("beta", App("shop.example.test"));
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("another tenant");
+    }
+
+    [Test]
+    [Arguments("worker:\n  tenants:\n    - id: beta\n  previewIngress:\n    enabled: true\n    domain: " + Domain + "\n")]
+    [Arguments("worker:\n  previewIngress:\n    domain: preview.example.test\n")]
+    [Arguments("worker:\n  previewIngress:\n    enabled: true\n")]
+    public async Task PreviewIngress_InValuesYaml_IsRefused(string valuesYaml)
+    {
+        var check = await Check("beta", Yaml("beta-app.example.test", valuesYaml));
+
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("previewIngress");
+    }
+
+    [Test]
+    [Arguments("worker.previewIngress.domain", Domain)]
+    [Arguments("worker.previewIngress.enabled", "true")]
+    [Arguments("worker.previewIngress.domain", "")]
+    public async Task PreviewIngress_ByOverridePath_IsRefused(string path, string value)
+    {
+        var check = await Check("beta", WithValue(App("beta-app.example.test"), path, value));
+
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("previewIngress");
+    }
+
+    [Test]
+    [Arguments("worker:\n  tailscale:\n    enabled: true\n    hostnamePattern: octo-worker-acme\n")]
+    [Arguments("worker:\n  tailscale:\n    hostname: octo-worker-acme\n")]
+    [Arguments("worker:\n  tenants:\n    - id: beta\n      tailscaleHostname: octo-worker-acme\n")]
+    [Arguments("agent:\n  tailscale:\n    hostname: \"victim\"\n")]
+    public async Task TailscaleHostname_InValuesYaml_IsRefused(string valuesYaml)
+    {
+        var check = await Check("beta", Yaml("beta-app.example.test", valuesYaml));
+
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("does not read");
+    }
+
+    [Test]
+    [Arguments("worker.tailscale.hostnamePattern")]
+    [Arguments("worker.tailscale.hostname")]
+    [Arguments("worker.tenants[0].tailscaleHostname")]
+    public async Task TailscaleHostname_ByOverridePath_IsRefused(string path)
+    {
+        var check = await Check("beta", WithValue(App("beta-app.example.test"), path, "octo-worker-acme"));
+
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("does not read");
+    }
+
+    [Test]
+    [Arguments("worker:\n  tenants:\n    - id: acme\n")]
+    [Arguments("worker:\n  tenants:\n    - id: beta\n    - id: acme\n")]
+    [Arguments("worker:\n  tenants:\n    - resources: {}\n")]
+    public async Task TenantList_NamingAnotherTenant_InValuesYaml_IsRefused(string valuesYaml)
+    {
+        var check = await Check("beta", Yaml("beta-app.example.test", valuesYaml));
+
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("another tenant");
+    }
+
+    [Test]
+    [Arguments("acme")]
+    [Arguments("beta.evil")]
+    public async Task TenantList_NamingAnotherTenant_ByOverridePath_IsRefused(string id)
+    {
+        var check = await Check("beta", WithValue(App("beta-app.example.test"), "worker.tenants[0].id", id));
+
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("another tenant");
+    }
+
+    [Test]
+    public async Task TenantList_OfTheOwnTenant_IsAllowed()
+    {
+        await Assert.That((await Check("beta", Yaml("beta-app.example.test", "worker:\n  tenants:\n    - id: beta\n"))).Refusal)
+            .IsNull();
+        await Assert.That((await Check("beta", WithValue(App("beta-app.example.test"), "worker.tenants[0].id", "beta")))
+            .Refusal).IsNull();
+    }
+
+    [Test]
+    [Arguments("worker:\n  previewIngress:\n    extraAnnotations:\n      nginx.ingress.kubernetes.io/server-alias: shop.example.test\n")]
+    [Arguments("worker:\n  extraAnnotations:\n    nginx.ingress.kubernetes.io/server-snippet: \"server_name shop.example.test;\"\n")]
+    [Arguments("a:\n  b:\n    - c:\n        nginx.ingress.kubernetes.io/configuration-snippet: x\n")]
+    [Arguments("podAnnotations:\n  nginx.ingress.kubernetes.io/server-alias: shop.example.test\n")]
+    public async Task ServerAliasOrSnippet_AtAnyDepth_InValuesYaml_IsRefused(string valuesYaml)
+    {
+        var check = await Check("beta", Yaml("beta-app.example.test", valuesYaml));
+
+        await Assert.That(check.Refusal).IsNotNull();
+    }
+
+    [Test]
+    [Arguments("worker.previewIngress.extraAnnotations.nginx\\.ingress\\.kubernetes\\.io/server-alias")]
+    [Arguments("worker.extraAnnotations.nginx\\.ingress\\.kubernetes\\.io/server-snippet")]
+    [Arguments("ai.ingress.annotations.nginx\\.ingress\\.kubernetes\\.io/configuration-snippet")]
+    [Arguments("mcp.ingress.annotations.traefik\\.ingress\\.kubernetes\\.io/router\\.priority")]
+    public async Task ServerAliasOrSnippet_AtAnyDepth_ByOverridePath_IsRefused(string path)
+    {
+        var check = await Check("beta", WithValue(App("beta-app.example.test"), path, "shop.example.test"));
+
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("server configuration");
+    }
+
+    [Test]
+    [Arguments("app:\n  customHost: " + Foreign + "\n")]
+    [Arguments("serviceDefaults:\n  domain: example.test\n")]
+    [Arguments("routing:\n  domains:\n    shop: shop.example.test\n")]
+    [Arguments("frontend:\n  hostname: \"https://shop.example.test/\"\n")]
+    [Arguments("virtualHosts:\n  - shop.example.test\n")]
+    public async Task UnknownKeyHoldingAHost_InValuesYaml_IsRefused(string valuesYaml)
+    {
+        var check = await Check("beta", Yaml("beta-app.example.test", valuesYaml));
+
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("does not read");
+    }
+
+    [Test]
+    [Arguments("app.customHost", Foreign)]
+    [Arguments("serviceDefaults.domain", "example.test")]
+    [Arguments("frontend.hostname", "https://shop.example.test")]
+    [Arguments("virtualHosts[0]", "shop.example.test")]
+    public async Task UnknownKeyHoldingAHost_ByOverridePath_IsRefused(string path, string value)
+    {
+        var check = await Check("beta", WithValue(App("beta-app.example.test"), path, value));
+
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("does not read");
+    }
+
+    [Test]
+    [Arguments("hostNetwork: true\n")]
+    [Arguments("database:\n  host: \"mongo.octo.svc.cluster.local:27017\"\n")]
+    [Arguments("backend:\n  host: http://10.0.0.5:8080\n  hostPort: 8080\n")]
+    [Arguments("cache:\n  hosts: [redis-0, redis-1]\n")]
+    [Arguments("ai:\n  sessionTranscripts:\n    tenants:\n      acme:\n        enabled: true\n")]
+    [Arguments("ai:\n  publicUri: https://beta-ai.example.test\n  ingress:\n    enabled: true\n")]
+    public async Task ValuesThatNameNoServedHost_AreAllowed(string valuesYaml)
+    {
+        await Assert.That((await Check("beta", Yaml("beta-app.example.test", valuesYaml))).Refusal).IsNull();
+    }
+
+    [Test]
+    [Arguments("hostNetwork", "false")]
+    [Arguments("database.host", "mongo.octo.svc")]
+    [Arguments("backend.hostPort", "8080")]
+    public async Task OverridesThatNameNoServedHost_AreAllowed(string path, string value)
+    {
+        await Assert.That((await Check("beta", WithValue(App("beta-app.example.test"), path, value))).Refusal).IsNull();
+    }
+
+    [Test]
+    [Arguments("ai:\n  ingress:\n    enabled: true\n")]
+    [Arguments("mcp:\n  ingress:\n    enabled: fAlse\n")]
+    [Arguments("publicUri: https://beta-app.example.test\nai:\n  ingress:\n    enabled: true\n")]
+    public async Task NestedIngressSwitchedOn_WithoutAHostOfItsOwn_FailsClosed(string valuesYaml)
+    {
+        // The top-level Hostname or publicUri does not name the host of ai.ingress: the chart renders ai.publicUri.
+        var check = await Check("beta", Yaml("beta-app.example.test", valuesYaml));
+
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("without any host");
+    }
+
+    [Test]
+    public async Task NestedIngressSwitchedOn_ByOverride_WithoutAHostOfItsOwn_FailsClosed()
+    {
+        var check = await Check("beta", WithValue(App("beta-app.example.test"), "mcp.ingress.enabled", "true"));
+
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("mcp.ingress.enabled");
+    }
+
+    // AB#10485 major (Kassandra round 1): Helm takes only the exact go-yaml v2 spellings as false.
+    [Test]
+    [Arguments("fAlse")]
+    [Arguments("nO")]
+    [Arguments("oFF")]
+    [Arguments("FaLsE")]
+    [Arguments("nULL")]
+    public async Task IngressEnabled_CaseVariantOfFalse_CountsAsOn(string spelling)
+    {
+        var check = await Check("beta", Yaml(null, $"ingress:\n  enabled: {spelling}\n"));
+
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("without any host");
+    }
+
+    [Test]
+    [Arguments("false")]
+    [Arguments("False")]
+    [Arguments("FALSE")]
+    [Arguments("No")]
+    [Arguments("Off")]
+    [Arguments("N")]
+    [Arguments("Null")]
+    public async Task IngressEnabled_ExactFalseSpelling_CountsAsOff(string spelling)
+    {
+        await Assert.That((await Check("beta", Yaml(null, $"ingress:\n  enabled: {spelling}\n"))).Refusal).IsNull();
+    }
+
+    // Regression fixtures from the cluster scan of AB#11834 (Odysseus, comment 6802762): forms running workloads use on
+    // staging-1, prod-1, prod-2 and test-2. The new reading must keep accepting them at their next reconcile.
+    [Test]
+    [Arguments("meshAdapterUri: https://adapter.{{domain.default}}\nedaAdapterUrl: https://adapter-eda.{{domain.default}}\n")]
+    [Arguments("finApiAdapterUrl: https://adapter-finapi.prod-1.octo-mesh.com\nmeshAdapterUrl: https://adapter.prod-1.octo-mesh.com\n")]
+    [Arguments("config:\n  adapterUrl: https://{{context.tenantid}}-adapter.{{domain.default}}\n")]
+    [Arguments("adapterUpstream: \"{tenant}-adapter.prod-1.octo-mesh.com\"\n")]
+    [Arguments("assetRepositoryUri: https://assets.{{domain.default}}\nidentityUri: https://connect.{{domain.default}}\nreportingUri: https://reporting.{{domain.default}}\n")]
+    [Arguments("privacyUri: https://www.meshmakers.io/privacy\ntermsUri: https://www.meshmakers.io/terms\n")]
+    public async Task ScannedAdapterAndPlatformUrls_InEveryTenant_AreAllowed(string valuesYaml)
+    {
+        // The same values in two tenants: URLs the app calls are no hosts it serves.
+        Workloads("acme", Yaml(null, valuesYaml));
+
+        await Assert.That((await Check("beta", Yaml(null, valuesYaml))).Refusal).IsNull();
+    }
+
+    [Test]
+    [Arguments("meshAdapterUrl", "https://adapter.{{domain.default}}")]
+    [Arguments("finApiAdapterUrl", "https://adapter-finapi.prod-1.octo-mesh.com")]
+    [Arguments("config.adapterUrl", "https://{{context.tenantid}}-adapter.{{domain.default}}")]
+    public async Task ScannedAdapterUrls_ByOverridePath_AreAllowed(string path, string value)
+    {
+        Workloads("acme", WithValue(App(null), path, value));
+
+        await Assert.That((await Check("beta", WithValue(App(null), path, value))).Refusal).IsNull();
+    }
+
+    [Test]
+    [Arguments("energy-community.{{domain.default}}")]
+    [Arguments("energy.{{domain.default}}")]
+    [Arguments("energy-insights.{{domain.default}}")]
+    public async Task ScannedFixedAppPublicUri_OfOneTenant_IsAllowed(string host)
+    {
+        await Assert.That((await Check("beta", Yaml(null, $"publicUri: https://{host}\n"))).Refusal).IsNull();
+        await Assert.That((await Check("beta", WithValue(App(null), "publicUri", $"https://{host}"))).Refusal).IsNull();
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task TopLevelPublicUri_OfAnotherTenant_KeepsItsExistingOneTenantRule(bool asOverride)
+    {
+        // Unchanged by AB#11834: a top-level publicUri was already a claim. Two tenants on one fixed app host (the
+        // energy-insights case of the scan) stay refused for the later deploy, as before this fix.
+        const string host = "energy-insights.{{domain.default}}";
+        RtApplication Of() => asOverride
+            ? WithValue(App(null), "publicUri", $"https://{host}")
+            : Yaml(null, $"publicUri: https://{host}\n");
+        Workloads("acme", Of());
+
+        var check = await Check("beta", Of());
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("another tenant");
+    }
+
+    [Test]
+    public async Task ScannedOwnerPrefixedHostname_WithTheSamePublicUri_IsAllowed()
+    {
+        // prod-1 tenant bernkopf: Hostname and Values publicUri name the same owner-prefixed host.
+        var app = WithValue(App("bernkopf-accounting.meshmakers.cloud"), "publicUri",
+            "https://bernkopf-accounting.meshmakers.cloud");
+
+        await Assert.That((await Check("bernkopf", app)).Refusal).IsNull();
+    }
+
     private static RtApplication YamlPublicUri(string publicUri)
     {
         var app = App(null);

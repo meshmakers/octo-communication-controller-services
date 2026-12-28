@@ -145,7 +145,8 @@ enabled — no chart change required.
 `EnsureWorkloadIsHelmDeployableAsync`, so at every deploy, explicit or reconciliation, before anything reaches the
 operator. It reads every public host the workload's release can serve: `Hostname` (with `IngressEnabled`), and the
 hosts its values set, `publicUri` and every key under `ingress` whose name contains "host", in `ValuesYaml` and in
-`Values` overrides (both rank above the operator's context values). `publicUri` must be exactly `https://<host>`
+`Values` overrides (both rank above the operator's context values), **at any depth** (AB#11834): `ai.publicUri`,
+`mcp.ingress.tlsExtra[].hosts`, `services.<key>.publicUri` count as well as the top-level keys. `publicUri` must be exactly `https://<host>`
 (optionally a trailing slash), because the charts derive the Ingress host with `replace "https://" "" | trimSuffix "/"`.
 A bare host without a scheme (`accounting.example.com`: at least two labels, no path, port, userinfo, query or other
 scheme) is read as `https://<host>` for the check only - the charts render it as the same Ingress host - and goes
@@ -203,11 +204,26 @@ Also refused (AB#10485, fail closed):
 - a `hosts` item under `ingress` without a key that is exactly `host` (any case) set to a hostname: `{hostname: x}`,
   `{host: {}}`, `{host: []}` and `{host: [x]}` are refused, because a chart that reads `.host` or guards with
   `if .host` renders a host-less rule for them;
-- values that switch the Ingress on while no host source exists at all (no `Hostname` with `IngressEnabled`, no
-  `publicUri`, no ingress host): `ingress.enabled` in `ValuesYaml` with anything but a plain YAML false (`false`,
-  `no`, `off`, `n` in any case), `0` or null, or a `Values` override `ingress.enabled` with any value but a stored
-  boolean false (the operator writes text overrides quoted). The chart would render its default host or a host-less
+- values that switch an Ingress on while that section has no host of its own: `<section>.ingress.enabled`
+  (`ingress.enabled`, `ai.ingress.enabled`, ...) in `ValuesYaml` with anything but a plain false exactly as Helm's
+  YAML parser (go-yaml v2) spells it (`false`, `False`, `FALSE`, `no`, `No`, `NO`, `off`, `Off`, `OFF`, `n`, `N`),
+  `0` or null (`~`, `null`, `Null`, `NULL`, empty) - a case variant such as `fAlse` is a non-empty string, which a
+  chart takes as true - or a `Values` override `<section>.ingress.enabled` with any value but a stored boolean false
+  (the operator writes text overrides quoted), while neither `<section>.publicUri` nor a host under
+  `<section>.ingress` is set (for the top level also `Hostname` with `IngressEnabled`). A top-level host does not
+  count for `ai.ingress`: the chart renders `ai.publicUri`. The chart would render its default host or a host-less
   rule;
+- host sources the check does not read (AB#11834), in `ValuesYaml` at any depth and in `Values` paths:
+  `previewIngress` (octo-mesh-ai renders `<worker.tenants[].id>.<worker.previewIngress.domain>`), any host key in a
+  Tailscale section or named after it (`tailscale.hostname`, `tailscale.hostnamePattern`, `tailscaleHostname`), and
+  any other key whose name contains "host" or "domain" (`customHost`, `serviceDefaults.domain`, `domains`) holding a
+  value that may be a served host. Not refused: bools, numbers and nulls (`hostNetwork: false`, `hostPort: 8080`),
+  `hostAliases`, and cluster-internal names (a single label, an IP address, a name under `.svc`, `.cluster.local`,
+  `.local` or `.internal`, also as a URL or with a port), such as `database.host: mongo.octo.svc`;
+- a `tenants` list (`worker.tenants[]`) with an item whose `id` is not the deploying tenant, and a `Values` override
+  `...tenants[n].id` naming another tenant;
+- ingress-nginx `server-alias` and `*-snippet` keys at any depth (also under `worker.previewIngress.extraAnnotations`
+  or `podAnnotations`), and refused Traefik router keys in any `<section>.ingress` override path;
 - routes outside the ingress section, whose hosts the check does not read: a top-level `ValuesYaml` key or the first
   segment of a `Values` path among `extraObjects`, `extraManifests`, `extraDeploy`, `extraResources`,
   `extraTemplates`, `extraList`, `httpRoute(s)`, `grpcRoute(s)`, `tlsRoute(s)`, `tcpRoute(s)`, `gateway(s)`,
@@ -238,7 +254,7 @@ marks its own entity active on another tenant's host can block that tenant's nex
 (denial of service, not a takeover; reserved data hosts and shared adapter hosts are not affected). An application or
 pool deployed on an `adapter-<type>.<platform domain>` host before these hosts were reserved keeps its Ingress, but
 it is no longer routed by the activator and its next deploy is refused; move it to another host. **Not covered at all:** a chart that renders
-Ingress hosts from keys other than `publicUri` and `ingress.*host*`, in particular a chart from a Helm repository the
+Ingress hosts from keys other than `publicUri`, `ingress.*host*` and keys whose name contains "host" or "domain", in particular a chart from a Helm repository the
 tenant registered itself (`RepositoryUrl` comes from the tenant's own entity, no allow list). Such a chart can serve
 any host; this guard does not see it. The workload allow-list below keeps such a repository out once it runs
 in `Enforce`; the read-only list of shared hosts only finds such conflicts afterwards.

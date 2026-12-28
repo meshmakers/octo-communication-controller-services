@@ -214,17 +214,33 @@ internal static class WorkloadHostnameClaims
         }
 
         var setsTenantRouting = false;
-        var switchesIngressOn = false;
+
+        // Ingress sections switched on and sections that name a host, by the values path of the section's parent
+        // ("" = top level, "ai" for ai.ingress / ai.publicUri). A section switched on without a host of its own renders a
+        // host-less rule or a host of the chart (AB#10485, AB#11834). Paths compare ordinally: Helm keys are case-sensitive.
+        var switchedOn = new HashSet<string>(StringComparer.Ordinal);
+        var withHost = new HashSet<string>(StringComparer.Ordinal);
 
         if (workload.IngressEnabled && Resolve(workload.Hostname) is { } hostname)
         {
             raw.Add(hostname);
+            withHost.Add(string.Empty);
         }
 
         foreach (var valueOverride in workload.Values ?? Enumerable.Empty<RtValueOverrideRecord>())
         {
             var path = valueOverride.Path?.Trim() ?? string.Empty;
-            if (path.StartsWith("ingress", StringComparison.OrdinalIgnoreCase) && IsHostAddingAnnotation(path))
+            var storedValue = valueOverride.GetAttributeValueOrDefault(nameof(RtValueOverrideRecord.Value));
+
+            // server-alias, *-snippet and refused Traefik router keys at any depth (AB#11834: also under
+            // worker.previewIngress.extraAnnotations), not only under the top-level ingress section.
+            var unescapedPath = path.Replace("\\", string.Empty, StringComparison.Ordinal);
+            if (path.StartsWith("ingress", StringComparison.OrdinalIgnoreCase)
+                    ? IsHostAddingAnnotation(path)
+                    : IsServerConfigAnnotation(path) ||
+                      (unescapedPath.Contains(TraefikAnnotationPrefix, StringComparison.OrdinalIgnoreCase) &&
+                       IsRefusedTraefikRouterKey(unescapedPath)) ||
+                      (OverridePathShape.Of(path).IsIngress && IsHostAddingAnnotation(path)))
             {
                 Fail($"the value override '{path}' would add hosts or server configuration to the Ingress, which is not allowed");
                 continue;
@@ -232,23 +248,46 @@ internal static class WorkloadHostnameClaims
 
             // Routes outside the ingress section (extraObjects, httpRoute.hostnames, ...) are not read: refused
             // (AB#10485). Reading goes on, so the hosts this workload sets elsewhere still count as its claims.
-            if (IsRoutingOverridePath(path) ||
-                EmbedsRoutingObject(valueOverride.GetAttributeValueOrDefault(nameof(RtValueOverrideRecord.Value)) as string))
+            if (IsRoutingOverridePath(path) || EmbedsRoutingObject(storedValue as string))
             {
                 Fail($"the value override '{path}' can render routes whose hosts are not checked, which is not allowed");
                 continue;
             }
 
-            // ingress.enabled switches the Ingress on whatever IngressEnabled says; any value but a stored false counts
-            // as on (the operator writes text overrides quoted, and a chart takes "false" as true).
-            if (string.Equals(path, "ingress.enabled", StringComparison.OrdinalIgnoreCase) &&
-                valueOverride.GetAttributeValueOrDefault(nameof(RtValueOverrideRecord.Value)) is not false)
+            var shape = OverridePathShape.Of(path);
+            if (shape.RefusedHostKey is { } refusedKey)
             {
-                switchesIngressOn = true;
+                // Host sources the guard does not read (worker.previewIngress, *.tailscale.*, any other key holding a
+                // host): refused, fail closed (AB#11834). A bool or number is no host (hostNetwork: false).
+                var holdsHost = storedValue is not (bool or int or long or double or decimal) &&
+                                (storedValue is not string overrideText ||
+                                 (shape.AlwaysRefused ? !IsNonHostScalarText(overrideText) : MayBeServedHost(overrideText)));
+                if (holdsHost || (shape.AlwaysRefused &&
+                                  string.Equals(refusedKey, "previewIngress", StringComparison.OrdinalIgnoreCase)))
+                {
+                    Fail($"the value override '{path}' sets '{refusedKey}', a host the hostname check does not read, " +
+                         "which is not allowed");
+                }
+
+                continue;
             }
 
-            var isPublicUri = string.Equals(path, "publicUri", StringComparison.OrdinalIgnoreCase);
-            var isIngress = path.StartsWith("ingress", StringComparison.OrdinalIgnoreCase);
+            if (shape.IsTenantListId && !string.Equals((storedValue as string)?.Trim(), tenantId,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                Fail($"the value override '{path}' names another tenant, which is not allowed");
+                continue;
+            }
+
+            // <section>.ingress.enabled switches that Ingress on whatever IngressEnabled says; any value but a stored
+            // false counts as on (the operator writes text overrides quoted, and a chart takes "false" as true).
+            if (shape.IsIngressEnabled && storedValue is not false)
+            {
+                switchedOn.Add(shape.SectionPrefix);
+            }
+
+            var isPublicUri = shape.IsPublicUri;
+            var isIngress = shape.IsIngress;
             var lastSegment = LastPathSegment(path);
             var isIngressHost = isIngress && lastSegment.Contains("host", StringComparison.OrdinalIgnoreCase);
             if ((isIngress && lastSegment.Contains("path", StringComparison.OrdinalIgnoreCase)) ||
@@ -297,6 +336,7 @@ internal static class WorkloadHostnameClaims
                 continue;
             }
 
+            withHost.Add(shape.SectionPrefix);
             if (!isPublicUri)
             {
                 raw.Add(value);
@@ -312,7 +352,7 @@ internal static class WorkloadHostnameClaims
             }
             else
             {
-                Fail($"the value override 'publicUri' must be https://<host> or a bare <host>, not '{value}'");
+                Fail($"the value override '{path}' must be https://<host> or a bare <host>, not '{value}'");
             }
         }
 
@@ -362,57 +402,28 @@ internal static class WorkloadHostnameClaims
                         Fail(routingReason);
                     }
 
-                    if (document.RootNode is not YamlMappingNode root)
+                    if (document.RootNode is YamlMappingNode root)
                     {
-                        continue;
+                        foreach (var (keyNode, valueNode) in root.Children)
+                        {
+                            var key = (keyNode as YamlScalarNode)?.Value ?? string.Empty;
+                            if (string.Equals(key, "tenantId", StringComparison.OrdinalIgnoreCase) ||
+                                (string.Equals(key, "ingress", StringComparison.OrdinalIgnoreCase) &&
+                                 SetsIngressPath(valueNode, 0)))
+                            {
+                                setsTenantRouting = true;
+                            }
+                        }
                     }
 
-                    foreach (var (keyNode, valueNode) in root.Children)
+                    // Every publicUri and ingress section at any depth (ai.publicUri, mcp.ingress,
+                    // services.<key>.publicUri), refused host sources the guard does not read and every other key that
+                    // holds a host (AB#11834). Reading goes on after a refusal, so the hosts still count as claims.
+                    var walk = new ValuesWalk(tenantId, raw, schemeLess, switchedOn, withHost);
+                    walk.Walk(document.RootNode, string.Empty, 0);
+                    if (walk.Error is { } walkError)
                     {
-                        var key = (keyNode as YamlScalarNode)?.Value ?? string.Empty;
-                        if (string.Equals(key, "ingress", StringComparison.OrdinalIgnoreCase) &&
-                            valueNode is YamlMappingNode ingressSection &&
-                            ingressSection.Children.Any(c =>
-                                string.Equals((c.Key as YamlScalarNode)?.Value?.Trim(), "enabled",
-                                    StringComparison.OrdinalIgnoreCase) && SwitchesIngressOn(c.Value)))
-                        {
-                            switchesIngressOn = true;
-                        }
-                        if (string.Equals(key, "tenantId", StringComparison.OrdinalIgnoreCase) ||
-                            (string.Equals(key, "ingress", StringComparison.OrdinalIgnoreCase) &&
-                             SetsIngressPath(valueNode, 0)))
-                        {
-                            setsTenantRouting = true;
-                        }
-
-                        if (string.Equals(key, "publicUri", StringComparison.OrdinalIgnoreCase) &&
-                            valueNode is YamlScalarNode { Value: { } uri })
-                        {
-                            if (string.IsNullOrWhiteSpace(uri) || IsYamlNullSpelling(uri))
-                            {
-                                Fail("its ValuesYaml sets an empty publicUri, which would route every host");
-                            }
-                            else if (HostOfPublicUri(uri) is { } publicHost)
-                            {
-                                raw.Add(publicHost);
-                            }
-                            else if (HostOfSchemeLessPublicUri(uri) is { } bareHost)
-                            {
-                                raw.Add(bareHost);
-                                schemeLess.Add(uri);
-                            }
-                            else
-                            {
-                                Fail($"its ValuesYaml publicUri must be https://<host> or a bare <host>, not '{uri}'");
-                            }
-                        }
-                        else if (string.Equals(key, "ingress", StringComparison.OrdinalIgnoreCase))
-                        {
-                            if (CollectIngressHosts(valueNode, null, raw, 0) is { } ingressError)
-                            {
-                                Fail(ingressError);
-                            }
-                        }
+                        Fail(walkError);
                     }
                 }
             }
@@ -426,9 +437,12 @@ internal static class WorkloadHostnameClaims
         // The values switch the Ingress on, but nothing names a host (no Hostname with IngressEnabled, no publicUri, no
         // ingress host): the chart renders its own default host or a host-less rule, which Traefik serves for every
         // host (AB#10485, review app on d163f7c1).
-        if (switchesIngressOn && !raw.Any(h => !string.IsNullOrWhiteSpace(h)))
+        // Per section: ai.ingress.enabled needs ai.publicUri or a host under ai.ingress, a top-level publicUri does not
+        // count for it (AB#11834).
+        foreach (var section in switchedOn.Where(s => !withHost.Contains(s)).Order(StringComparer.Ordinal))
         {
-            Fail("its values switch the Ingress on (ingress.enabled) without any host, which would route every host " +
+            var name = section.Length == 0 ? "ingress.enabled" : $"{section}.ingress.enabled";
+            Fail($"its values switch the Ingress on ({name}) without any host, which would route every host " +
                  "or a host of the chart");
         }
 
@@ -622,12 +636,19 @@ internal static class WorkloadHostnameClaims
     ///     any <c>*-snippet</c>, and every Traefik router key outside <see cref="AllowedTraefikRouterKeys" />. A host
     ///     there would bypass the check.
     /// </summary>
-    internal static bool IsHostAddingAnnotation(string key)
+    internal static bool IsHostAddingAnnotation(string key) =>
+        IsServerConfigAnnotation(key) ||
+        IsRefusedTraefikRouterKey(key.Replace("\\", string.Empty, StringComparison.Ordinal));
+
+    /// <summary>
+    ///     True for an ingress-nginx key that adds hosts or server configuration (<c>server-alias</c>, any
+    ///     <c>*-snippet</c>); refused at any depth of the values, wherever a chart takes annotations from (AB#11834).
+    /// </summary>
+    internal static bool IsServerConfigAnnotation(string key)
     {
         var normalized = key.Replace("\\", string.Empty, StringComparison.Ordinal);
         return normalized.Contains("server-alias", StringComparison.OrdinalIgnoreCase) ||
-               normalized.Contains("snippet", StringComparison.OrdinalIgnoreCase) ||
-               IsRefusedTraefikRouterKey(normalized);
+               normalized.Contains("snippet", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -822,9 +843,24 @@ internal static class WorkloadHostnameClaims
     }
 
     /// <summary>
+    ///     The plain YAML spellings Helm's values parser (go-yaml v2, YAML 1.1) reads as false; compared ordinally, so
+    ///     <c>fAlse</c> or <c>nO</c> is a non-empty string, which a chart's <c>if</c> takes as true (AB#10485).
+    /// </summary>
+    internal static readonly string[] HelmFalseSpellings =
+        ["n", "N", "no", "No", "NO", "false", "False", "FALSE", "off", "Off", "OFF"];
+
+    /// <summary>The plain YAML spellings go-yaml v2 reads as true.</summary>
+    internal static readonly string[] HelmTrueSpellings =
+        ["y", "Y", "yes", "Yes", "YES", "true", "True", "TRUE", "on", "On", "ON"];
+
+    /// <summary>The plain YAML spellings go-yaml v2 reads as null (besides the empty value).</summary>
+    internal static readonly string[] HelmNullSpellings = ["~", "null", "Null", "NULL"];
+
+    /// <summary>
     ///     True when an <c>ingress.enabled</c> value switches the Ingress on as Helm reads it: everything except a plain
-    ///     (unquoted) YAML 1.1 false (<c>false</c>, <c>no</c>, <c>off</c>, <c>n</c> in any case), <c>0</c> or a null. A
-    ///     quoted "false" is a non-empty string, which a chart's <c>if</c> takes as true (fails closed, AB#10485).
+    ///     (unquoted) false exactly as go-yaml v2 spells it (<see cref="HelmFalseSpellings" />), <c>0</c> or a null
+    ///     (empty, <see cref="HelmNullSpellings" />). A quoted "false" or a case variant such as <c>fAlse</c> is a
+    ///     non-empty string, which a chart's <c>if</c> takes as true (fails closed, AB#10485).
     /// </summary>
     internal static bool SwitchesIngressOn(YamlNode node)
     {
@@ -839,8 +875,316 @@ internal static class WorkloadHostnameClaims
             return value.Length > 0;
         }
 
-        return !(value.Length == 0 || IsYamlNullSpelling(value) || value == "0" ||
-                 new[] { "false", "no", "off", "n" }.Any(f => string.Equals(f, value, StringComparison.OrdinalIgnoreCase)));
+        return !(value.Length == 0 || value == "0" || HelmNullSpellings.Contains(value, StringComparer.Ordinal) ||
+                 HelmFalseSpellings.Contains(value, StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    ///     True for a value that is no host as Helm reads it: empty, a go-yaml v2 bool or null spelling, or a number
+    ///     (<c>hostNetwork: false</c>, <c>hostPort: 8080</c>). Everything else may name a host.
+    /// </summary>
+    internal static bool IsNonHostScalarText(string? value)
+    {
+        var text = value?.Trim() ?? string.Empty;
+        return text.Length == 0 || HelmFalseSpellings.Contains(text, StringComparer.Ordinal) ||
+               HelmTrueSpellings.Contains(text, StringComparer.Ordinal) ||
+               HelmNullSpellings.Contains(text, StringComparer.Ordinal) ||
+               double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out _);
+    }
+
+    /// <summary>
+    ///     True for a values key that may hold a host the guard does not read (AB#11834): a name containing "host" or
+    ///     "domain" (<c>hostname</c>, <c>tailscale.hostnamePattern</c>, <c>tailscaleHostname</c>,
+    ///     <c>previewIngress.domain</c>, <c>serviceDefaults.domain</c>) or <c>previewIngress</c> itself. The recognised
+    ///     host keys (<c>publicUri</c>, the keys under an <c>ingress</c> section) are read before this applies;
+    ///     <c>hostAliases</c> (pod /etc/hosts entries) is no route.
+    /// </summary>
+    internal static bool IsUnreadHostKey(string key)
+    {
+        var name = key.Replace("\\", string.Empty, StringComparison.Ordinal).Trim();
+        if (string.Equals(name, "hostAliases", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return string.Equals(name, "previewIngress", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("host", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("domain", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    ///     True for an unread host key that is refused whatever host it holds (AB#11834): <c>previewIngress</c> (the
+    ///     chart renders <c>&lt;tenants[].id&gt;.&lt;domain&gt;</c>) and every host key in a Tailscale section or named
+    ///     after it (<c>tailscale.hostname</c>, <c>tailscale.hostnamePattern</c>, <c>tailscaleHostname</c>): Tailscale
+    ///     names are single labels, so the public-host test of <see cref="MayBeServedHost" /> would not see them.
+    /// </summary>
+    internal static bool IsAlwaysRefusedHostKey(string key, bool inTailscale)
+    {
+        var name = key.Replace("\\", string.Empty, StringComparison.Ordinal).Trim();
+        return string.Equals(name, "previewIngress", StringComparison.OrdinalIgnoreCase) ||
+               (IsUnreadHostKey(name) && (inTailscale || name.Contains("tailscale", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    /// <summary>
+    ///     True when a value under an unread host key may name a host an Ingress serves: not a bool, null or number
+    ///     (<see cref="IsNonHostScalarText" />), and not a cluster-internal name (a single label, an IP address, or a
+    ///     name under <c>.svc</c>, <c>.cluster.local</c>, <c>.local</c> or <c>.internal</c>, also as the host of a URL or
+    ///     with a port), such as <c>database.host: mongo.octo.svc</c>. Everything else counts (fails closed).
+    /// </summary>
+    internal static bool MayBeServedHost(string? value)
+    {
+        if (IsNonHostScalarText(value))
+        {
+            return false;
+        }
+
+        var host = value!.Trim();
+        var scheme = host.IndexOf("://", StringComparison.Ordinal);
+        if (scheme >= 0)
+        {
+            host = host[(scheme + 3)..];
+        }
+
+        var end = host.IndexOfAny(['/', '?', '#']);
+        if (end >= 0)
+        {
+            host = host[..end];
+        }
+
+        if (System.Net.IPAddress.TryParse(host.Trim('[', ']'), out _))
+        {
+            return false;
+        }
+
+        var colon = host.LastIndexOf(':');
+        if (colon >= 0 && host[(colon + 1)..].All(char.IsAsciiDigit))
+        {
+            host = host[..colon];
+        }
+
+        host = host.TrimEnd('.').ToLowerInvariant();
+        if (host.Length == 0 || System.Net.IPAddress.TryParse(host, out _))
+        {
+            return false;
+        }
+
+        return host.Contains('.') &&
+               !new[] { ".svc", ".cluster.local", ".local", ".internal" }.Any(s =>
+                   host.EndsWith(s, StringComparison.Ordinal));
+    }
+
+    /// <summary>The name of a values path segment without its index (<c>hosts[0]</c> is <c>hosts</c>).</summary>
+    private static string SegmentName(string segment)
+    {
+        var text = segment.Replace("\\", string.Empty, StringComparison.Ordinal).Trim();
+        var bracket = text.IndexOf('[');
+        return (bracket >= 0 ? text[..bracket] : text).Trim();
+    }
+
+    /// <summary>What a <c>Values</c> override path addresses, split the way the operator splits it (on every dot).</summary>
+    private sealed record OverridePathShape(bool IsIngress, bool IsIngressEnabled, bool IsPublicUri,
+        bool IsTenantListId, string SectionPrefix, string? RefusedHostKey, bool AlwaysRefused)
+    {
+        internal static OverridePathShape Of(string path)
+        {
+            var segments = path.Split('.');
+            var names = segments.Select(SegmentName).ToArray();
+            var ingressIndex = Array.FindIndex(names, n => string.Equals(n, "ingress", StringComparison.OrdinalIgnoreCase));
+            if (ingressIndex < 0 && names[0].StartsWith("ingress", StringComparison.OrdinalIgnoreCase))
+            {
+                ingressIndex = 0;
+            }
+
+            var isIngress = ingressIndex >= 0;
+            var isPublicUri = !isIngress &&
+                              string.Equals(names[^1], "publicUri", StringComparison.OrdinalIgnoreCase);
+            var sectionEnd = isIngress ? ingressIndex : isPublicUri ? names.Length - 1 : names.Length;
+            var prefix = string.Join('.', segments[..sectionEnd].Select(s => s.Trim()));
+            var isEnabled = isIngress && names.Length == ingressIndex + 2 &&
+                            string.Equals(names[^1], "enabled", StringComparison.OrdinalIgnoreCase);
+            var isTenantListId = names.Length >= 2 &&
+                                 string.Equals(names[^1], "id", StringComparison.OrdinalIgnoreCase) &&
+                                 string.Equals(names[^2], "tenants", StringComparison.OrdinalIgnoreCase) &&
+                                 segments[^2].Contains('[');
+
+            string? refused = null;
+            var always = false;
+            if (!names.Any(n => string.Equals(n, "hostAliases", StringComparison.OrdinalIgnoreCase)))
+            {
+                for (var i = 0; i < sectionEnd && refused == null; i++)
+                {
+                    if (!IsUnreadHostKey(names[i]))
+                    {
+                        continue;
+                    }
+
+                    refused = names[i];
+                    always = IsAlwaysRefusedHostKey(names[i], names[..i].Any(n =>
+                        n.Contains("tailscale", StringComparison.OrdinalIgnoreCase)));
+                }
+            }
+
+            return new OverridePathShape(isIngress, isEnabled, isPublicUri, isTenantListId, prefix, refused, always);
+        }
+    }
+
+    /// <summary>
+    ///     Reads a ValuesYaml document for the hosts it sets, at any depth (AB#11834): every <c>publicUri</c> and every
+    ///     <c>ingress</c> section, with the values path of its parent as the section; refuses host sources the guard does
+    ///     not read (<see cref="IsUnreadHostKey" />), a <c>tenants</c> list naming another tenant and ingress-nginx
+    ///     server configuration keys anywhere. It keeps reading after a refusal, so the hosts still count as claims.
+    /// </summary>
+    private sealed class ValuesWalk(string tenantId, List<string> hosts, List<string> schemeLess,
+        HashSet<string> switchedOn, HashSet<string> withHost)
+    {
+        internal string? Error { get; private set; }
+
+        private void Fail(string reason) => Error ??= reason;
+
+        private static string Child(string prefix, string key) => prefix.Length == 0 ? key : $"{prefix}.{key}";
+
+        internal void Walk(YamlNode node, string prefix, int depth, bool inTailscale = false)
+        {
+            if (depth > MaxValuesYamlDepth)
+            {
+                Fail("its ValuesYaml is nested too deeply to read the hosts it sets");
+                return;
+            }
+
+            switch (node)
+            {
+                case YamlMappingNode mapping:
+                    foreach (var (keyNode, valueNode) in mapping.Children)
+                    {
+                        var key = (keyNode as YamlScalarNode)?.Value ?? string.Empty;
+                        ReadKey(key.Trim(), valueNode, prefix, depth, inTailscale);
+                    }
+
+                    break;
+                case YamlSequenceNode sequence:
+                    for (var i = 0; i < sequence.Children.Count; i++)
+                    {
+                        Walk(sequence.Children[i], $"{prefix}[{i}]", depth + 1, inTailscale);
+                    }
+
+                    break;
+            }
+        }
+
+        private void ReadKey(string key, YamlNode value, string prefix, int depth, bool inTailscale)
+        {
+            var path = Child(prefix, key);
+            if (IsServerConfigAnnotation(key))
+            {
+                Fail($"its ValuesYaml sets '{path}', which would add hosts or server configuration to an Ingress");
+                return;
+            }
+
+            if (string.Equals(key, "hostAliases", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            if (string.Equals(key, "publicUri", StringComparison.OrdinalIgnoreCase))
+            {
+                ReadPublicUri(value, prefix, path);
+                return;
+            }
+
+            if (string.Equals(key, "ingress", StringComparison.OrdinalIgnoreCase) && value is YamlMappingNode section)
+            {
+                if (section.Children.Any(c =>
+                        string.Equals((c.Key as YamlScalarNode)?.Value?.Trim(), "enabled",
+                            StringComparison.OrdinalIgnoreCase) && SwitchesIngressOn(c.Value)))
+                {
+                    switchedOn.Add(prefix);
+                }
+
+                var before = hosts.Count;
+                if (CollectIngressHosts(section, null, hosts, 0) is { } ingressError)
+                {
+                    Fail(prefix.Length == 0 ? ingressError : $"{ingressError} (in {path})");
+                }
+
+                if (hosts.Count > before)
+                {
+                    withHost.Add(prefix);
+                }
+
+                return;
+            }
+
+            if (IsUnreadHostKey(key) && HoldsValue(value, IsAlwaysRefusedHostKey(key, inTailscale)))
+            {
+                Fail($"its ValuesYaml sets '{path}', a host the hostname check does not read, which is not allowed");
+                return;
+            }
+
+            if (string.Equals(key, "tenants", StringComparison.OrdinalIgnoreCase) && value is YamlSequenceNode tenants)
+            {
+                foreach (var item in tenants.Children.OfType<YamlMappingNode>())
+                {
+                    var id = item.Children.FirstOrDefault(c =>
+                        string.Equals((c.Key as YamlScalarNode)?.Value?.Trim(), "id", StringComparison.OrdinalIgnoreCase)).Value;
+                    if (id is not YamlScalarNode { Value: { } text } ||
+                        !string.Equals(text.Trim(), tenantId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        Fail($"its ValuesYaml '{path}' names another tenant or none, which is not allowed");
+                    }
+                }
+            }
+
+            Walk(value, path, depth + 1,
+                inTailscale || key.Contains("tailscale", StringComparison.OrdinalIgnoreCase));
+        }
+
+        private void ReadPublicUri(YamlNode value, string prefix, string path)
+        {
+            if (value is not YamlScalarNode { Value: var uri })
+            {
+                Fail($"its ValuesYaml {path} must be https://<host> or a bare <host>");
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(uri) || IsYamlNullSpelling(uri))
+            {
+                Fail($"its ValuesYaml sets an empty {path}, which would route every host");
+            }
+            else if (HostOfPublicUri(uri) is { } publicHost)
+            {
+                hosts.Add(publicHost);
+                withHost.Add(prefix);
+            }
+            else if (HostOfSchemeLessPublicUri(uri) is { } bareHost)
+            {
+                hosts.Add(bareHost);
+                schemeLess.Add(uri);
+                withHost.Add(prefix);
+            }
+            else
+            {
+                Fail($"its ValuesYaml {path} must be https://<host> or a bare <host>, not '{uri}'");
+            }
+        }
+
+        /// <summary>
+        ///     True when a value under an unread host key may name a host: with <paramref name="always" /> anything but an
+        ///     empty, bool, null or number value (and <c>previewIngress</c> whenever it is not empty), otherwise a value
+        ///     <see cref="MayBeServedHost" /> takes for a host, at any depth below the key.
+        /// </summary>
+        private static bool HoldsValue(YamlNode value, bool always) => value switch
+        {
+            YamlScalarNode scalar when scalar.Style != ScalarStyle.Plain =>
+                always ? !string.IsNullOrWhiteSpace(scalar.Value) : MayBeServedHost(scalar.Value),
+            YamlScalarNode scalar => always ? !IsNonHostScalarText(scalar.Value) : MayBeServedHost(scalar.Value),
+            YamlMappingNode mapping => always
+                ? mapping.Children.Count > 0
+                : mapping.Children.Any(c => HoldsValue(c.Value, false)),
+            YamlSequenceNode sequence => always
+                ? sequence.Children.Count > 0
+                : sequence.Children.Any(c => HoldsValue(c, false)),
+            _ => true
+        };
     }
 
     /// <summary>
