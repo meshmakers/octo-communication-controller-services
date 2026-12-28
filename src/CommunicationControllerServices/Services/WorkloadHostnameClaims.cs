@@ -320,6 +320,14 @@ internal static class WorkloadHostnameClaims
                         continue;
                     }
 
+                    // Helm decodes tagged nodes (a !!binary key or host becomes its decoded text), this reader keeps
+                    // the raw text, so any explicit tag fails closed (AB#10485). The hosts the document sets are still
+                    // read (as written) and keep counting as this workload's claims for other tenants' checks.
+                    if (UsesExplicitYamlTag(document.RootNode, 0))
+                    {
+                        Fail("its ValuesYaml uses explicit YAML tags, so the hosts it sets are not read safely");
+                    }
+
                     // Refuse the workload, but keep reading its hosts: another tenant's active workload with such a key
                     // must keep its claims (AB#10485, Tyr finding 1 on ce4fa2b0).
                     if (FindRefusedTraefikRouterKey(document.RootNode, 0) is { } routerKey)
@@ -693,6 +701,27 @@ internal static class WorkloadHostnameClaims
                host.Any(char.IsWhiteSpace) || !host.TrimEnd('.').Contains('.')
             ? null
             : host;
+    }
+
+    /// <summary>
+    ///     True when any node carries an explicit YAML tag (<c>!!binary</c>, <c>!!str</c>, <c>!</c>, a custom or
+    ///     <c>%TAG</c> handle): Helm resolves tags, this reader would read the raw text (AB#10485). Fails closed past
+    ///     64 levels.
+    /// </summary>
+    internal static bool UsesExplicitYamlTag(YamlNode node, int depth)
+    {
+        if (depth > 64 || !node.Tag.IsEmpty)
+        {
+            return true;
+        }
+
+        return node switch
+        {
+            YamlMappingNode mapping => mapping.Children.Any(child =>
+                UsesExplicitYamlTag(child.Key, depth + 1) || UsesExplicitYamlTag(child.Value, depth + 1)),
+            YamlSequenceNode sequence => sequence.Children.Any(child => UsesExplicitYamlTag(child, depth + 1)),
+            _ => false
+        };
     }
 
     internal static bool UsesAnchorsOrMergeKeys(YamlNode node, int depth)

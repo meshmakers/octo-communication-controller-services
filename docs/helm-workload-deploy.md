@@ -168,7 +168,9 @@ Hostnames are compared normalised (trimmed, no trailing dot, IDN as punycode, lo
   nothing, and the first tenant to deploy a free host keeps it;
 - a host does not normalise, `publicUri` is neither `https://<host>` nor a bare host, a host-bearing override is secret, or the
   `ValuesYaml` cannot be read or uses anchors, aliases or merge keys (Helm resolves them, this reader would not), or
-  its `ingress` section is nested deeper than the reader follows;
+  any explicit YAML tag (`!!binary`, `!!str`, `!`, a custom or `%TAG` handle: Helm decodes a `!!binary` key or host,
+  this reader would read the base64 text; AB#10485, AB#11833), or its `ingress` section is nested deeper than the
+  reader follows;
 - an ingress annotation would add hosts or server configuration (`server-alias`, any `*-snippet`), in `Values` or
   `ValuesYaml`;
 - a Traefik router annotation (`traefik.ingress.kubernetes.io/router.*`) is not one of `router.entrypoints`,

@@ -530,6 +530,46 @@ internal class WorkloadHostnameClaimGuardTests
         await Assert.That(check.Refusal!).Contains("empty public host");
     }
 
+    // Ariadne on 8fac8d8d: Helm decodes a YAML tag (a !!binary key or host becomes its decoded text) while the guard
+    // read the raw base64, so a router.priority key and a foreign host both rendered. Every explicit tag fails closed.
+    [Test]
+    // Ariadne's two repros (comment 6798425 on AB#10485), verbatim forms.
+    [Arguments("ingress:\n  annotations:\n    ? !!binary dHJhZWZpay5pbmdyZXNzLmt1YmVybmV0ZXMuaW8vcm91dGVyLnByaW9yaXR5\n" +
+               "    : \"99999\"\n")]
+    [Arguments("ingress:\n  hosts:\n    - host: !!binary dmljdGltLmV4YW1wbGUuY29t\n      paths:\n        - path: /\n")]
+    [Arguments("ingress:\n  hosts:\n    - host: !!binary c2hvcC5leGFtcGxlLnRlc3Q=\n")]
+    [Arguments("ingress:\n  hosts:\n    - host: !!binary ZGF0YS1hY21lLnByb2QtMS5vY3RvLW1lc2guY29t\n")]
+    [Arguments("publicUri: !!binary aHR0cHM6Ly9zaG9wLmV4YW1wbGUudGVzdA==\n")]
+    [Arguments("ingress:\n  hosts:\n    - host: !!str shop.example.test\n")]
+    [Arguments("ingress:\n  hosts:\n    - host: ! shop.example.test\n")]
+    [Arguments("ingress:\n  hosts:\n    - host: !custom shop.example.test\n")]
+    [Arguments("%TAG !e! tag:example.com,2000:\n---\ningress:\n  hosts:\n    - host: !e!host shop.example.test\n")]
+    [Arguments("ingress: !!map\n  hosts:\n    - host: beta-app.example.test\n")]
+    [Arguments("podAnnotations:\n  !!str traefik.ingress.kubernetes.io/router.priority: \"10\"\n")]
+    public async Task ExplicitYamlTag_InValuesYaml_FailsClosed(string valuesYaml)
+    {
+        // acme serves shop.example.test, so a decoded foreign host would also be a conflict.
+        Workloads("acme", App("shop.example.test"));
+        var app = App("beta-app.example.test");
+        app.ValuesYaml = valuesYaml;
+
+        var check = await Check("beta", app);
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("explicit YAML tags");
+    }
+
+    [Test]
+    public async Task ExplicitYamlTag_Check_PassesUntaggedValues()
+    {
+        // No over-blocking: quoted, plain and block scalars carry no tag.
+        var app = App("beta-app.example.test");
+        app.ValuesYaml = "ingress:\n  annotations:\n    traefik.ingress.kubernetes.io/router.tls: \"true\"\n" +
+                         "  hosts:\n    - host: 'beta-app.example.test'\n      paths:\n        - path: /\n" +
+                         "note: |\n  some text\n";
+
+        await Assert.That((await Check("beta", app)).Refusal).IsNull();
+    }
+
     // T18-T20 (AB#10305 cases) through the AB#10485 channels: a reserved data host, a variant spelling and a
     // reconcile after a conflict stay refused when the host comes from ValuesYaml next to allowlisted Traefik keys.
     [Test]
