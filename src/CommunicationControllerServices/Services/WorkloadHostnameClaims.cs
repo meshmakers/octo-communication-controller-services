@@ -26,8 +26,10 @@ internal sealed record HostnameClaim(string TenantId, OctoObjectId WorkloadRtId,
 ///     host the /&lt;tenantId&gt; path tells the tenants apart, so a workload there must not set either.</param>
 /// <param name="SchemeLessPublicUris">The <c>publicUri</c> values written as a bare host without a scheme: read as
 ///     <c>https://&lt;host&gt;</c> for the check only, the value handed to Helm stays as written.</param>
+/// <param name="SharedAppValueHosts">Energy app hosts (<c>energy</c>, <c>energy-*</c> under a platform domain) a value
+///     names without claiming them: allowed by value only while no workload of another tenant serves them.</param>
 internal sealed record WorkloadHosts(IReadOnlyList<string> Hosts, string? Error, bool SetsTenantRouting = false,
-    IReadOnlyList<string>? SchemeLessPublicUris = null);
+    IReadOnlyList<string>? SchemeLessPublicUris = null, IReadOnlyList<string>? SharedAppValueHosts = null);
 
 /// <summary>
 ///     The rules that decide which tenant may serve a public hostname.
@@ -193,6 +195,7 @@ internal static class WorkloadHostnameClaims
         var raw = new List<string>();
         var schemeLess = new List<string>();
         var valueHosts = new List<(string Path, string Host)>();
+        var secretValuePaths = new HashSet<string>(StringComparer.Ordinal);
         string? error = null;
 
         void Fail(string reason) => error ??= reason;
@@ -232,6 +235,14 @@ internal static class WorkloadHostnameClaims
         {
             var path = valueOverride.Path?.Trim() ?? string.Empty;
             var storedValue = valueOverride.GetAttributeValueOrDefault(nameof(RtValueOverrideRecord.Value));
+
+            // A key the guard reads spelt another way than the chart reads it (Host, " host", Id), a merge key or hosts in
+            // mapping form: refused, fail closed (AB#11834, review app on fbcdb0fb). Reading goes on, so the hosts this
+            // override sets still count as claims.
+            if (MisspeltOverridePath(path) is { } spellingReason)
+            {
+                Fail($"the value override '{path}' {spellingReason}");
+            }
 
             // server-alias, *-snippet and refused Traefik router keys at any depth (AB#11834: also under
             // worker.previewIngress.extraAnnotations), not only under the top-level ingress section.
@@ -339,10 +350,16 @@ internal static class WorkloadHostnameClaims
             {
                 // Value detection (AB#11834, frozen case 4): any other text value that names a public host or URL is
                 // refused below unless the workload claims that host itself or it is a shared platform host. Secret
-                // values are not read; the keys of the ingress section are read above.
-                if (!isIngress && !valueOverride.IsSecret && storedValue is string overrideValue &&
+                // values are read too, their refusal does not quote the value (review app on fbcdb0fb, T38); the keys
+                // of the ingress section are read above.
+                if (!isIngress && storedValue is string overrideValue &&
                     !path.Split('.').Select(SegmentName).Any(IsValueSafeKey))
                 {
+                    if (valueOverride.IsSecret)
+                    {
+                        secretValuePaths.Add(path);
+                    }
+
                     var detected = resolver.TryResolve(overrideValue, context, out var resolvedValue, out _)
                         ? resolvedValue
                         : overrideValue;
@@ -448,6 +465,15 @@ internal static class WorkloadHostnameClaims
                         Fail("its ValuesYaml uses explicit YAML tags, so the hosts it sets are not read safely");
                     }
 
+                    // Helm keys are case-sensitive: a key the guard reads spelt another way (Host, " host", Id,
+                    // PublicUri) or two keys that differ only in case or blanks ({Id: own, id: acme}) leave the value
+                    // the chart reads unknown, so they fail closed (AB#11834, review app on fbcdb0fb). The keys are
+                    // still read case-insensitively below, so their hosts keep counting as claims.
+                    if (FindMisspeltKey(document.RootNode, 0) is { } spellingReason)
+                    {
+                        Fail(spellingReason);
+                    }
+
                     // Refuse the workload, but keep reading its hosts: another tenant's active workload with such a key
                     // must keep its claims (AB#10485, Tyr finding 1 on ce4fa2b0).
                     if (FindRefusedTraefikRouterKey(document.RootNode, 0) is { } routerKey)
@@ -528,16 +554,31 @@ internal static class WorkloadHostnameClaims
         // platform host every tenant's apps call (IsSharedValueHost).
         var platformDomains = PlatformDomains(resolver);
         var serviceHosts = valueHosts.Count > 0 ? PlatformServiceHosts(resolver) : [];
+        var sharedAppValueHosts = new List<string>();
         foreach (var (valuePath, valueHost) in valueHosts)
         {
-            if (!hosts.Contains(valueHost) && !IsSharedValueHost(valueHost, tenantId, platformDomains, serviceHosts))
+            if (hosts.Contains(valueHost))
             {
-                Fail($"its values set '{valuePath}' to the public host '{valueHost}', a host the hostname check does " +
-                     "not read, which is not allowed");
+                continue;
+            }
+
+            if (!IsSharedValueHost(valueHost, tenantId, platformDomains, serviceHosts))
+            {
+                // Never quote a secret value in the refusal (T38).
+                Fail(secretValuePaths.Contains(valuePath)
+                    ? $"its values set the secret '{valuePath}' to a public host the hostname check does not read, " +
+                      "which is not allowed"
+                    : $"its values set '{valuePath}' to the public host '{valueHost}', a host the hostname check does " +
+                      "not read, which is not allowed");
+            }
+            else if (IsEnergyAppHost(valueHost, platformDomains) && !sharedAppValueHosts.Contains(valueHost))
+            {
+                // Allowed by value only while no other tenant serves it (T37, checked by the guard).
+                sharedAppValueHosts.Add(valueHost);
             }
         }
 
-        return new WorkloadHosts(hosts, error, setsTenantRouting, schemeLess);
+        return new WorkloadHosts(hosts, error, setsTenantRouting, schemeLess, sharedAppValueHosts);
     }
 
     /// <summary>Longest ValuesYaml the guard reads (the guard parses every tenant's stored values at each deploy).</summary>
@@ -742,6 +783,23 @@ internal static class WorkloadHostnameClaims
         string? firstError = null;
         switch (node)
         {
+            // hosts in mapping form (hosts: {shop.example.test: {paths: [/]}}): a chart's range reads .host of every
+            // value, which is nil, and renders a host-less rule (review app on fbcdb0fb). The key hosts still count as
+            // claims below.
+            case YamlMappingNode hostsMap when string.Equals(key, "hosts", StringComparison.OrdinalIgnoreCase):
+                firstError = "its ValuesYaml ingress section lists hosts as a mapping, which a chart renders as " +
+                             "hosts items without a 'host', which would route every host";
+                foreach (var (childKey, childValue) in hostsMap.Children)
+                {
+                    if ((childKey as YamlScalarNode)?.Value is { } name && HostOfKey(name, string.Empty) is { } mapHost)
+                    {
+                        hosts.Add(mapHost);
+                    }
+
+                    CollectIngressHosts(childValue, (childKey as YamlScalarNode)?.Value, hosts, depth + 1);
+                }
+
+                break;
             case YamlScalarNode scalar when key != null && key.Contains("host", StringComparison.OrdinalIgnoreCase):
                 // Fail closed on an empty host (AB#10485): it renders a host-less rule, which Traefik serves for every
                 // host.
@@ -790,7 +848,9 @@ internal static class WorkloadHostnameClaims
                                        "hostname, which would route every host";
                     }
 
-                    if (CollectIngressHosts(child, key, hosts, depth + 1) is { } error)
+                    // A hosts item (a mapping in the list) is no hosts mapping: its own keys are read by name.
+                    if (CollectIngressHosts(child, child is YamlMappingNode ? null : key, hosts, depth + 1) is
+                        { } error)
                     {
                         firstError ??= error;
                     }
@@ -803,12 +863,13 @@ internal static class WorkloadHostnameClaims
     }
 
     /// <summary>
-    ///     True when a <c>hosts</c> item has a key that is exactly <c>host</c> (case-insensitive) set to a scalar that is
-    ///     neither empty nor a YAML null spelling (AB#10485).
+    ///     True when a <c>hosts</c> item has a key that is exactly <c>host</c> (ordinal, untrimmed: Helm keys are
+    ///     case-sensitive, a chart reading <c>.host</c> gets nil for <c>Host</c>) set to a scalar that is neither empty
+    ///     nor a YAML null spelling (AB#10485, review app on fbcdb0fb).
     /// </summary>
     internal static bool HasUsableHostKey(YamlMappingNode item) =>
         item.Children.Any(child =>
-            string.Equals((child.Key as YamlScalarNode)?.Value?.Trim(), "host", StringComparison.OrdinalIgnoreCase) &&
+            (child.Key as YamlScalarNode)?.Value == "host" &&
             child.Value is YamlScalarNode { Value: { } host } && !string.IsNullOrWhiteSpace(host) &&
             !IsYamlNullSpelling(host));
 
@@ -1783,6 +1844,163 @@ internal static class WorkloadHostnameClaims
     }
 
     /// <summary>
+    ///     The keys the guard reads by name, in the one spelling Helm reads (Helm keys are case-sensitive): anywhere, and
+    ///     in addition inside an ingress section and inside a tenants entry (AB#11834, review app on fbcdb0fb).
+    /// </summary>
+    private static readonly string[] GuardedKeys = ["publicUri", "ingress", "redirectHosts", "tenants", "previewIngress"];
+
+    private static readonly string[] GuardedIngressKeys = ["host", "hosts", "tls", "enabled"];
+
+    private static readonly string[] GuardedTenantEntryKeys = ["id"];
+
+    /// <summary>
+    ///     The spelling a chart reads when <paramref name="key" /> is a guarded key (<see cref="GuardedKeys" />) written
+    ///     another way (other case, blanks around it: <c>Host</c>, <c>" host"</c>, <c>Id</c>, <c>PublicUri</c>), else
+    ///     null. The guard reads such a key case-insensitively, the chart does not, so it fails closed.
+    /// </summary>
+    internal static string? MisspeltGuardedKey(string key, bool inIngress, bool tenantEntry)
+    {
+        var trimmed = key.Trim();
+        var candidates = GuardedKeys.AsEnumerable();
+        if (inIngress)
+        {
+            candidates = candidates.Concat(GuardedIngressKeys);
+        }
+
+        if (tenantEntry)
+        {
+            candidates = candidates.Concat(GuardedTenantEntryKeys);
+        }
+
+        return candidates.FirstOrDefault(c => string.Equals(trimmed, c, StringComparison.OrdinalIgnoreCase) &&
+                                              !string.Equals(key, c, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    ///     The first reason a ValuesYaml document's keys leave the value a chart reads unknown, else null (AB#11834,
+    ///     review app on fbcdb0fb): two keys of one mapping that differ only in case or blanks (<c>{Id: own, id: acme}</c>
+    ///     - the guard reads one, the chart the other) or a guarded key spelt another way than the chart reads it
+    ///     (<see cref="MisspeltGuardedKey" />). Fails closed past 64 levels.
+    /// </summary>
+    internal static string? FindMisspeltKey(YamlNode node, int depth, bool inIngress = false, bool tenantEntry = false,
+        bool tenantsValue = false)
+    {
+        if (depth > 64)
+        {
+            return "its ValuesYaml is nested too deeply to read the keys it sets";
+        }
+
+        switch (node)
+        {
+            case YamlMappingNode mapping:
+                var seen = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var keyNode in mapping.Children.Keys)
+                {
+                    var name = (keyNode as YamlScalarNode)?.Value ?? string.Empty;
+                    if (seen.TryGetValue(name.Trim(), out var earlier))
+                    {
+                        return $"its ValuesYaml sets both '{earlier}' and '{name}', keys that differ only in case or " +
+                               "blanks, so the value a chart reads is unknown";
+                    }
+
+                    seen[name.Trim()] = name;
+                }
+
+                foreach (var (keyNode, valueNode) in mapping.Children)
+                {
+                    var name = (keyNode as YamlScalarNode)?.Value ?? string.Empty;
+                    if (MisspeltGuardedKey(name, inIngress, tenantEntry) is { } canonical)
+                    {
+                        return $"its ValuesYaml sets '{name}' where a chart reads '{canonical}' (Helm keys are " +
+                               "case-sensitive), so the hosts it sets are not read safely";
+                    }
+
+                    if (FindMisspeltKey(valueNode, depth + 1,
+                            inIngress || string.Equals(name, "ingress", StringComparison.Ordinal),
+                            tenantsValue, string.Equals(name, "tenants", StringComparison.Ordinal)) is { } reason)
+                    {
+                        return reason;
+                    }
+                }
+
+                return null;
+            case YamlSequenceNode sequence:
+                foreach (var child in sequence.Children)
+                {
+                    if (FindMisspeltKey(child, depth + 1, inIngress, tenantsValue) is { } reason)
+                    {
+                        return reason;
+                    }
+                }
+
+                return null;
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>
+    ///     Why a value override path leaves the value a chart reads unknown, else null (AB#11834, review app on
+    ///     fbcdb0fb): a guarded key spelt another way than the chart reads it (<see cref="MisspeltGuardedKey" />,
+    ///     <c>ingress.hosts[0].Host</c>, <c>worker.tenants[0].Id</c>), a merge key segment (<c>&lt;&lt;</c>), or ingress
+    ///     hosts in mapping form (<c>ingress.hosts.&lt;host&gt;.paths[0]</c>), which a chart renders host-less.
+    /// </summary>
+    internal static string? MisspeltOverridePath(string path)
+    {
+        var segments = path.Split('.');
+        var inIngress = false;
+        var tenantsAt = -10;
+        for (var i = 0; i < segments.Length; i++)
+        {
+            var segment = segments[i];
+            var bracket = segment.IndexOf('[');
+            var name = bracket >= 0 ? segment[..bracket] : segment;
+            if (name.Trim() == "<<")
+            {
+                return "uses the YAML merge key '<<', which Helm may resolve, so the hosts it sets are not read safely";
+            }
+
+            if (MisspeltGuardedKey(name, inIngress, i > tenantsAt && i <= tenantsAt + 2) is { } canonical)
+            {
+                return $"sets '{name.Trim()}' where a chart reads '{canonical}' (Helm keys are case-sensitive), so " +
+                       "the hosts it sets are not read safely";
+            }
+
+            if (inIngress && bracket < 0 && i < segments.Length - 1 &&
+                string.Equals(name.Trim(), "hosts", StringComparison.OrdinalIgnoreCase))
+            {
+                return "lists ingress hosts as a mapping, which a chart renders as hosts items without a 'host', " +
+                       "which would route every host";
+            }
+
+            if (string.Equals(name, "ingress", StringComparison.Ordinal))
+            {
+                inIngress = true;
+            }
+
+            if (string.Equals(name, "tenants", StringComparison.Ordinal))
+            {
+                tenantsAt = i;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>True for an Energy app host (<c>energy</c>, <c>energy-*</c>) under a configured platform domain.</summary>
+    internal static bool IsEnergyAppHost(string normalizedHost, IReadOnlyList<string> platformDomains)
+    {
+        var dot = normalizedHost.IndexOf('.');
+        if (dot <= 0 || !platformDomains.Contains(normalizedHost[(dot + 1)..]))
+        {
+            return false;
+        }
+
+        var label = normalizedHost[..dot];
+        return label == "energy" || label.StartsWith("energy-", StringComparison.Ordinal);
+    }
+
+    /// <summary>
     ///     True when any node carries an explicit YAML tag (<c>!!binary</c>, <c>!!str</c>, <c>!</c>, a custom or
     ///     <c>%TAG</c> handle): Helm resolves tags, this reader would read the raw text (AB#10485). Fails closed past
     ///     64 levels.
@@ -1862,7 +2080,8 @@ internal sealed class WorkloadHostnameClaimGuard(
             return new HostnameClaimCheck(own.Error, null);
         }
 
-        if (own.Hosts.Count == 0)
+        var sharedAppValueHosts = own.SharedAppValueHosts ?? [];
+        if (own.Hosts.Count == 0 && sharedAppValueHosts.Count == 0)
         {
             return Allowed();
         }
@@ -1970,6 +2189,22 @@ internal sealed class WorkloadHostnameClaimGuard(
                     tenantId, workload.RtId, host,
                     string.Join(", ", claims.Where(c => c.IsActive).Select(c => c.TenantId).Distinct()));
                 return new HostnameClaimCheck($"the hostname '{host}' is served by a workload of another tenant", null);
+            }
+        }
+
+        // An Energy app host is allowed by value only while no other tenant serves it (Tyr T37 on fbcdb0fb): a value
+        // must not point this workload's routes or redirects at another tenant's app host.
+        foreach (var host in sharedAppValueHosts)
+        {
+            if (others.TryGetValue(host, out var claims) &&
+                !WorkloadHostnameClaims.MayHold(mine, claims, host, domains))
+            {
+                logger.LogWarning(
+                    "[{TenantId}] Workload '{WorkloadRtId}' refused: a value names the hostname '{Hostname}' served by tenant(s) {Owners}",
+                    tenantId, workload.RtId, host,
+                    string.Join(", ", claims.Where(c => c.IsActive).Select(c => c.TenantId).Distinct()));
+                return new HostnameClaimCheck(
+                    $"its values name the hostname '{host}', which is served by a workload of another tenant", null);
             }
         }
 

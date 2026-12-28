@@ -157,6 +157,9 @@ internal class WorkloadHostnameClaimResidualAttackTests
     [Arguments("hosts:\n  shop.example.test: x\n")]
     [Arguments("virtualHosts:\n  shop.example.test: {}\n")]
     [Arguments("redirectHosts:\n  shop.example.test: x\n")]
+    // Review app on fbcdb0fb (Kassandra finding 5): hosts in mapping form render hosts items without a 'host',
+    // also for the workload's own host.
+    [Arguments("ingress:\n  enabled: true\n  hosts:\n    beta-app.example.test:\n      paths: [/]\n")]
     public async Task HostAsMapKey_InValuesYaml_IsRefused(string yaml) => await Yaml(yaml);
 
     [Test]
@@ -166,6 +169,7 @@ internal class WorkloadHostnameClaimResidualAttackTests
     [Arguments("a.b.c.shop\\.example\\.test", "true")]
     [Arguments("hosts.shop\\.example\\.test", "x")]
     [Arguments("redirectHosts.shop\\.example\\.test", "x")]
+    [Arguments("ingress.hosts.beta-app\\.example\\.test.paths[0]", "/")]
     public async Task HostAsMapKey_ByOverride_IsRefused(string path, string value) => await Override(path, value);
 
     // ---- legitimate forms stay allowed -----------------------------------------------------------------------------
@@ -180,7 +184,6 @@ internal class WorkloadHostnameClaimResidualAttackTests
     [Test]
     [Arguments("app:\n  url: //beta-app.example.test/path\n")]
     [Arguments("app:\n  url: \"https://beta-app.example.test, https://beta-app.example.test/x\"\n")]
-    [Arguments("ingress:\n  enabled: true\n  hosts:\n    beta-app.example.test:\n      paths: [/]\n")]
     [Arguments("podAnnotations:\n  cert-manager.io/cluster-issuer: letsencrypt\n  app.kubernetes.io/name: w\n")]
     [Arguments("config:\n  files: \"appsettings.json,appsettings.Production.json\"\n")]
     [Arguments("app:\n  greeting: \"Hello, world. See you\"\n")]
@@ -194,7 +197,6 @@ internal class WorkloadHostnameClaimResidualAttackTests
 
     [Test]
     [Arguments("app.url", "//beta-app.example.test/path")]
-    [Arguments("ingress.hosts.beta-app\\.example\\.test.paths[0]", "/")]
     [Arguments("podAnnotations.cert-manager\\.io/cluster-issuer", "letsencrypt")]
     public async Task LegitimateForms_ByOverride_StayAllowed(string path, string value)
     {

@@ -490,7 +490,6 @@ internal class WorkloadHostnameClaimGuardTests
 
     [Test]
     [Arguments("ingress:\n  hosts:\n    - host: beta-app.example.test\n")]
-    [Arguments("ingress:\n  hosts:\n    - Host: beta-app.example.test\n      paths: [{path: /}]\n")]
     [Arguments("ingress:\n  hosts:\n    - host: beta-app.example.test\n      hostAlias: beta-app.example.test\n")]
     public async Task HostsItemWithAnExactHostKey_InValuesYaml_IsAllowed(string valuesYaml)
     {
@@ -511,7 +510,7 @@ internal class WorkloadHostnameClaimGuardTests
     [Arguments("ingress:\n  enabled: 'no'\n")]
     [Arguments("ingress:\n  enabled: 1\n")]
     [Arguments("ingress:\n  enabled: {a: b}\n")]
-    [Arguments("ingress:\n  Enabled: true\n  className: traefik\n  hosts: []\n")]
+    [Arguments("ingress:\n  enabled: true\n  className: traefik\n  hosts: []\n")]
     [Arguments("ingress:\n  enabled: true\n  tls:\n    - hosts: []\n")]
     public async Task IngressSwitchedOn_WithoutAnyHost_InValuesYaml_FailsClosed(string valuesYaml)
     {
@@ -1666,11 +1665,28 @@ internal class WorkloadHostnameClaimGuardTests
         await Assert.That((await Check("beta", WithValue(App("beta-app.example.test"), path, value))).Refusal).IsNull();
     }
 
+    // T38 (Tyr on fbcdb0fb, Kassandra finding 4): a secret override is read for value detection too; the refusal
+    // does not quote the secret value.
     [Test]
-    public async Task SecretOverride_IsNotReadForValueDetection()
+    [Arguments("app.publicUrl", "https://shop.example.test")]
+    [Arguments("fqdn", "shop.example.test")]
+    [Arguments("app.baseUrl", "https://data-acme." + Domain + "/x")]
+    public async Task SecretOverride_HoldingAForeignHost_IsRefused_WithoutQuotingIt(string path, string value)
     {
-        await Assert.That((await Check("beta", WithValue(App("beta-app.example.test"), "app.publicUrl",
-            "https://shop.example.test", secret: true))).Refusal).IsNull();
+        var check = await Check("beta", WithValue(App("beta-app.example.test"), path, value, secret: true));
+
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("secret");
+        await Assert.That(check.Refusal!).DoesNotContain(value);
+    }
+
+    [Test]
+    [Arguments("app.publicUrl", "https://beta-app.example.test")]
+    [Arguments("db.password", "s3cr3t-value")]
+    public async Task SecretOverride_WithoutAForeignHost_IsAllowed(string path, string value)
+    {
+        await Assert.That((await Check("beta", WithValue(App("beta-app.example.test"), path, value, secret: true)))
+            .Refusal).IsNull();
     }
 
     // ---- re-scan regression set (AB#11834, Odysseus' CheckAsync run on 7683bc5b, comment 6803028) --------------------

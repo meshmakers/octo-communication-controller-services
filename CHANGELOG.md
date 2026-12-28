@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **AB#11834** Fix (Feature AB#10485, review app round on fbcdb0fb): the hostname claim check refuses keys it reads
+  spelt another way than Helm reads them (`Host`, `" host"`, `Id`, `PublicUri`, `Enabled` in an ingress section) and
+  keys of one mapping that differ only in case or blanks (`{Id: own, id: acme}`), a `<<` merge segment in an override
+  path, and `ingress.hosts` in mapping form (host-less rules); a `hosts` item counts only with the exact key `host`.
+  Value detection now reads secret overrides (without quoting them); an `energy-*` host passes by value only while no
+  other tenant serves it. Tests: `WorkloadHostnameClaimKeySpellingTests` (Tyr's T36-T42, Kassandra's and Teiresias'
+  forms); the tests that pinned `{Host: x}`, the hosts mapping form and unread secret overrides as allowed now expect
+  a refusal.
+
 - **AB#11834** Fix (Feature AB#10485, frozen case 4, Ariadne run 13): value detection of the hostname claim check reads
   protocol-relative values (`//host`, `\\host`, `/\host`), splits values on `,` and `;` and reads every part (a list
   part that may be a host but cannot be read fails closed), and reads hosts used as mapping keys at every depth, also

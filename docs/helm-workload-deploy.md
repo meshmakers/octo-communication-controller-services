@@ -201,9 +201,18 @@ section in another tenant's readable `ValuesYaml` refuses only that tenant's own
 deploy: every other host its `ValuesYaml` sets still counts as its claim.
 
 Also refused (AB#10485, fail closed):
-- a `hosts` item under `ingress` without a key that is exactly `host` (any case) set to a hostname: `{hostname: x}`,
-  `{host: {}}`, `{host: []}` and `{host: [x]}` are refused, because a chart that reads `.host` or guards with
-  `if .host` renders a host-less rule for them;
+- a `hosts` item under `ingress` without a key that is exactly `host` (ordinal, lower case, no blanks) set to a
+  hostname: `{hostname: x}`, `{Host: x}`, `{" host": x}`, `{host: {}}`, `{host: []}` and `{host: [x]}` are refused,
+  because a chart that reads `.host` or guards with `if .host` renders a host-less rule for them; `ingress.hosts` (and
+  `tls[].hosts`) in mapping form (`hosts: {shop.example.test: {paths: [/]}}`, override
+  `ingress.hosts.<host>.paths[0]`) is refused for the same reason, its keys still count as the workload's claims;
+- a key the check reads spelt another way than Helm reads it (Helm keys are case-sensitive; AB#11834, review app on
+  fbcdb0fb): `publicUri`, `ingress`, `redirectHosts`, `tenants`, `previewIngress` anywhere, `host`, `hosts`, `tls`,
+  `enabled` inside an ingress section and `id` inside a `tenants` entry, in another case or with blanks around it
+  (`Host`, `PublicUri`, `Id`, `"id "`), in `ValuesYaml` and in `Values` paths; two keys of one mapping that differ
+  only in case or blanks (`{Id: own, id: acme}`: the check reads one, the chart the other); and a merge key segment
+  `<<` in a `Values` path. The check still reads such keys case-insensitively, so their hosts keep counting as
+  claims;
 - values that switch an Ingress on while that section has no host of its own: `<section>.ingress.enabled`
   (`ingress.enabled`, `ai.ingress.enabled`, ...) in `ValuesYaml` with anything but a plain false exactly as Helm's
   YAML parser (go-yaml v2) spells it (`false`, `False`, `FALSE`, `no`, `No`, `NO`, `off`, `Off`, `OFF`, `n`, `N`),
@@ -233,16 +242,19 @@ Also refused (AB#10485, fail closed):
   `<tenant>-adapter` hosts, the hosts of the configured service URLs (`ServiceUrls`, `{{service.*}}`), the shared
   hosts of the cluster scans under a configured platform domain: `adapter`, `adapter-<type>`, `assets`, `connect`,
   `bots`, `communication`, `reporting`, `platform`, `studio`, `ai`, `mcp`, `energy` and `energy-*`; and
-  `www.meshmakers.io`. `{{domain.*}}`/`{{context.*}}` placeholders are resolved first, a chart-side `{tenant}`
-  is read as the deploying tenant. Not read: secret overrides, the subtrees of `image`, `images`, `repository`,
-  `registry`, `tag`, `digest`, `version`, `appVersion`, `pullPolicy`, `imagePullSecrets` and keys containing
-  `email` or ending in `path`, `file` or `files`; not hosts: text with blanks, e-mail addresses, absolute paths, IP
+  `www.meshmakers.io`. An `energy`/`energy-*` host passes by value only while no workload of another tenant serves
+  it. `{{domain.*}}`/`{{context.*}}` placeholders are resolved first, a chart-side `{tenant}` is read as the
+  deploying tenant. Secret overrides are read too; their refusal does not quote the value. Not read: the subtrees
+  of `image`, `images`, `repository`, `registry`, `tag`, `digest`, `version`, `appVersion`, `pullPolicy`,
+  `imagePullSecrets` and keys containing `email` or ending in `path`, `file` or `files`, and the keys of an ingress
+  section that contain no "host" (`ingress.domain`); not hosts: text with blanks, e-mail addresses, absolute paths, IP
   addresses, bare file names (`settings.json`) and cluster-internal names. A protocol-relative `//<host>[/...]`
   (also `\\<host>` and `/\<host>`) is read as that host. A value is split on `,` and `;` (blanks trimmed) and every
   part is read; a list part without blanks that may be a served host but is no readable host fails closed. A mapping
   key that is a host or URL (`sites: {shop.example.test: ...}`, `"https://shop.example.test": x`, also with escaped
   dots in an override path, `config.shop\.example\.test`) is read like a value at every depth; under an `ingress`
-  section such a key (`ingress.hosts: {shop.example.test: {paths: [/]}}`) is a host the workload claims. Keys with
+  section such a key (`ingress.hosts: {shop.example.test: {paths: [/]}}`) is a host the workload claims (and the
+  mapping form is refused, see above). Keys with
   another slash (annotation and label names such as `cert-manager.io/cluster-issuer`) are no hosts;
 - a `tenants` list (`worker.tenants[]`) or map (`worker.tenants: {x: {id: acme}}`, which a chart's `range` reads like
   a list) with an entry whose `id` is not the deploying tenant (under `worker` also an entry without an `id`), and a
@@ -281,7 +293,8 @@ marks its own entity active on another tenant's host can block that tenant's nex
 pool deployed on an `adapter-<type>.<platform domain>` host before these hosts were reserved keeps its Ingress, but
 it is no longer routed by the activator and its next deploy is refused; move it to another host. **Not covered at all:** a chart that builds
 an Ingress host from parts none of which is a public host on its own (a single label plus a domain from its own
-defaults), from a value under a skipped key (`image`, `*path`, ...) or from a secret override, in particular a chart
+defaults), from a value under a skipped key (`image`, `*path`, ...), from a non-host key of an ingress section
+(`ingress.domain`) or from a blank-separated list, or from a secret override that is no text, in particular a chart
 from a Helm repository the tenant registered itself (`RepositoryUrl` comes from the tenant's own entity, no allow list). Such a chart can serve
 any host; this guard does not see it. The workload allow-list below keeps such a repository out once it runs
 in `Enforce`; the read-only list of shared hosts only finds such conflicts afterwards.
