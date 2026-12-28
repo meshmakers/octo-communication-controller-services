@@ -195,12 +195,31 @@ Hostnames are compared normalised (trimmed, no trailing dot, IDN as punycode, lo
 A `Values` override counts as a host when the last segment of its path, split on every `.` as the operator does,
 contains "host" (`ingress.hostname`, `ingress.hosts[0]`), not a path or pathType below it. An unreadable `ValuesYaml`
 of another tenant's workload keeps that workload's `Hostname` and `Values` claims. A refused Traefik router key, a
-refused ingress annotation, an empty or null host or a hosts item without a host in another tenant's readable
-`ValuesYaml` refuses only that tenant's own
-deploy: every other host its `ValuesYaml` sets still counts as its claim. **Not enforced:** an Ingress the values
-switch on (`ingress.enabled: true`) with no host source at all (no `Hostname` with `IngressEnabled`, no `publicUri`, no
-ingress host) is not refused; whether the chart then renders a host-less rule depends on the chart (known limitation,
-AB#10485, to be closed before Traefik is switched on). Which chart an
+refused ingress annotation, an empty or null host, a hosts item without a host or a routing key outside the ingress
+section in another tenant's readable `ValuesYaml` refuses only that tenant's own
+deploy: every other host its `ValuesYaml` sets still counts as its claim.
+
+Also refused (AB#10485, fail closed):
+- a `hosts` item under `ingress` without a key that is exactly `host` (any case) set to a hostname: `{hostname: x}`,
+  `{host: {}}`, `{host: []}` and `{host: [x]}` are refused, because a chart that reads `.host` or guards with
+  `if .host` renders a host-less rule for them;
+- values that switch the Ingress on while no host source exists at all (no `Hostname` with `IngressEnabled`, no
+  `publicUri`, no ingress host): `ingress.enabled` in `ValuesYaml` with anything but a plain YAML false (`false`,
+  `no`, `off`, `n` in any case), `0` or null, or a `Values` override `ingress.enabled` with any value but a stored
+  boolean false (the operator writes text overrides quoted). The chart would render its default host or a host-less
+  rule;
+- routes outside the ingress section, whose hosts the check does not read: a top-level `ValuesYaml` key or the first
+  segment of a `Values` path among `extraObjects`, `extraManifests`, `extraDeploy`, `extraResources`,
+  `extraTemplates`, `extraList`, `httpRoute(s)`, `grpcRoute(s)`, `tlsRoute(s)`, `tcpRoute(s)`, `gateway(s)`,
+  `ingressRoute(s)`, `route(s)`, `virtualService(s)` (any case); a `hostnames` key or path segment anywhere (except
+  below `hostAliases`, which are pod `/etc/hosts` entries); a mapping whose `kind` is a routing kind (`Ingress`,
+  `IngressRoute`, `IngressRouteTCP`, `IngressRouteUDP`, `HTTPRoute`, `GRPCRoute`, `TLSRoute`, `TCPRoute`, `UDPRoute`,
+  `Gateway`, `ListenerSet`, `VirtualService`, `Route`, any case); and a text value or override value that embeds such
+  a `kind:` line (a chart may render it with `tpl`);
+- every explicit YAML tag in `ValuesYaml`, `!!str` included (stricter than the allow-list rules below, which accept a
+  string tag).
+
+Which chart an
 Adapter on a shared adapter host (`adapter.<platform domain>` or `adapter-<type>.<platform domain>`) uses. A platform chart that renders `path: /` (e.g. `octo-mesh-demo-app`,
 `octo-mesh-schema-provider`) on an `RtAdapter` would answer for the whole host; the chart choice belongs to the
 workload allow-list below.

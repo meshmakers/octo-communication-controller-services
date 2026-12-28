@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Caches.Adapters;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Repository;
 using Meshmakers.Octo.ConstructionKit.Contracts;
@@ -213,6 +214,7 @@ internal static class WorkloadHostnameClaims
         }
 
         var setsTenantRouting = false;
+        var switchesIngressOn = false;
 
         if (workload.IngressEnabled && Resolve(workload.Hostname) is { } hostname)
         {
@@ -226,6 +228,23 @@ internal static class WorkloadHostnameClaims
             {
                 Fail($"the value override '{path}' would add hosts or server configuration to the Ingress, which is not allowed");
                 continue;
+            }
+
+            // Routes outside the ingress section (extraObjects, httpRoute.hostnames, ...) are not read: refused
+            // (AB#10485). Reading goes on, so the hosts this workload sets elsewhere still count as its claims.
+            if (IsRoutingOverridePath(path) ||
+                EmbedsRoutingObject(valueOverride.GetAttributeValueOrDefault(nameof(RtValueOverrideRecord.Value)) as string))
+            {
+                Fail($"the value override '{path}' can render routes whose hosts are not checked, which is not allowed");
+                continue;
+            }
+
+            // ingress.enabled switches the Ingress on whatever IngressEnabled says; any value but a stored false counts
+            // as on (the operator writes text overrides quoted, and a chart takes "false" as true).
+            if (string.Equals(path, "ingress.enabled", StringComparison.OrdinalIgnoreCase) &&
+                valueOverride.GetAttributeValueOrDefault(nameof(RtValueOverrideRecord.Value)) is not false)
+            {
+                switchesIngressOn = true;
             }
 
             var isPublicUri = string.Equals(path, "publicUri", StringComparison.OrdinalIgnoreCase);
@@ -337,6 +356,12 @@ internal static class WorkloadHostnameClaims
                             : $"its ValuesYaml sets the Traefik annotation '{routerKey}', which is not allowed");
                     }
 
+                    // Hosts outside the ingress section are not read: refused, reading goes on (AB#10485).
+                    if (FindRoutingOutsideIngress(document.RootNode, 0) is { } routingReason)
+                    {
+                        Fail(routingReason);
+                    }
+
                     if (document.RootNode is not YamlMappingNode root)
                     {
                         continue;
@@ -345,6 +370,14 @@ internal static class WorkloadHostnameClaims
                     foreach (var (keyNode, valueNode) in root.Children)
                     {
                         var key = (keyNode as YamlScalarNode)?.Value ?? string.Empty;
+                        if (string.Equals(key, "ingress", StringComparison.OrdinalIgnoreCase) &&
+                            valueNode is YamlMappingNode ingressSection &&
+                            ingressSection.Children.Any(c =>
+                                string.Equals((c.Key as YamlScalarNode)?.Value?.Trim(), "enabled",
+                                    StringComparison.OrdinalIgnoreCase) && SwitchesIngressOn(c.Value)))
+                        {
+                            switchesIngressOn = true;
+                        }
                         if (string.Equals(key, "tenantId", StringComparison.OrdinalIgnoreCase) ||
                             (string.Equals(key, "ingress", StringComparison.OrdinalIgnoreCase) &&
                              SetsIngressPath(valueNode, 0)))
@@ -388,6 +421,15 @@ internal static class WorkloadHostnameClaims
                 Fail("its ValuesYaml cannot be read, so the hosts it sets are unknown");
             }
             }
+        }
+
+        // The values switch the Ingress on, but nothing names a host (no Hostname with IngressEnabled, no publicUri, no
+        // ingress host): the chart renders its own default host or a host-less rule, which Traefik serves for every
+        // host (AB#10485, review app on d163f7c1).
+        if (switchesIngressOn && !raw.Any(h => !string.IsNullOrWhiteSpace(h)))
+        {
+            Fail("its values switch the Ingress on (ingress.enabled) without any host, which would route every host " +
+                 "or a host of the chart");
         }
 
         var hosts = new List<string>();
@@ -635,13 +677,14 @@ internal static class WorkloadHostnameClaims
             case YamlSequenceNode sequence:
                 foreach (var child in sequence.Children)
                 {
-                    // A hosts item without a host (hosts: [{paths: [...]}]) renders a host-less rule (T17).
+                    // A hosts item without a host (hosts: [{paths: [...]}]) renders a host-less rule (T17). Only a key
+                    // that is exactly "host" counts: a chart that reads .host renders a host-less rule for
+                    // {hostname: x}, and one that guards with "if .host" for {host: {}} or {host: []} (AB#10485).
                     if (string.Equals(key, "hosts", StringComparison.OrdinalIgnoreCase) &&
-                        child is YamlMappingNode item && !item.Children.Keys.Any(k =>
-                            (k as YamlScalarNode)?.Value?.Contains("host", StringComparison.OrdinalIgnoreCase) == true))
+                        child is YamlMappingNode item && !HasUsableHostKey(item))
                     {
-                        firstError ??= "its ValuesYaml ingress section has a hosts item without a host, which would " +
-                                       "route every host";
+                        firstError ??= "its ValuesYaml ingress section has a hosts item without a 'host' set to a " +
+                                       "hostname, which would route every host";
                     }
 
                     if (CollectIngressHosts(child, key, hosts, depth + 1) is { } error)
@@ -654,6 +697,150 @@ internal static class WorkloadHostnameClaims
         }
 
         return firstError;
+    }
+
+    /// <summary>
+    ///     True when a <c>hosts</c> item has a key that is exactly <c>host</c> (case-insensitive) set to a scalar that is
+    ///     neither empty nor a YAML null spelling (AB#10485).
+    /// </summary>
+    internal static bool HasUsableHostKey(YamlMappingNode item) =>
+        item.Children.Any(child =>
+            string.Equals((child.Key as YamlScalarNode)?.Value?.Trim(), "host", StringComparison.OrdinalIgnoreCase) &&
+            child.Value is YamlScalarNode { Value: { } host } && !string.IsNullOrWhiteSpace(host) &&
+            !IsYamlNullSpelling(host));
+
+    /// <summary>
+    ///     Top-level values keys under which common charts render further routing objects (<c>extraObjects</c> and its
+    ///     siblings render arbitrary manifests, the others Gateway API, Traefik or Istio routes) whose hosts the check
+    ///     does not read. A workload that sets one is refused (AB#10485, Tyr: hosts outside the ingress section).
+    /// </summary>
+    internal static readonly string[] RoutingValuesKeys =
+    [
+        "extraObjects", "extraManifests", "extraDeploy", "extraResources", "extraTemplates", "extraList",
+        "httpRoute", "httpRoutes", "grpcRoute", "grpcRoutes", "tlsRoute", "tlsRoutes", "tcpRoute", "tcpRoutes",
+        "gateway", "gateways", "ingressRoute", "ingressRoutes", "route", "routes", "virtualService",
+        "virtualServices"
+    ];
+
+    /// <summary>Object kinds that route a host; a values mapping with such a <c>kind</c> is an embedded manifest.</summary>
+    internal static readonly string[] RoutingKinds =
+    [
+        "Ingress", "IngressRoute", "IngressRouteTCP", "IngressRouteUDP", "HTTPRoute", "GRPCRoute", "TLSRoute",
+        "TCPRoute", "UDPRoute", "Gateway", "ListenerSet", "VirtualService", "Route"
+    ];
+
+    private static readonly Regex EmbeddedRoutingKind = new(
+        @"(^|[\s{,""'])kind\s*[:=]\s*[""']?(" + string.Join("|", RoutingKinds) + @")[""']?(\s|$|[,}])",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Multiline, TimeSpan.FromSeconds(1));
+
+    /// <summary>True for a value override path that would set a routing key outside the ingress section.</summary>
+    internal static bool IsRoutingOverridePath(string path)
+    {
+        var segments = path.Replace("\\", string.Empty, StringComparison.Ordinal).Trim().Split('.');
+        var first = segments[0];
+        var bracket = first.IndexOf('[');
+        if (bracket >= 0)
+        {
+            first = first[..bracket];
+        }
+
+        return RoutingValuesKeys.Any(k => string.Equals(k, first.Trim(), StringComparison.OrdinalIgnoreCase)) ||
+               segments.Any(s =>
+               {
+                   var segment = s.Trim();
+                   var index = segment.IndexOf('[');
+                   return string.Equals(index >= 0 ? segment[..index] : segment, "hostnames",
+                       StringComparison.OrdinalIgnoreCase);
+               });
+    }
+
+    /// <summary>True for an override text that embeds a routing manifest (a chart may render it with <c>tpl</c>).</summary>
+    internal static bool EmbedsRoutingObject(string? text) =>
+        text != null && text.Contains("kind", StringComparison.OrdinalIgnoreCase) && EmbeddedRoutingKind.IsMatch(text);
+
+    /// <summary>
+    ///     The first reason why <paramref name="node" /> (a ValuesYaml document) routes hosts outside the ingress section,
+    ///     or null: a top-level key of <see cref="RoutingValuesKeys" />, a <c>hostnames</c> key anywhere (Gateway API),
+    ///     a mapping whose <c>kind</c> is one of <see cref="RoutingKinds" />, or a text value that embeds such a
+    ///     manifest (a chart may render it with <c>tpl</c>). Fails closed below <see cref="MaxValuesYamlDepth" />.
+    /// </summary>
+    internal static string? FindRoutingOutsideIngress(YamlNode node, int depth, bool inHostAliases = false)
+    {
+        if (depth > MaxValuesYamlDepth)
+        {
+            return "its ValuesYaml is nested too deeply to read the routing objects it sets";
+        }
+
+        switch (node)
+        {
+            case YamlMappingNode mapping:
+                foreach (var (childKey, childValue) in mapping.Children)
+                {
+                    var name = (childKey as YamlScalarNode)?.Value?.Trim() ?? string.Empty;
+                    if (depth == 0 && RoutingValuesKeys.Any(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        return $"its ValuesYaml sets '{name}', which can render routes whose hosts are not checked";
+                    }
+
+                    // hostAliases[].hostnames are pod /etc/hosts entries, not routes.
+                    if (!inHostAliases && string.Equals(name, "hostnames", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return "its ValuesYaml sets 'hostnames', which can route hosts outside the ingress section";
+                    }
+
+                    if (string.Equals(name, "kind", StringComparison.OrdinalIgnoreCase) &&
+                        childValue is YamlScalarNode { Value: { } kind } &&
+                        RoutingKinds.Any(k => string.Equals(k, kind.Trim(), StringComparison.OrdinalIgnoreCase)))
+                    {
+                        return $"its ValuesYaml embeds a '{kind.Trim()}' object, whose hosts are not checked";
+                    }
+
+                    if (FindRoutingOutsideIngress(childValue, depth + 1,
+                            inHostAliases || string.Equals(name, "hostAliases", StringComparison.OrdinalIgnoreCase)) is
+                        { } found)
+                    {
+                        return found;
+                    }
+                }
+
+                break;
+            case YamlSequenceNode sequence:
+                foreach (var child in sequence.Children)
+                {
+                    if (FindRoutingOutsideIngress(child, depth + 1, inHostAliases) is { } found)
+                    {
+                        return found;
+                    }
+                }
+
+                break;
+            case YamlScalarNode { Value: { } text } when EmbedsRoutingObject(text):
+                return "its ValuesYaml has a text value that embeds a routing object, whose hosts are not checked";
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    ///     True when an <c>ingress.enabled</c> value switches the Ingress on as Helm reads it: everything except a plain
+    ///     (unquoted) YAML 1.1 false (<c>false</c>, <c>no</c>, <c>off</c>, <c>n</c> in any case), <c>0</c> or a null. A
+    ///     quoted "false" is a non-empty string, which a chart's <c>if</c> takes as true (fails closed, AB#10485).
+    /// </summary>
+    internal static bool SwitchesIngressOn(YamlNode node)
+    {
+        if (node is not YamlScalarNode scalar)
+        {
+            return true;
+        }
+
+        var value = scalar.Value?.Trim() ?? string.Empty;
+        if (scalar.Style != ScalarStyle.Plain)
+        {
+            return value.Length > 0;
+        }
+
+        return !(value.Length == 0 || IsYamlNullSpelling(value) || value == "0" ||
+                 new[] { "false", "no", "off", "n" }.Any(f => string.Equals(f, value, StringComparison.OrdinalIgnoreCase)));
     }
 
     /// <summary>

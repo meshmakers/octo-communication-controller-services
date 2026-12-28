@@ -468,6 +468,172 @@ internal class WorkloadHostnameClaimGuardTests
         await Assert.That((await Check("beta", app)).Refusal).IsNull();
     }
 
+    // AB#10485 must-fix (Kassandra on 8fac8d8d): only a key that is exactly "host" with a hostname counts. A chart that
+    // reads .host renders a host-less rule for {hostname: x}, one that guards with "if .host" for {host: {}} / [].
+    [Test]
+    [Arguments("ingress:\n  hosts:\n    - hostname: beta-app.example.test\n      paths:\n        - path: /long\n")]
+    [Arguments("ingress:\n  hosts:\n    - host: {}\n      paths:\n        - path: /\n")]
+    [Arguments("ingress:\n  hosts:\n    - host: []\n      paths:\n        - path: /\n")]
+    [Arguments("ingress:\n  hosts:\n    - host: [beta-app.example.test]\n")]
+    [Arguments("ingress:\n  hosts:\n    - hosts: beta-app.example.test\n")]
+    [Arguments("ingress:\n  hosts:\n    - virtualHost: beta-app.example.test\n")]
+    [Arguments("ingress:\n  hosts:\n    - host: beta-app.example.test\n    - hostName: beta-app.example.test\n")]
+    public async Task HostsItemWithoutAnExactHostKey_InValuesYaml_FailsClosed(string valuesYaml)
+    {
+        var app = App("beta-app.example.test");
+        app.ValuesYaml = valuesYaml;
+
+        var check = await Check("beta", app);
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("hosts item without a 'host'");
+    }
+
+    [Test]
+    [Arguments("ingress:\n  hosts:\n    - host: beta-app.example.test\n")]
+    [Arguments("ingress:\n  hosts:\n    - Host: beta-app.example.test\n      paths: [{path: /}]\n")]
+    [Arguments("ingress:\n  hosts:\n    - host: beta-app.example.test\n      hostAlias: beta-app.example.test\n")]
+    public async Task HostsItemWithAnExactHostKey_InValuesYaml_IsAllowed(string valuesYaml)
+    {
+        var app = App("beta-app.example.test");
+        app.ValuesYaml = valuesYaml;
+
+        await Assert.That((await Check("beta", app)).Refusal).IsNull();
+    }
+
+    // AB#10485 must-fix (review app on d163f7c1): ValuesYaml or an override switches the Ingress on while nothing names a
+    // host; the chart renders its default host or a host-less rule.
+    [Test]
+    [Arguments("ingress:\n  enabled: true\n")]
+    [Arguments("ingress:\n  enabled: True\n  annotations: {}\n")]
+    [Arguments("ingress:\n  enabled: yes\n")]
+    [Arguments("ingress:\n  enabled: on\n")]
+    [Arguments("ingress:\n  enabled: \"false\"\n")]
+    [Arguments("ingress:\n  enabled: 'no'\n")]
+    [Arguments("ingress:\n  enabled: 1\n")]
+    [Arguments("ingress:\n  enabled: {a: b}\n")]
+    [Arguments("ingress:\n  Enabled: true\n  className: traefik\n  hosts: []\n")]
+    [Arguments("ingress:\n  enabled: true\n  tls:\n    - hosts: []\n")]
+    public async Task IngressSwitchedOn_WithoutAnyHost_InValuesYaml_FailsClosed(string valuesYaml)
+    {
+        var app = App(null);
+        app.ValuesYaml = valuesYaml;
+
+        var check = await Check("beta", app);
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("without any host");
+    }
+
+    [Test]
+    [Arguments("true")]
+    [Arguments("false")]
+    [Arguments("")]
+    public async Task IngressSwitchedOn_WithoutAnyHost_ByOverride_FailsClosed(string value)
+    {
+        // The operator writes text overrides quoted: even "false" or "" renders as a non-empty or text value.
+        var check = await Check("beta", WithValue(App(null), "ingress.enabled", value));
+        await Assert.That(check.Refusal).IsNotNull();
+        await Assert.That(check.Refusal!).Contains("without any host");
+    }
+
+    [Test]
+    [Arguments("ingress:\n  enabled: false\n")]
+    [Arguments("ingress:\n  enabled: no\n")]
+    [Arguments("ingress:\n  enabled: OFF\n")]
+    [Arguments("ingress:\n  enabled: 0\n")]
+    [Arguments("ingress:\n  enabled: ~\n")]
+    [Arguments("ingress:\n  enabled:\n")]
+    [Arguments("replicaCount: 2\n")]
+    public async Task IngressOff_WithoutAHost_InValuesYaml_IsAllowed(string valuesYaml)
+    {
+        var app = App(null);
+        app.ValuesYaml = valuesYaml;
+
+        await Assert.That((await Check("beta", app)).Refusal).IsNull();
+    }
+
+    [Test]
+    [Arguments(null, "ingress:\n  enabled: true\n  hosts:\n    - host: beta-app.example.test\n")]
+    [Arguments(null, "publicUri: https://beta-app.example.test\ningress:\n  enabled: true\n")]
+    [Arguments("beta-app.example.test", "ingress:\n  enabled: true\n")]
+    public async Task IngressSwitchedOn_WithAHost_IsAllowed(string? hostname, string valuesYaml)
+    {
+        var app = App(hostname);
+        app.ValuesYaml = valuesYaml;
+
+        await Assert.That((await Check("beta", app)).Refusal).IsNull();
+    }
+
+    // AB#10485 must-fix (Tyr, pre-existing): hosts set outside the ingress section are not read, so they are refused.
+    [Test]
+    [Arguments("extraObjects:\n  - apiVersion: networking.k8s.io/v1\n    kind: Ingress\n    spec:\n      rules:\n        - host: shop.example.test\n")]
+    [Arguments("ExtraManifests: []\n")]
+    [Arguments("extraDeploy: \"x\"\n")]
+    [Arguments("httpRoute:\n  enabled: true\n  hostnames:\n    - shop.example.test\n")]
+    [Arguments("gateway:\n  listeners: []\n")]
+    [Arguments("ingressRoute:\n  dashboard:\n    enabled: true\n")]
+    [Arguments("routes:\n  - match: Host(`shop.example.test`)\n")]
+    [Arguments("server:\n  route:\n    hostnames: [shop.example.test]\n")]
+    [Arguments("anything:\n  nested:\n    kind: HTTPRoute\n")]
+    [Arguments("anything:\n  - kind: ingressroute\n")]
+    [Arguments("config: |\n  apiVersion: traefik.io/v1alpha1\n  kind: IngressRoute\n  spec: {}\n")]
+    [Arguments("manifests: \"{kind: Ingress, spec: {}}\"\n")]
+    [Arguments("manifest: \"kind: 'Gateway'\"\n")]
+    public async Task RoutingOutsideTheIngressSection_InValuesYaml_FailsClosed(string valuesYaml)
+    {
+        var app = App("beta-app.example.test");
+        app.ValuesYaml = valuesYaml;
+
+        await Assert.That((await Check("beta", app)).Refusal).IsNotNull();
+    }
+
+    [Test]
+    [Arguments("extraObjects[0].kind")]
+    [Arguments("extraObjects")]
+    [Arguments("HTTPROUTE.enabled")]
+    [Arguments("httpRoute.hostnames[0]")]
+    [Arguments("server.route.hostnames")]
+    [Arguments("gateway\\.x")]
+    public async Task RoutingOutsideTheIngressSection_ByOverridePath_FailsClosed(string path)
+    {
+        await Assert.That((await Check("beta", WithValue(App("beta-app.example.test"), path, "x"))).Refusal)
+            .IsNotNull();
+    }
+
+    [Test]
+    public async Task RoutingObject_EmbeddedInAnOverrideValue_FailsClosed()
+    {
+        var app = WithValue(App("beta-app.example.test"), "config.extra",
+            "apiVersion: gateway.networking.k8s.io/v1\nkind: HTTPRoute\nspec:\n  hostnames: [shop.example.test]\n");
+
+        await Assert.That((await Check("beta", app)).Refusal).IsNotNull();
+    }
+
+    [Test]
+    [Arguments("kind: Deployment\nreplicaCount: 1\n")]
+    [Arguments("config:\n  kind: ConfigMap\n  routeTimeout: 30\n  gatewayUrl: https://api.example.test\n")]
+    [Arguments("hostAliases:\n  - ip: 10.0.0.1\n    hostnames: [db.local]\n")]
+    [Arguments("database:\n  host: mongo.octo.svc\n")]
+    [Arguments("description: \"a kind word for every route\"\n")]
+    public async Task OrdinaryValues_AreNotTakenForRouting(string valuesYaml)
+    {
+        var app = App("beta-app.example.test");
+        app.ValuesYaml = valuesYaml;
+
+        await Assert.That((await Check("beta", app)).Refusal).IsNull();
+    }
+
+    [Test]
+    public async Task RoutingKeyOfAnotherTenant_KeepsItsIngressClaims()
+    {
+        var acmeApp = App(null);
+        acmeApp.ValuesYaml = "extraObjects: []\ningress:\n  enabled: true\n  hosts:\n    - host: shop.example.test\n";
+        Workloads("acme", acmeApp);
+
+        var claim = await Check("beta", App("shop.example.test"));
+        await Assert.That(claim.Refusal).IsNotNull();
+        await Assert.That(claim.Refusal!).Contains("another tenant");
+    }
+
     [Test]
     public async Task HostsItemWithoutAHost_OfAnotherTenant_KeepsItsOtherClaims()
     {
