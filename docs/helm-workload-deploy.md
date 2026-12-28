@@ -190,7 +190,9 @@ Hostnames are compared normalised (trimmed, no trailing dot, IDN as punycode, lo
   each deploy, so their size is bounded before parsing; another tenant's unreadable values never abort the check).
 A `Values` override counts as a host when the last segment of its path, split on every `.` as the operator does,
 contains "host" (`ingress.hostname`, `ingress.hosts[0]`), not a path or pathType below it. An unreadable `ValuesYaml`
-of another tenant's workload keeps that workload's `Hostname` and `Values` claims. **Not enforced:** which chart an
+of another tenant's workload keeps that workload's `Hostname` and `Values` claims. A refused Traefik router key, a
+refused ingress annotation or an empty host in another tenant's readable `ValuesYaml` refuses only that tenant's own
+deploy: every other host its `ValuesYaml` sets still counts as its claim. **Not enforced:** which chart an
 Adapter on a shared adapter host (`adapter.<platform domain>` or `adapter-<type>.<platform domain>`) uses. A platform chart that renders `path: /` (e.g. `octo-mesh-demo-app`,
 `octo-mesh-schema-provider`) on an `RtAdapter` would answer for the whole host; the chart choice belongs to the
 workload allow-list below.

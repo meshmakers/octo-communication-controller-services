@@ -319,10 +319,11 @@ internal static class WorkloadHostnameClaims
                         continue;
                     }
 
+                    // Refuse the workload, but keep reading its hosts: another tenant's active workload with such a key
+                    // must keep its claims (AB#10485, Tyr finding 1 on ce4fa2b0).
                     if (FindRefusedTraefikRouterKey(document.RootNode, 0) is { } routerKey)
                     {
                         Fail($"its ValuesYaml sets the Traefik annotation '{routerKey}', which is not allowed");
-                        continue;
                     }
 
                     if (document.RootNode is not YamlMappingNode root)
@@ -557,7 +558,12 @@ internal static class WorkloadHostnameClaims
                IsRefusedTraefikRouterKey(normalized);
     }
 
-    /// <summary>Collects the hosts under <c>ingress</c>; returns why the subtree cannot be read safely, else null.</summary>
+    /// <summary>
+    ///     Collects the hosts under <c>ingress</c>; returns the first reason the subtree cannot be read safely, else
+    ///     null. It keeps walking after a refused annotation or an empty host, so every readable host is still
+    ///     collected: another tenant's active workload must keep its claims even when its own deploy would be refused
+    ///     (AB#10485, Tyr finding 1 on ce4fa2b0).
+    /// </summary>
     private static string? CollectIngressHosts(YamlNode node, string? key, List<string> hosts, int depth)
     {
         if (depth > 16)
@@ -565,6 +571,7 @@ internal static class WorkloadHostnameClaims
             return "its ValuesYaml ingress section is nested too deeply to read the hosts it sets";
         }
 
+        string? firstError = null;
         switch (node)
         {
             case YamlScalarNode scalar when key != null && key.Contains("host", StringComparison.OrdinalIgnoreCase):
@@ -583,13 +590,13 @@ internal static class WorkloadHostnameClaims
                     var name = (childKey as YamlScalarNode)?.Value;
                     if (name != null && IsHostAddingAnnotation(name))
                     {
-                        return $"its ValuesYaml ingress section sets '{name}', which would add hosts or server " +
-                               "configuration to the Ingress";
+                        firstError ??= $"its ValuesYaml ingress section sets '{name}', which would add hosts or " +
+                                       "server configuration to the Ingress";
                     }
 
                     if (CollectIngressHosts(childValue, name, hosts, depth + 1) is { } error)
                     {
-                        return error;
+                        firstError ??= error;
                     }
                 }
 
@@ -599,14 +606,14 @@ internal static class WorkloadHostnameClaims
                 {
                     if (CollectIngressHosts(child, key, hosts, depth + 1) is { } error)
                     {
-                        return error;
+                        firstError ??= error;
                     }
                 }
 
                 break;
         }
 
-        return null;
+        return firstError;
     }
 
     /// <summary>

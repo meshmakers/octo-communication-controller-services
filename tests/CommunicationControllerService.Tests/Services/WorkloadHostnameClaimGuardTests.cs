@@ -391,6 +391,35 @@ internal class WorkloadHostnameClaimGuardTests
         await Assert.That((await Check("beta", app)).Refusal).IsNotNull();
     }
 
+    // Tyr finding 1 on ce4fa2b0 (introduced, high): a refusal of the new checks must not drop another tenant's claim.
+    // acme's active workload carries a now-refused key or an empty host next to its real ValuesYaml host; beta's
+    // deploy of that host must still be refused, and acme's own redeploy must still fail closed.
+    [Test]
+    [Arguments("ingress:\n  annotations:\n    traefik.ingress.kubernetes.io/router.middlewares: x@kubernetescrd\n" +
+               "  hosts:\n    - host: shop.example.test\n")]
+    [Arguments("ingress:\n  hosts:\n    - host: shop.example.test\n  annotations:\n" +
+               "    traefik.ingress.kubernetes.io/router.priority: \"10\"\n")]
+    [Arguments("podAnnotations:\n  traefik.ingress.kubernetes.io/router.priority: \"10\"\n" +
+               "ingress:\n  hosts:\n    - host: shop.example.test\n")]
+    [Arguments("ingress:\n  annotations:\n    nginx.ingress.kubernetes.io/server-alias: other.example.test\n" +
+               "  hosts:\n    - host: shop.example.test\n")]
+    [Arguments("ingress:\n  hosts:\n    - host: \"\"\n    - host: shop.example.test\n")]
+    [Arguments("ingress:\n  hostname: \" \"\n  hosts:\n    - host: shop.example.test\n")]
+    public async Task AnotherTenantsClaim_SurvivesARefusedKeyOrEmptyHostInItsValuesYaml(string valuesYaml)
+    {
+        var acmeApp = App(null);
+        acmeApp.ValuesYaml = valuesYaml;
+        Workloads("acme", acmeApp);
+
+        var claim = await Check("beta", App("shop.example.test"));
+        await Assert.That(claim.Refusal).IsNotNull();
+        await Assert.That(claim.Refusal!).DoesNotContain("acme");
+
+        var ownRedeploy = App(null);
+        ownRedeploy.ValuesYaml = valuesYaml;
+        await Assert.That((await Check("acme", ownRedeploy)).Refusal).IsNotNull();
+    }
+
     [Test]
     [Arguments("traefik.ingress.kubernetes.io/router.priority: \"1000000\"")]
     [Arguments("traefik.ingress.kubernetes.io/router.rule: \"PathPrefix(`/`)\"")]
