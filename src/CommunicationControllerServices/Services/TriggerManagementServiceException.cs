@@ -109,7 +109,7 @@ public class TriggerManagementServiceException : Exception
     /// <remarks>
     ///     🔴 Refused here, loudly, rather than falling through to the manual-adapter path. That path
     ///     publishes to a per-pipeline queue that nothing is listening on and reports failure only
-    ///     after the 30 s MassTransit request timeout, with a message about an adapter — which is not
+    ///     after the request timeout, with a message about an adapter — which is not
     ///     what happened. A named refusal is both faster and true.
     /// </remarks>
     internal static Exception LeasingDisabled(string tenantId, OctoObjectId pipelineRtId, string adapterName)

@@ -45,7 +45,7 @@ Tests: `CacheOnlyPair_NotifiesCkModelChangedButSkipsRestartRelay`,
 `MixedScopePair_FullWins_RunsRestartRelay`.
 
 **Pairing state is `static` on purpose.** `AddBroadcastEventConsumer` registers consumers
-**scoped**, so MassTransit creates a new `TenantManagementConsumer` per message — an
+**scoped**, so the event hub creates a new `TenantManagementConsumer` per message — an
 instance-level pair dictionary can never match Pre with Pos, and the paired branch
 (restart relay + CK flush) silently never runs. This was the second root cause of
 the dead restart relay in production. Any consumer that keeps cross-message
