@@ -205,6 +205,26 @@ internal static class CommunicationMethodSupport
         (CommunicationRestFacade.ReasonParameter, CommunicationRestFacade.FailureReason(exception))
     ];
 
+    /// <summary>
+    ///     The additional failure parameters of a start the <c>concurrency</c> setting refused (AB#11359): the code and the
+    ///     active execution; none for any other failure.
+    /// </summary>
+    public static (string Name, string Value)[] RefusalParameters(Exception exception)
+    {
+        if (exception is not TriggerManagementServiceException { StartRefusalCode: { } code } refused)
+        {
+            return [];
+        }
+
+        return refused.ActiveExecutionId is { } active
+            ?
+            [
+                (CommunicationRestFacade.RefusalCodeParameter, code),
+                (CommunicationRestFacade.ActiveExecutionIdParameter, active.ToString())
+            ]
+            : [(CommunicationRestFacade.RefusalCodeParameter, code)];
+    }
+
     /// <summary>The placeholder of a redacted value.</summary>
     public const string Masked = "***";
 

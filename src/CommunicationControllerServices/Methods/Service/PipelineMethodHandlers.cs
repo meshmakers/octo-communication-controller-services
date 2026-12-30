@@ -151,8 +151,11 @@ internal sealed class PipelineExecuteHandler(
                 "Starting pipeline '{PipelineRtId}' failed (CK method, invocation {InvocationId}): {ExceptionType}: {Reason}",
                 pipelineRtId, context.InvocationId, e.GetType().Name, Redact(e.Message, input, context.CallerAccessToken));
             return CkMethodOutcome<PipelineExecuteResult>.Fail(CommunicationMethodErrors.PipelineExecutionStartFailed,
-                MessageParameters(FailureMessage(e, "The execution could not be started", context, input,
-                    context.CallerAccessToken)));
+            [
+                .. MessageParameters(FailureMessage(e, "The execution could not be started", context, input,
+                    context.CallerAccessToken)),
+                .. RefusalParameters(e)
+            ]);
         }
     }
 }

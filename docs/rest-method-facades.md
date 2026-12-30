@@ -95,7 +95,7 @@ paths. This also closes the same gap for GraphQL callers of the methods: an elev
 | `POST AdapterPool/{adapterPoolRtId}/lease` | `AdapterPool.GrantLease-1` | invalid parameters answer 400 with the field (`borrowerTenantId`, `ttlSeconds`) |
 | `DELETE AdapterPool/{adapterPoolRtId}/queue/{executionId}` | `AdapterPool.CancelQueuedExecution-1` | none (409 and 404 keep their texts) |
 | `POST Pipeline/deploy?adapterRtEntityId=&pipelineRtEntityId=` | `Pipeline.Deploy-1` | 422 / 404 / 400 kept through the error parameter `reason`; a 400 answers the method's text instead of an unknown exception text; a missing pipeline answers 404 |
-| `POST Pipeline/execute?pipelineRtId=&isDryRun=` | `Pipeline.Execute-1` | the execution id at once as before; the pipeline caller carries subject, tenant and roles (no e-mail or name); the start is bounded by the method timeout (30 s) |
+| `POST Pipeline/execute?pipelineRtId=&isDryRun=` | `Pipeline.Execute-1` | the execution id at once as before; the pipeline caller carries subject, tenant and roles (no e-mail or name); the start is bounded by the method timeout (30 s); a start the trigger's `concurrency` setting refuses is a 409 with `errorCode` and `activeExecutionId` (AB#11359) |
 | `PATCH Pipeline/move-to-adapter` | `Pipeline.MoveToAdapter-1`, once per pipeline | one call and one audit event per pipeline; with `redeploy` a no-op move redeploys too (idempotent; REST skipped it); a token of another tenant answers 403 for the whole list |
 | `PATCH Pipeline/{pipelineRtId}/debug` | `Pipeline.SetDebugging-1` | 422 / 404 / 400 kept through `reason` |
 | `POST DataFlow/deploy?dataFlowRtId=` | `DataFlow.Deploy-1` | 422 / 404 / 400 kept through `reason` |

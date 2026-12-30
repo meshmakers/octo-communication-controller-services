@@ -193,6 +193,7 @@ public class PipelineController : ControllerBase
     [Authorize(Constants.TenantCommunicationApiReadWritePolicy)]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ErrorResponse),StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(PipelineStartRefusedResponse), StatusCodes.Status409Conflict)]
     [OctoRestDeprecated(Wave = CommunicationRestDeprecation.Wave3, Link = CommunicationRestDeprecation.MethodsLink)]
     public async Task<IActionResult> ExecutePipeline([Required][FromQuery] OctoObjectId pipelineRtId,
         [FromQuery] bool isDryRun = false)
@@ -228,7 +229,7 @@ public class PipelineController : ControllerBase
             response => ValueOf<RtPipelineExecutionStartResultRecord>(response) is { } started &&
                         Guid.TryParse(started.ExecutionId, out var executionId)
                 ? Ok(new PipelineExecutionDataDto { Id = executionId, DateTime = started.StartedAt })
-                : Failure(response, error => Error(StatusCodes.Status400BadRequest,
+                : Failure(response, error => StartRefused(error) ?? Error(StatusCodes.Status400BadRequest,
                         MessageOf(error) ?? "The execution could not be started."),
                     $"Pipeline '{pipelineRtId}' was not found in tenant '{tenantId}'.", StatusCodes.Status400BadRequest),
             async () =>
@@ -243,6 +244,10 @@ public class PipelineController : ControllerBase
                     var pipelineExecutionId = await _triggerManagementService.StartExecutePipelineAsync(tenantId,
                         pipelineRtId, pipelineInput, isDryRun, caller, callerAccessToken);
                     return Ok(pipelineExecutionId);
+                }
+                catch (TriggerManagementServiceException e) when (e.StartRefusalCode != null)
+                {
+                    return StartRefused(e.StartRefusalCode, e.Message, e.ActiveExecutionId?.ToString());
                 }
                 catch (Exception e)
                 {

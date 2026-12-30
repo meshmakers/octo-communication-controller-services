@@ -1812,6 +1812,7 @@ internal class AdapterService(
         }
 
         await ReportCallerDataDrivenTargetTenantWarningsAsync(tenantId, pipelineRtEntityId, nodes);
+        await ReportConcurrencyWarningsAsync(tenantId, pipelineRtEntityId, pipelineDefinition);
 
         var elevatedNodes = PipelineElevationInspector.FindElevatedNodes(nodes,
             serviceAccountGuardOptions.Value.ImplicitElevation);
@@ -1954,6 +1955,34 @@ internal class AdapterService(
             // Advisory, like the confused-deputy lint: a failure to store the warning never fails the deploy.
             Logger.Warn(e,
                 "[{TenantId}] Failed to report data-driven target tenants for pipeline '{PipelineRtEntityId}'",
+                tenantId, pipelineRtEntityId);
+        }
+    }
+
+    /// <summary>
+    /// AB#11359: reports <c>concurrency</c> settings of the triggers that are allowed but probably not meant. Advisory,
+    /// never fails the deploy.
+    /// </summary>
+    private async Task ReportConcurrencyWarningsAsync(string tenantId, RtEntityId pipelineRtEntityId,
+        string pipelineDefinition)
+    {
+        try
+        {
+            if (!pipelineDefinitionService.TryGetTriggerNodes(pipelineDefinition, out var triggers))
+            {
+                return;
+            }
+
+            foreach (var message in PipelineConcurrencyInspector.FindWarnings(triggers))
+            {
+                Logger.Warn("[{TenantId}] Pipeline '{PipelineRtEntityId}': {Message} (AB#11359)", tenantId,
+                    pipelineRtEntityId, message);
+                await eventService.StoreWarningEventAsync(tenantId, message, pipelineRtEntityId);
+            }
+        }
+        catch (Exception e)
+        {
+            Logger.Warn(e, "[{TenantId}] Failed to report the concurrency settings of pipeline '{PipelineRtEntityId}'",
                 tenantId, pipelineRtEntityId);
         }
     }

@@ -160,6 +160,24 @@ caller of a user or service token, like the route.
 Tests: `TriggerManagementServiceTests/HttpTriggerDryRunRoutingTests`. A dry run still lets nodes outside the adapter's
 dry-run-honouring load nodes reach the outside (AB#10016).
 
+### Refused starts and the `concurrency` setting (AB#11359)
+
+A trigger can keep runs from overlapping (`concurrency` with `group` and `whenBusy`; the guard is in the adapter,
+octo-communication-sdk `docs/run-concurrency.md`). The controller does two things with it:
+
+- **Manual run**: the adapter answers a refused start with `ErrorCode` and `ActiveExecutionId`
+  (`ExecutePipelineResponse`). `StartExecutePipelineAsync` stores a **warning** event and throws a
+  `TriggerManagementServiceException` with `StartRefusalCode`; `POST Pipeline/execute` answers 409
+  (`PipelineStartRefusedResponse`: `errorMessage`, `errorCode`, `activeExecutionId`), `Pipeline.Execute-1` adds the error
+  parameters `refusalCode` and `activeExecutionId`. An adapter that sends no code yet is answered as before (400).
+- **Deployment**: `PipelineConcurrencyInspector` warns (event log, never a failed deployment) when only some triggers of a
+  pipeline have the setting, when their groups differ, and for `whenBusy: Reject` on a trigger nobody waits for. Settings
+  that make no sense are refused by the adapter when it registers the pipeline.
+
+A run on an adapter pool does not pass the guard.
+
+Tests: `PipelineConcurrencyInspectorTests`, `PipelineControllerExecuteTests`, `StartExecutePipelineAsyncTests`.
+
 > Wire-contract note: controller + mesh-adapter + SDK must ship together (release train).
 > Sibling `FromSendNotificationNode` still uses DataFlow-scoped keying and has the same latent
 > collision if a DataFlow holds two `FromSendNotification@1` pipelines — tracked separately.

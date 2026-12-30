@@ -35,6 +35,15 @@ public class TriggerManagementServiceException : Exception
         triggerFailures.InnerExceptions.All(failure =>
             failure is TriggerManagementServiceException { IsInvalidCronExpression: true });
 
+    /// <summary>
+    ///     Machine-readable reason when the adapter refused the start because of the <c>concurrency</c> setting of the
+    ///     trigger (AB#11359), for example <c>PIPELINE_RUN_ACTIVE</c>; null for every other failure. Nothing was executed.
+    /// </summary>
+    public string? StartRefusalCode { get; private init; }
+
+    /// <summary>The execution that was active when the start was refused, null when the refusal has another reason.</summary>
+    public Guid? ActiveExecutionId { get; private init; }
+
     internal static Exception UpdateScheduleFailed(string tenantId, Exception exception)
     {
         return new TriggerManagementServiceException($"Failed to update schedule for tenant {tenantId}", exception);
@@ -67,6 +76,21 @@ public class TriggerManagementServiceException : Exception
     internal static Exception ExecutePipelineFailed(string tenantId, OctoObjectId dataFlowRtId, string? errorMessage)
     {
         throw new TriggerManagementServiceException($"Failed to execute data flow {dataFlowRtId} for tenant {tenantId}: {errorMessage}");
+    }
+
+    /// <summary>
+    ///     AB#11359: the adapter did not start the run because of the <c>concurrency</c> setting. Its message starts with the
+    ///     code and names the pipeline and the active run.
+    /// </summary>
+    internal static TriggerManagementServiceException ExecutePipelineRefused(OctoObjectId pipelineRtId,
+        string errorCode, string? errorMessage, Guid? activeExecutionId)
+    {
+        return new TriggerManagementServiceException(
+            errorMessage ?? $"{errorCode}: Pipeline {pipelineRtId} was not started")
+        {
+            StartRefusalCode = errorCode,
+            ActiveExecutionId = activeExecutionId
+        };
     }
 
     internal static Exception ExecutePipelineExecutionErrorFailed(string tenantId, OctoObjectId dataFlowRtId, Exception exception)

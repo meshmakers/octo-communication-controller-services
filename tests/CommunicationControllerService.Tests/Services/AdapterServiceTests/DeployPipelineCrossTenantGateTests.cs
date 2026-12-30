@@ -227,6 +227,28 @@ internal class DeployPipelineCrossTenantGateTests : AdapterServiceTestsBase
             Arg.Any<RtEntityId>());
     }
 
+    // AB#11359: advisory, the pipeline is deployed.
+    [Test]
+    public async Task OnlySomeTriggersHaveTheConcurrencySetting_Deploys_WithAWarning()
+    {
+        var ex = await DeployAsync(
+            """
+            triggers:
+              - type: FromExecutePipelineCommand@1
+              - type: FromPipelineTriggerEvent@1
+                concurrency:
+                  whenBusy: Coalesce
+            transformations: []
+            """);
+
+        using var _ = Assert.Multiple();
+        await Assert.That(ex).IsNull();
+        await AdapterHubCallbacks.Received(1)
+            .AdapterConfigurationUpdatedAsync(TenantId, Arg.Any<AdapterConfigurationDto>());
+        await CommunicationEventService.Received(1).StoreWarningEventAsync(TenantId,
+            Arg.Is<string>(m => m.Contains("'concurrency' setting")), Arg.Any<RtEntityId>());
+    }
+
     // Review finding 1: the adapter reads 'Caller, ServiceAccount' as ServiceAccount (YamlDotNet Enum.Parse); the
     // controller must not read it as Caller.
     [Test]

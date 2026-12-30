@@ -219,6 +219,32 @@ internal class StartExecutePipelineAsyncTests : TriggerManagementServiceTestsBas
         await Assert.That(exception!.Message).Contains("Adapter 'unknown' did not answer");
     }
 
+    /// <summary>AB#11359: the refusal reaches the caller with its code and the active run, and is no error event.</summary>
+    [Test]
+    public async Task StartExecutePipelineAsync_RefusedByTheConcurrencySetting_CarriesCodeAndActiveExecution()
+    {
+        var active = Guid.NewGuid();
+        ExecuteMeshPipelineCommandClient
+            .GetResponse<ExecutePipelineResponse>(Arg.Any<string>(), Arg.Any<ExecutePipelineRequest>(),
+                Arg.Any<CancellationToken>(), Arg.Any<TimeSpan?>())
+            .Returns(new ExecutePipelineResponse(false, "PIPELINE_RUN_ACTIVE: pipeline 'p' was not started", null, null)
+            {
+                ErrorCode = "PIPELINE_RUN_ACTIVE", ActiveExecutionId = active
+            });
+
+        var exception = await Assert.That(async () =>
+                await TriggerManagementService.StartExecutePipelineAsync(TenantId, OctoObjectId.GenerateNewId(),
+                    pipelineInput: null))
+            .Throws<TriggerManagementServiceException>();
+
+        await Assert.That(exception!.StartRefusalCode).IsEqualTo("PIPELINE_RUN_ACTIVE");
+        await Assert.That(exception.ActiveExecutionId).IsEqualTo(active);
+        await Assert.That(exception.Message).IsEqualTo("PIPELINE_RUN_ACTIVE: pipeline 'p' was not started");
+        await CommunicationEventService.Received(1).StoreWarningEventAsync(TenantId,
+            Arg.Is<string>(m => m.Contains("PIPELINE_RUN_ACTIVE")));
+        await CommunicationEventService.DidNotReceiveWithAnyArgs().StoreErrorEventAsync(default!, default!);
+    }
+
     /// <summary>The timeout of the routed command client (its constructors are not public).</summary>
     private static DistributionTimeoutException Timeout() =>
         (DistributionTimeoutException)Activator.CreateInstance(typeof(DistributionTimeoutException),
