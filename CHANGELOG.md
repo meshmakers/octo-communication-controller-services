@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **AB#11359** New: a manual run the `concurrency` setting of its trigger refuses is answered with 409 and the body fields
+  `errorCode` (for example `PIPELINE_RUN_ACTIVE`) and `activeExecutionId` by `POST Pipeline/execute`, and with the error
+  parameters `refusalCode` and `activeExecutionId` by `Pipeline.Execute-1`; it is stored as a warning event, not as an
+  error. A deployment warns when only some triggers of a pipeline have the setting, when their groups differ, and for
+  `whenBusy: Reject` on a trigger nobody waits for. Docs: `docs/pipeline-endpoints.md`.
+
 - **AB#11834** Fix (Feature AB#10485, review app round on fbcdb0fb): the hostname claim check refuses keys it reads
   spelt another way than Helm reads them (`Host`, `" host"`, `Id`, `PublicUri`, `Enabled` in an ingress section) and
   keys of one mapping that differ only in case or blanks (`{Id: own, id: acme}`), a `<<` merge segment in an override

@@ -124,6 +124,17 @@ internal class TriggerManagementService(
             throw TriggerManagementServiceException.ExecutePipelineExecutionErrorFailed(tenantId, pipelineRtId, e);
         }
 
+        if (r.ErrorCode != null)
+        {
+            // AB#11359: refused by the concurrency setting of the trigger. The setting did its job, so no error.
+            await eventService.StoreWarningEventAsync(tenantId,
+                $"Pipeline '{pipelineRtId}' was not started: {r.ErrorMessage}");
+            logger.LogWarning("[{TenantId}] Pipeline '{PipelineRtId}' was not started: {ErrorMessage}", tenantId,
+                pipelineRtId, r.ErrorMessage);
+            throw TriggerManagementServiceException.ExecutePipelineRefused(pipelineRtId, r.ErrorCode, r.ErrorMessage,
+                r.ActiveExecutionId);
+        }
+
         await eventService.StoreErrorEventAsync(tenantId,
             $"Pipeline '{pipelineRtId}' execution failed: {r.ErrorMessage}");
         logger.LogError("[{TenantId}] Execution of pipeline '{PipelineRtId}' failed: {ErrorMessage}"

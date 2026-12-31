@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Hubs;
+using Meshmakers.Octo.Backend.CommunicationControllerServices.Models;
 using Meshmakers.Octo.Backend.CommunicationControllerServices.Services;
 using Meshmakers.Octo.Communication.Contracts.DataTransferObjects;
 using Meshmakers.Octo.Services.Contracts.DistributionEventHub.Methods;
@@ -68,6 +69,29 @@ internal static class CommunicationRestFacade
 
     /// <summary>Any other failure (REST 400).</summary>
     public const string Unexpected = "unexpected";
+
+    /// <summary>
+    ///     Error parameter of a refused start of a pipeline (AB#11359): the code of the refusal, e.g.
+    ///     <c>PIPELINE_RUN_ACTIVE</c>. Additive; REST answers 409 when it is there.
+    /// </summary>
+    public const string RefusalCodeParameter = "refusalCode";
+
+    /// <summary>Error parameter of a refused start of a pipeline (AB#11359): the active execution, when there is one.</summary>
+    public const string ActiveExecutionIdParameter = "activeExecutionId";
+
+    /// <summary>The answer to a start the <c>concurrency</c> setting refused, or <c>null</c> for any other failure.</summary>
+    public static ObjectResult? StartRefused(CkMethodError error) =>
+        error.Parameters.TryGetValue(RefusalCodeParameter, out var code)
+            ? StartRefused(code, MessageOf(error),
+                error.Parameters.TryGetValue(ActiveExecutionIdParameter, out var active) ? active : null)
+            : null;
+
+    /// <summary>The answer to a start the <c>concurrency</c> setting refused.</summary>
+    public static ObjectResult StartRefused(string code, string? message, string? activeExecutionId) =>
+        new(new PipelineStartRefusedResponse
+        {
+            ErrorMessage = message, ErrorCode = code, ActiveExecutionId = activeExecutionId
+        }) { StatusCode = StatusCodes.Status409Conflict };
 
     /// <summary>The kind of a service failure for <see cref="ReasonParameter" />.</summary>
     public static string FailureReason(Exception exception) => exception switch
